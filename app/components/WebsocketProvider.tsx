@@ -26,6 +26,11 @@ import type Import from "~/models/Import";
 import type Membership from "~/models/Membership";
 import type Notification from "~/models/Notification";
 import type Pin from "~/models/Pin";
+import type {
+  DatabaseProperty,
+  DatabaseView,
+  ValuesChange,
+} from "~/stores/DatabaseStore";
 import type Share from "~/models/Share";
 import type Star from "~/models/Star";
 import type Subscription from "~/models/Subscription";
@@ -814,6 +819,46 @@ function useNotificationHandlers() {
   };
 }
 
+function useDatabaseHandlers() {
+  const { database } = useStores();
+
+  return (socket: SocketWithAuthentication) => {
+    socket.on("database_properties.create", (event: DatabaseProperty) => {
+      database.addProperty(event);
+    });
+
+    socket.on("database_properties.update", (event: DatabaseProperty) => {
+      database.addProperty(event);
+    });
+
+    socket.on(
+      "database_properties.delete",
+      (event: { modelId: string; collectionId: string }) => {
+        database.removeProperty(event.collectionId, event.modelId);
+      }
+    );
+
+    socket.on("database_views.create", (event: DatabaseView) => {
+      database.addView(event);
+    });
+
+    socket.on("database_views.update", (event: DatabaseView) => {
+      database.addView(event);
+    });
+
+    socket.on(
+      "database_views.delete",
+      (event: { modelId: string; collectionId: string }) => {
+        database.removeView(event.collectionId, event.modelId);
+      }
+    );
+
+    socket.on("documents.properties_update", (event: ValuesChange) => {
+      database.applyChange(event);
+    });
+  };
+}
+
 function usePinHandlers() {
   const { pins } = useStores();
 
@@ -929,6 +974,7 @@ function WebsocketProvider({ children }: React.PropsWithChildren<object>) {
   const registerUserHandlers = useUserHandlers();
   const registerNotificationHandlers = useNotificationHandlers();
   const registerPinHandlers = usePinHandlers();
+  const registerDatabaseHandlers = useDatabaseHandlers();
   const registerShareHandlers = useShareHandlers();
   const registerStarHandlers = useStarHandlers();
   const registerImportHandlers = useImportHandlers();
@@ -958,6 +1004,7 @@ function WebsocketProvider({ children }: React.PropsWithChildren<object>) {
       registerUserHandlers(currentSocket);
       registerNotificationHandlers(currentSocket);
       registerPinHandlers(currentSocket);
+      registerDatabaseHandlers(currentSocket);
       registerShareHandlers(currentSocket);
       registerStarHandlers(currentSocket);
       registerImportHandlers(currentSocket);

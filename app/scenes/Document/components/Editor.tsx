@@ -39,6 +39,7 @@ import {
 import { decodeURIComponentSafe } from "~/utils/urls";
 import MultiplayerEditor from "./AsyncMultiplayerEditor";
 import DocumentMeta from "./DocumentMeta";
+import DocumentProperties from "./DocumentProperties";
 import DocumentTitle from "./DocumentTitle";
 import { first } from "es-toolkit/compat";
 import useShare from "@shared/hooks/useShare";
@@ -257,6 +258,9 @@ function DocumentEditor(props: Props) {
           }}
           rtl={direction === "rtl"}
         />
+      ) : null}
+      {!shareId && !rest.template && document instanceof Document ? (
+        <DocumentProperties document={document} />
       ) : null}
       {/* The editor core loads lazily and can suspend after the title and
           meta above have mounted. A nested boundary prevents that suspension

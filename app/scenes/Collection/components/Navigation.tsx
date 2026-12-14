@@ -13,6 +13,7 @@ export enum CollectionTab {
   Published = "published",
   Old = "old",
   Alphabetical = "alphabetical",
+  Database = "database",
 }
 
 type Props = {
@@ -55,6 +56,9 @@ const Navigation = observer(function Navigation({
         </Tab>
       )}
       <Tab {...tabProps(CollectionTab.Recent)}>{t("Documents")}</Tab>
+      {!collection.isArchived && (
+        <Tab {...tabProps(CollectionTab.Database)}>{t("Database")}</Tab>
+      )}
       {!collection.isArchived && (
         <>
           <Tab {...tabProps(CollectionTab.Popular)}>{t("Popular")}</Tab>

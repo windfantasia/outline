@@ -47,6 +47,7 @@ import Empty from "./components/Empty";
 import MembershipPreview from "./components/MembershipPreview";
 import Navigation, { CollectionTab } from "./components/Navigation";
 import Notices from "./components/Notices";
+import Database from "./database/Database";
 import Overview from "./components/Overview";
 import { CollectionMeta } from "./components/CollectionMeta";
 import { Header } from "./components/Header";
@@ -240,6 +241,21 @@ const CollectionScene = observer(function CollectionScene_() {
                       state: { sidebarContext },
                     }}
                   />
+                )}
+              </Route>
+              <Route path={collectionPath(collection, CollectionTab.Database)}>
+                {collection.isArchived ? (
+                  <Redirect
+                    to={{
+                      pathname: collectionPath(
+                        collection,
+                        CollectionTab.Recent
+                      ),
+                      state: { sidebarContext },
+                    }}
+                  />
+                ) : (
+                  <Database collection={collection} />
                 )}
               </Route>
               {collection.isEmpty ? (

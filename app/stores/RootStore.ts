@@ -6,6 +6,7 @@ import AuthStore from "./AuthStore";
 import AuthenticationProvidersStore from "./AuthenticationProvidersStore";
 import CollectionsStore from "./CollectionsStore";
 import CommentsStore from "./CommentsStore";
+import DatabaseStore from "./DatabaseStore";
 import DialogsStore from "./DialogsStore";
 import DocumentPresenceStore from "./DocumentPresenceStore";
 import DocumentsStore from "./DocumentsStore";
@@ -44,6 +45,7 @@ export default class RootStore {
   collections: CollectionsStore;
   groupMemberships: GroupMembershipsStore;
   comments: CommentsStore;
+  database: DatabaseStore;
   dialogs: DialogsStore;
   documents: DocumentsStore;
   emojis: EmojisStore;
@@ -109,6 +111,7 @@ export default class RootStore {
     // Non-models
     this.registerStore(DocumentPresenceStore, "presence");
     this.registerStore(DialogsStore, "dialogs");
+    this.registerStore(DatabaseStore, "database");
     this.registerStore(UiStore, "ui");
 
     // AuthStore must be initialized last as it makes use of the other stores.
