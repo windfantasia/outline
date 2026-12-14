@@ -2,7 +2,6 @@ import { observer } from "mobx-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
-import { toast } from "sonner";
 import styled from "styled-components";
 import { s } from "@shared/styles";
 import {
@@ -11,7 +10,7 @@ import {
   DatabaseRowField,
   DatabaseViewType,
   type DatabaseFilter,
-  type DatabaseSort,
+  type DatabaseViewConfig,
 } from "@shared/types";
 import type Collection from "~/models/Collection";
 import type { DatabaseProperty } from "~/stores/DatabaseStore";
@@ -19,6 +18,9 @@ import Button from "~/components/Button";
 import usePolicy from "~/hooks/usePolicy";
 import useStores from "~/hooks/useStores";
 import { client } from "~/utils/ApiClient";
+import BoardView from "./BoardView";
+import CalendarView from "./CalendarView";
+import { HeaderButton, Select, TextButton, showError } from "./common";
 import PropertyForm from "./PropertyForm";
 import PropertyValue from "./PropertyValue";
 
@@ -28,11 +30,6 @@ type Props = {
 };
 
 const pageSize = 100;
-
-/** Reports a failed request to the user. */
-const showError = (err: unknown) => {
-  toast.error(err instanceof Error ? err.message : String(err));
-};
 
 /** The operators offered for each type of property. */
 const operatorsFor = (type: DatabasePropertyType | "title") => {
@@ -76,6 +73,8 @@ const Database = observer(function Database_({ collection }: Props) {
   const views = database.viewsFor(collectionId);
   const [viewId, setViewId] = useState<string | undefined>();
   const view = views.find((item) => item.id === viewId) ?? views[0];
+
+  const isTable = !view || view.type === DatabaseViewType.Table;
 
   const [loaded, setLoaded] = useState(false);
   const [rowIds, setRowIds] = useState<string[]>([]);
@@ -133,15 +132,12 @@ const Database = observer(function Database_({ collection }: Props) {
   );
 
   useEffect(() => {
-    if (loaded && properties.length > 0) {
+    if (loaded && properties.length > 0 && isTable) {
       void fetchRows(0);
     }
-  }, [loaded, properties.length, fetchRows]);
+  }, [loaded, properties.length, isTable, fetchRows]);
 
-  const saveConfig = (config: {
-    filters?: DatabaseFilter[];
-    sorts?: DatabaseSort[];
-  }) => {
+  const saveConfig = (config: DatabaseViewConfig) => {
     if (view) {
       database
         .updateView(view, { config: { ...view.config, ...config } })
@@ -158,19 +154,29 @@ const Database = observer(function Database_({ collection }: Props) {
     }
   };
 
-  const handleAddView = async () => {
-    const name = window.prompt(t("Name"), t("Table"));
-    if (!name?.trim()) {
-      return;
-    }
+  const viewTypes = [
+    { type: DatabaseViewType.Table, name: t("Table") },
+    { type: DatabaseViewType.Board, name: t("Board") },
+    { type: DatabaseViewType.Calendar, name: t("Calendar") },
+  ];
+
+  const handleAddView = async (type: DatabaseViewType) => {
+    const name = viewTypes.find((item) => item.type === type)?.name ?? type;
     try {
-      const created = await database.createView(collectionId, {
-        name: name.trim(),
-        type: DatabaseViewType.Table,
-      });
+      const created = await database.createView(collectionId, { name, type });
       setViewId(created.id);
     } catch (err) {
       showError(err);
+    }
+  };
+
+  const handleDeleteView = () => {
+    if (
+      view &&
+      window.confirm(t("Delete the view “{{ name }}”?", { name: view.name }))
+    ) {
+      database.deleteView(view).catch(showError);
+      setViewId(undefined);
     }
   };
 
@@ -233,14 +239,91 @@ const Database = observer(function Database_({ collection }: Props) {
               {item.name}
             </ViewTab>
           ))}
+          {can.update && view && views.length > 1 && (
+            <HeaderButton
+              type="button"
+              aria-label={t("Delete view")}
+              title={t("Delete view")}
+              onClick={handleDeleteView}
+            >
+              ×
+            </HeaderButton>
+          )}
           {can.update && (
-            <ViewTab type="button" onClick={handleAddView}>
-              + {t("View")}
-            </ViewTab>
+            <Select
+              value=""
+              aria-label={t("Add view")}
+              onChange={(ev) => {
+                if (ev.target.value) {
+                  void handleAddView(ev.target.value as DatabaseViewType);
+                }
+              }}
+            >
+              <option value="">+ {t("View")}</option>
+              {viewTypes.map((item) => (
+                <option key={item.type} value={item.type}>
+                  {item.name}
+                </option>
+              ))}
+            </Select>
           )}
         </ViewTabs>
         <Controls>
-          <label>
+          {view?.type === DatabaseViewType.Board && (
+            <label>
+              {t("Group by")}{" "}
+              <Select
+                value={
+                  view.config.groupByPropertyId ??
+                  properties.find(
+                    (item) => item.type === DatabasePropertyType.Select
+                  )?.id ??
+                  ""
+                }
+                disabled={!can.update}
+                onChange={(ev) =>
+                  saveConfig({
+                    groupByPropertyId: ev.target.value || undefined,
+                  })
+                }
+              >
+                {properties
+                  .filter((item) => item.type === DatabasePropertyType.Select)
+                  .map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+              </Select>
+            </label>
+          )}
+          {view?.type === DatabaseViewType.Calendar && (
+            <label>
+              {t("Date")}{" "}
+              <Select
+                value={
+                  view.config.datePropertyId ??
+                  properties.find(
+                    (item) => item.type === DatabasePropertyType.Date
+                  )?.id ??
+                  ""
+                }
+                disabled={!can.update}
+                onChange={(ev) =>
+                  saveConfig({ datePropertyId: ev.target.value || undefined })
+                }
+              >
+                {properties
+                  .filter((item) => item.type === DatabasePropertyType.Date)
+                  .map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+              </Select>
+            </label>
+          )}
+          <label hidden={view?.type === DatabaseViewType.Calendar}>
             {t("Sort")}{" "}
             <Select
               value={sortTarget}
@@ -270,7 +353,7 @@ const Database = observer(function Database_({ collection }: Props) {
               ))}
             </Select>
           </label>
-          {sort && (
+          {sort && view?.type !== DatabaseViewType.Calendar && (
             <Select
               value={sort.direction}
               disabled={!can.update}
@@ -331,95 +414,122 @@ const Database = observer(function Database_({ collection }: Props) {
         </Filters>
       )}
 
-      <Scroll>
-        <Table>
-          <thead>
-            <tr>
-              <Th style={{ minWidth: 240 }}>{t("Title")}</Th>
-              {properties.map((property) => (
-                <Th key={property.id}>
-                  <HeaderCell>
-                    <span>{property.name}</span>
-                    {can.update && (
-                      <HeaderButton
-                        type="button"
-                        aria-label={t("Delete")}
-                        title={t("Delete")}
-                        onClick={() => handleDeleteProperty(property)}
-                      >
-                        ×
-                      </HeaderButton>
-                    )}
-                  </HeaderCell>
-                </Th>
-              ))}
-              {can.update && (
-                <Th>
-                  <TextButton
-                    type="button"
-                    onClick={() => setAddingProperty((value) => !value)}
-                  >
-                    + {t("Property")}
-                  </TextButton>
-                </Th>
-              )}
-            </tr>
-          </thead>
-          <tbody>
-            {rowIds.map((id) => {
-              const document = documents.get(id);
-              if (!document) {
-                return null;
-              }
-              const canUpdate = !!policies.abilities(id).update;
-              return (
-                <tr key={id}>
-                  <Td>
-                    <TitleCell>
-                      <TitleInput
-                        document={document}
-                        readOnly={!canUpdate}
-                        placeholder={t("Untitled")}
-                      />
-                      <OpenLink to={document.path}>{t("Open")}</OpenLink>
-                    </TitleCell>
-                  </Td>
+      {view && view.type === DatabaseViewType.Board && (
+        <BoardView
+          collection={collection}
+          view={view}
+          properties={properties}
+          filters={completeFilters}
+          sorts={sorts}
+        />
+      )}
+      {view && view.type === DatabaseViewType.Calendar && (
+        <CalendarView
+          collection={collection}
+          view={view}
+          properties={properties}
+          filters={completeFilters}
+          sorts={sorts}
+        />
+      )}
+      {view && view.type === DatabaseViewType.Timeline && (
+        <NoRows>{t("The timeline view is not available yet.")}</NoRows>
+      )}
+      {isTable && (
+        <>
+          <Scroll>
+            <Table>
+              <thead>
+                <tr>
+                  <Th style={{ minWidth: 240 }}>{t("Title")}</Th>
                   {properties.map((property) => (
-                    <Td key={property.id}>
-                      <PropertyValue
-                        property={property}
-                        value={database.getValue(id, property.id)}
-                        readOnly={!canUpdate}
-                        onChange={(value) =>
-                          database
-                            .setValue(id, property.id, value)
-                            .catch(showError)
-                        }
-                      />
-                    </Td>
+                    <Th key={property.id}>
+                      <HeaderCell>
+                        <span>{property.name}</span>
+                        {can.update && (
+                          <HeaderButton
+                            type="button"
+                            aria-label={t("Delete")}
+                            title={t("Delete")}
+                            onClick={() => handleDeleteProperty(property)}
+                          >
+                            ×
+                          </HeaderButton>
+                        )}
+                      </HeaderCell>
+                    </Th>
                   ))}
-                  {can.update && <Td />}
+                  {can.update && (
+                    <Th>
+                      <TextButton
+                        type="button"
+                        onClick={() => setAddingProperty((value) => !value)}
+                      >
+                        + {t("Property")}
+                      </TextButton>
+                    </Th>
+                  )}
                 </tr>
-              );
-            })}
-          </tbody>
-        </Table>
-      </Scroll>
+              </thead>
+              <tbody>
+                {rowIds.map((id) => {
+                  const document = documents.get(id);
+                  if (!document) {
+                    return null;
+                  }
+                  const canUpdate = !!policies.abilities(id).update;
+                  return (
+                    <tr key={id}>
+                      <Td>
+                        <TitleCell>
+                          <TitleInput
+                            document={document}
+                            readOnly={!canUpdate}
+                            placeholder={t("Untitled")}
+                          />
+                          <OpenLink to={document.path}>{t("Open")}</OpenLink>
+                        </TitleCell>
+                      </Td>
+                      {properties.map((property) => (
+                        <Td key={property.id}>
+                          <PropertyValue
+                            property={property}
+                            value={database.getValue(id, property.id)}
+                            readOnly={!canUpdate}
+                            onChange={(value) =>
+                              database
+                                .setValue(id, property.id, value)
+                                .catch(showError)
+                            }
+                          />
+                        </Td>
+                      ))}
+                      {can.update && <Td />}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </Table>
+          </Scroll>
 
-      {rowIds.length === 0 && <NoRows>{t("No rows match this view.")}</NoRows>}
+          {rowIds.length === 0 && (
+            <NoRows>{t("No rows match this view.")}</NoRows>
+          )}
 
-      <Footer>
-        {can.createDocument && (
-          <TextButton type="button" onClick={handleAddRow}>
-            + {t("New row")}
-          </TextButton>
-        )}
-        {hasMore && (
-          <Button neutral onClick={() => fetchRows(rowIds.length)}>
-            {t("Load more")}
-          </Button>
-        )}
-      </Footer>
+          <Footer>
+            {can.createDocument && (
+              <TextButton type="button" onClick={handleAddRow}>
+                + {t("New row")}
+              </TextButton>
+            )}
+            {hasMore && (
+              <Button neutral onClick={() => fetchRows(rowIds.length)}>
+                {t("Load more")}
+              </Button>
+            )}
+          </Footer>
+        </>
+      )}
 
       {addingProperty && (
         <FormPanel>
@@ -712,32 +822,6 @@ const Controls = styled.div`
   color: ${s("textTertiary")};
 `;
 
-const Select = styled.select`
-  border: 1px solid ${s("inputBorder")};
-  border-radius: 4px;
-  background: ${s("background")};
-  color: ${s("text")};
-  font-size: 13px;
-  padding: 3px 6px;
-  max-width: 180px;
-`;
-
-const TextButton = styled.button`
-  border: 0;
-  padding: 4px 6px;
-  border-radius: 4px;
-  background: transparent;
-  color: ${s("textTertiary")};
-  font-size: 13px;
-  white-space: nowrap;
-  cursor: var(--pointer);
-
-  &:hover {
-    color: ${s("text")};
-    background: ${s("backgroundSecondary")};
-  }
-`;
-
 const Filters = styled.div`
   display: flex;
   flex-direction: column;
@@ -812,22 +896,6 @@ const HeaderCell = styled.div`
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-`;
-
-const HeaderButton = styled.button`
-  border: 0;
-  padding: 0 4px;
-  background: none;
-  color: ${s("textTertiary")};
-  font-size: 15px;
-  line-height: 1;
-  cursor: var(--pointer);
-  opacity: 0.6;
-
-  &:hover {
-    opacity: 1;
-    color: ${s("danger")};
-  }
 `;
 
 const TitleCell = styled.div`

@@ -48,6 +48,10 @@ export type ValuesChange = {
 type RowsQuery = {
   filters?: DatabaseFilter[];
   sorts?: DatabaseSort[];
+  /** The date property that range applies to. */
+  datePropertyId?: string;
+  /** Only rows whose date overlaps these days are returned. */
+  range?: { start: string; end: string };
   offset?: number;
   limit?: number;
 };
