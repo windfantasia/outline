@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/server";
 import AuthenticationHelper from "@shared/helpers/AuthenticationHelper";
@@ -48,7 +49,10 @@ import {
   relatedDocumentIds,
   runDatabaseRoute,
 } from "../api/database";
-import { DatabaseRowsCreateSchema } from "../api/schema";
+import {
+  DatabasePropertiesUpdateSchema,
+  DatabaseRowsCreateSchema,
+} from "../api/schema";
 import propertyValuesWriter from "../commands/propertyValuesWriter";
 import rowCreator, { assignRowNumbers } from "../commands/rowCreator";
 import { loadFormulaValues } from "../helpers/formulaValues";
@@ -84,6 +88,7 @@ type PresentedRow = {
   id: string;
   title: string;
   url: string;
+  parentDocumentId: string | null;
   createdAt: Date;
   updatedAt: Date;
   properties: Record<string, unknown>;
@@ -267,6 +272,7 @@ export async function presentRows(
       id: document.id,
       title: document.title,
       url: document.path,
+      parentDocumentId: document.parentDocumentId ?? null,
       createdAt: document.createdAt,
       updatedAt: document.updatedAt,
       properties: values,
@@ -404,6 +410,74 @@ export async function parseValues(
     values[property.id] = parsed.value;
   }
   return values;
+}
+
+/**
+ * Adds the names that rows use for select, multi-select and status properties
+ * and that the properties do not have yet, as choices of those properties.
+ *
+ * @param ctx the context with the user, who must be able to change the
+ * properties of the collection.
+ * @param collectionId the id of the collection.
+ * @param rows the rows that are about to be created.
+ */
+async function addMissingChoices(
+  ctx: Context,
+  collectionId: string,
+  rows: { values?: Record<string, z.infer<typeof inputValue>> }[]
+) {
+  const { user } = ctx.auth;
+  const collection = await Collection.findByPk(collectionId, {
+    userId: user.id,
+  });
+  authorize(user, "read", collection);
+  const { properties } = await loadRowsContext(collection);
+
+  const missing = new Map<string, Map<string, string>>();
+  for (const row of rows) {
+    for (const [key, raw] of Object.entries(row.values ?? {})) {
+      const property = findProperty(properties, key);
+      const isChoice =
+        property.type === DatabasePropertyType.Select ||
+        property.type === DatabasePropertyType.Status ||
+        property.type === DatabasePropertyType.MultiSelect;
+      if (!isChoice || raw === null || typeof raw === "boolean") {
+        continue;
+      }
+      const text = Array.isArray(raw) ? raw.join(", ") : String(raw);
+      const names = missing.get(property.id) ?? new Map<string, string>();
+      for (const name of parseCsvValue(property, text).newChoices ?? []) {
+        // The first spelling of a name is the one that is kept.
+        const key = name.trim().toLowerCase();
+        if (!names.has(key)) {
+          names.set(key, name.trim());
+        }
+      }
+      missing.set(property.id, names);
+    }
+  }
+
+  for (const property of properties) {
+    const names = [...(missing.get(property.id)?.values() ?? [])];
+    if (!names.length) {
+      continue;
+    }
+    await runDatabaseRoute(
+      ctx,
+      "databaseProperties.update",
+      DatabasePropertiesUpdateSchema,
+      {
+        id: property.id,
+        options: {
+          ...property.options,
+          choices: [
+            ...(property.options?.choices ?? []),
+            ...names.map((name) => ({ id: randomUUID(), name })),
+          ],
+        },
+      }
+    );
+  }
 }
 
 const conditionSchema = z.object({
@@ -722,7 +796,7 @@ export function databaseRowTools(server: McpServer, scopes: string[]) {
       {
         title: "Create database row",
         description:
-          'Creates a row in the database of a collection: a published document with property values. Use "list_database_properties" first to learn the property names and choices. Use "update_document" afterwards to write content into the row.',
+          'Creates a row in the database of a collection: a published document with property values. Use "list_database_properties" first to learn the property names and choices. Use "update_document" afterwards to write content into the row. A row template is only applied when rowTemplateId is given, also when the collection has a default template.',
         annotations: {
           destructiveHint: false,
           idempotentHint: false,
@@ -803,11 +877,24 @@ export function databaseRowTools(server: McpServer, scopes: string[]) {
             .min(1)
             .max(DatabaseValidation.maxImportBatch)
             .describe("The rows to create, in order."),
+          createMissingChoices: z
+            .boolean()
+            .optional()
+            .describe(
+              "Whether names that select, multi-select and status properties do not have yet are added to them as choices, as importing a CSV file does. Without it such a name is an error. The added choices stay when the rows cannot be created."
+            ),
         }),
       },
       withTracing("create_database_rows", async (input, extra) => {
         try {
           const ctx = buildAPIContext(extra);
+          if (input.createMissingChoices) {
+            await addMissingChoices(
+              buildAPIContext(extra),
+              input.collectionId,
+              input.rows
+            );
+          }
           const created = await sequelize.transaction(async (transaction) => {
             ctx.transaction = transaction;
 

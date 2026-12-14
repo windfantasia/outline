@@ -1,0 +1,89 @@
+import type MarkdownIt from "markdown-it";
+import type Token from "markdown-it/lib/token.mjs";
+
+/**
+ * The address of a database view, `/collection/<slug>/database` with an
+ * optional query, on any host. The embed itself only shows views of its own
+ * site and falls back to a link for others.
+ */
+const databaseViewPattern =
+  /^https?:\/\/[^/?#\s]+\/collection\/[A-Za-z0-9-]+\/database(?:\?[^#\s]*)?$/;
+
+/** Undoes the escaping of underscores the embed is written to markdown with. */
+const normalize = (value: string) => value.trim().replace(/%5F/gi, "_");
+
+/**
+ * Tells the address a paragraph links to when the paragraph holds nothing but
+ * the address of a database view: either a link whose text is the address
+ * itself, which is how an embed is written to markdown, or the bare address.
+ *
+ * @param inline the inline token of the paragraph.
+ * @returns the address, undefined when the paragraph is anything else.
+ */
+function databaseViewHref(inline: Token): string | undefined {
+  const children = (inline.children ?? []).filter(
+    (child) => !(child.type === "text" && !child.content)
+  );
+  // The address written on its own, without the link syntax.
+  if (children.length === 1 && children[0].type === "text") {
+    const address = normalize(children[0].content);
+    return databaseViewPattern.test(address) ? address : undefined;
+  }
+  if (children.length !== 3) {
+    return undefined;
+  }
+  const [open, text, close] = children;
+  if (
+    open.type !== "link_open" ||
+    text.type !== "text" ||
+    close.type !== "link_close"
+  ) {
+    return undefined;
+  }
+
+  const href = open.attrGet("href") ?? "";
+  if (normalize(text.content) !== normalize(href)) {
+    return undefined;
+  }
+  return databaseViewPattern.test(normalize(href))
+    ? normalize(href)
+    : undefined;
+}
+
+/**
+ * Reads a paragraph that only holds the address of a database view as an
+ * embed of that view, so that an embed survives being written to markdown and
+ * read back, and can be inserted by writing markdown.
+ *
+ * @param md the markdown parser to add the rule to.
+ */
+export default function databaseViewsRule(md: MarkdownIt) {
+  md.core.ruler.push("database_views", (state) => {
+    const tokens = state.tokens;
+
+    for (let i = 1; i < tokens.length - 1; i++) {
+      if (
+        tokens[i].type !== "inline" ||
+        tokens[i - 1].type !== "paragraph_open" ||
+        tokens[i + 1].type !== "paragraph_close" ||
+        // A paragraph inside a list item or a quote is left as a link.
+        tokens[i - 1].level !== 0
+      ) {
+        continue;
+      }
+
+      const href = databaseViewHref(tokens[i]);
+      if (!href) {
+        continue;
+      }
+
+      const token = new state.Token("embed", "iframe", 0);
+      token.attrSet("href", href);
+      token.block = true;
+      tokens.splice(i - 1, 3, token);
+      i -= 1;
+    }
+
+    return false;
+  });
+}

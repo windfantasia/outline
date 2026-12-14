@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import fractionalIndex from "fractional-index";
 import { z } from "zod";
 import {
   DatabaseCalculation,
@@ -67,6 +68,33 @@ export function columnKey(properties: DatabaseProperty[], key: string) {
     key.trim().toLowerCase() !== titleKey
     ? findProperty(properties, key).id
     : titleKey;
+}
+
+/**
+ * Tells the index that places an item right after another one of a list that
+ * is ordered by index.
+ *
+ * @param items the items in order.
+ * @param movingId the id of the item to place.
+ * @param afterId the id of the item to place it after, null to place it first.
+ * @returns the index to store on the item.
+ * @throws ValidationError if the item to place it after is not in the list.
+ */
+export function indexAfter(
+  items: { id: string; index?: string | null }[],
+  movingId: string,
+  afterId: string | null
+): string {
+  const others = items.filter((item) => item.id !== movingId);
+  const position =
+    afterId === null ? -1 : others.findIndex((item) => item.id === afterId);
+  if (afterId !== null && position === -1) {
+    throw ValidationError(`${afterId} is not in the list`);
+  }
+  return fractionalIndex(
+    others[position]?.index ?? null,
+    others[position + 1]?.index ?? null
+  );
 }
 
 const nameOf = (properties: Properties, id: string | undefined) =>
@@ -343,6 +371,7 @@ export type PresentedView = {
   name: string;
   type: string;
   config: DatabaseViewConfig;
+  index?: string | null;
 };
 
 /**
@@ -588,6 +617,7 @@ export type PresentedTemplate = {
   values?: Record<string, unknown> | null;
   templateId?: string | null;
   isDefault: boolean;
+  index?: string | null;
 };
 
 /**

@@ -22,10 +22,15 @@ import Node from "./Node";
 import { isInList } from "../queries/isInList";
 import { findParentNodeClosestToPos } from "../queries/findParentNode";
 import { isList } from "../queries/isList";
+import databaseViewsRule from "../rules/databaseViews";
 
 export default class Embed extends Node {
   get name() {
     return "embed";
+  }
+
+  get rulePlugins() {
+    return [databaseViewsRule];
   }
 
   get schema(): NodeSpec {

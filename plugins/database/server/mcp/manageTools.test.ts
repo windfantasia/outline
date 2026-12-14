@@ -1,3 +1,4 @@
+import { Document } from "@server/models";
 import { buildCollection } from "@server/test/factories";
 import { buildOAuthUser, callMcpTool } from "@server/test/McpHelper";
 import { getTestServer } from "@server/test/support";
@@ -301,6 +302,128 @@ describe("database view tools", () => {
     parse(await call("delete_database_view", { viewId: board.id }));
     const after = parseList<View>(await call("list_database_views"));
     expect(after.map((view) => view.id)).not.toContain(board.id);
+  });
+});
+
+describe("ordering and importing", () => {
+  it("moves properties and views", async () => {
+    const { call } = await buildDatabase();
+    for (const name of ["A", "B", "C"]) {
+      parse(await call("create_database_property", { name, type: "text" }));
+    }
+    const names = async () =>
+      parse<{ properties: Property[] }>(
+        await call("list_database_properties")
+      ).properties.map((property) => property.name);
+
+    parse(
+      await call("update_database_property", { property: "C", after: null })
+    );
+    expect(await names()).toEqual(["C", "A", "B"]);
+    parse(
+      await call("update_database_property", { property: "C", after: "A" })
+    );
+    expect(await names()).toEqual(["A", "C", "B"]);
+
+    type View = { id: string; name: string };
+    const board = parse<View>(
+      await call("create_database_view", { name: "Second", type: "list" })
+    );
+    parse(
+      await call("update_database_view", {
+        viewId: board.id,
+        afterViewId: null,
+      })
+    );
+    const views = parseList<View>(await call("list_database_views"));
+    expect(views[0].id).toEqual(board.id);
+  });
+
+  it("adds missing choices when asked to", async () => {
+    const { call } = await buildDatabase();
+    parse(
+      await call("create_database_property", {
+        name: "Status",
+        type: "select",
+        choices: [{ name: "Todo" }],
+      })
+    );
+    parse(
+      await call("create_database_property", {
+        name: "Tags",
+        type: "multi_select",
+      })
+    );
+    const rows = [
+      { title: "A", values: { Status: "Later", Tags: ["x", "y"] } },
+      { title: "B", values: { Status: "todo", Tags: ["Y"] } },
+    ];
+
+    const refused = await call("create_database_rows", { rows });
+    expect(refused?.result?.isError).toBe(true);
+
+    const created = parse<{ created: number; rows: Row[] }>(
+      await call("create_database_rows", { rows, createMissingChoices: true })
+    );
+    expect(created.created).toEqual(2);
+    expect(created.rows[0].properties.Status).toEqual("Later");
+    expect(created.rows[0].properties.Tags).toEqual("x, y");
+    expect(created.rows[1].properties.Tags).toEqual("y");
+
+    const listed = parse<{ properties: Property[] }>(
+      await call("list_database_properties")
+    );
+    expect(listed.properties[0].choices?.map((c) => c.name)).toEqual([
+      "Todo",
+      "Later",
+    ]);
+    expect(listed.properties[1].choices?.map((c) => c.name)).toEqual([
+      "x",
+      "y",
+    ]);
+  });
+
+  it("returns the parent of a sub-item", async () => {
+    const { call } = await buildDatabase();
+    const parent = parse<Row>(
+      await call("create_database_row", { title: "Parent" })
+    );
+    const child = parse<Row & { parentDocumentId: string | null }>(
+      await call("create_database_row", {
+        title: "Child",
+        parentDocumentId: parent.id,
+      })
+    );
+    expect(child.parentDocumentId).toEqual(parent.id);
+  });
+});
+
+describe("embedding a view in a document", () => {
+  it("stores the url of a view written alone in a paragraph as an embed", async () => {
+    const { call, accessToken, collection } = await buildDatabase();
+    parse(
+      await call("create_database_property", { name: "Points", type: "number" })
+    );
+    const [view] = parseList<{ url: string }>(
+      await call("list_database_views")
+    );
+    expect(view.url).toMatch(/\/database\?view=/);
+
+    const created = parse<{ id: string }>(
+      await callMcpTool(server, accessToken, "create_document", {
+        title: "Report",
+        collectionId: collection.id,
+        text: `The board:\n\n${view.url}\n\nAnd as a link: [board](${view.url})`,
+      })
+    );
+    const document = await Document.findByPk(created.id, {
+      rejectOnEmpty: true,
+    });
+    const content = JSON.stringify(document.content);
+    const embeds = content.match(/"type":"embed"/g) ?? [];
+
+    expect(embeds).toHaveLength(1);
+    expect(content).toContain(JSON.stringify(view.url).slice(1, -1));
   });
 });
 

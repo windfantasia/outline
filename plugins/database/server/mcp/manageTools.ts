@@ -27,6 +27,7 @@ import { skipMissingProperties } from "../helpers/rowQuery";
 import {
   columnKey,
   describeProperty,
+  indexAfter,
   loadDatabase,
   optionFields,
   presentTemplates,
@@ -287,6 +288,12 @@ function propertyTools(server: McpServer, can: (route: string) => boolean) {
           collectionId,
           property: propertyRef.describe("The name or id of the property."),
           name: nameSchema.optional().describe("The new name of the property."),
+          after: propertyRef
+            .nullable()
+            .optional()
+            .describe(
+              "Moves the property right after this property, by name or id, in the order of the columns. null moves it first."
+            ),
           ...optionFields,
         }),
       },
@@ -306,6 +313,16 @@ function propertyTools(server: McpServer, can: (route: string) => boolean) {
             {
               id: property.id,
               name: input.name,
+              index:
+                input.after === undefined
+                  ? undefined
+                  : indexAfter(
+                      properties,
+                      property.id,
+                      input.after === null
+                        ? null
+                        : findProperty(properties, input.after).id
+                    ),
               options: await toOptions(
                 user,
                 properties,
@@ -376,7 +393,7 @@ function viewTools(server: McpServer, can: (route: string) => boolean) {
       {
         title: "List database views",
         description:
-          "Lists the views of the database of a collection with their settings: the layout (table, board, calendar, timeline, list or gallery), saved filters and sorts, grouping and shown properties. The url of a view opens it. A view cannot be embedded in a document through markdown: a link to it stays a link, and the embed is inserted in the editor by pasting the url.",
+          "Lists the views of the database of a collection with their settings: the layout (table, board, calendar, timeline, list or gallery), saved filters and sorts, grouping and shown properties. The url of a view opens it. To show a view inside a document, write its url alone in a paragraph of the document content: it is stored as an embed of the view.",
         annotations: readOnly,
         inputSchema: z.object({ collectionId }),
       },
@@ -460,6 +477,13 @@ function viewTools(server: McpServer, can: (route: string) => boolean) {
           collectionId,
           viewId: z.string().describe("The id of the view."),
           name: nameSchema.optional().describe("The new name of the view."),
+          afterViewId: z
+            .string()
+            .nullable()
+            .optional()
+            .describe(
+              "Moves the view right after the view with this id in the order of the tabs. null moves it first."
+            ),
           ...viewConfigFields,
         }),
       },
@@ -481,6 +505,21 @@ function viewTools(server: McpServer, can: (route: string) => boolean) {
             {
               id: view.id,
               name: input.name,
+              index:
+                input.afterViewId === undefined
+                  ? undefined
+                  : indexAfter(
+                      (
+                        await runDatabaseRoute<{ data: PresentedView[] }>(
+                          buildAPIContext(extra),
+                          "databaseViews.list",
+                          T.DatabaseViewsListSchema,
+                          { collectionId: collection.id }
+                        )
+                      ).data,
+                      view.id,
+                      input.afterViewId
+                    ),
               config: toViewConfig(properties, input, view.config ?? {}),
             }
           );
@@ -631,6 +670,13 @@ function rowTemplateTools(server: McpServer, can: (route: string) => boolean) {
           collectionId,
           rowTemplateId: z.string().describe("The id of the row template."),
           name: nameSchema.optional().describe("The new name of the template."),
+          afterRowTemplateId: z
+            .string()
+            .nullable()
+            .optional()
+            .describe(
+              "Moves the template right after the template with this id in the list. null moves it first."
+            ),
           ...templateFields,
         }),
       },
@@ -653,6 +699,21 @@ function rowTemplateTools(server: McpServer, can: (route: string) => boolean) {
             {
               id: existing.id,
               name: input.name,
+              index:
+                input.afterRowTemplateId === undefined
+                  ? undefined
+                  : indexAfter(
+                      (
+                        await runDatabaseRoute<{ data: PresentedTemplate[] }>(
+                          buildAPIContext(extra),
+                          "databaseRowTemplates.list",
+                          T.DatabaseRowTemplatesListSchema,
+                          { collectionId: collection.id }
+                        )
+                      ).data,
+                      existing.id,
+                      input.afterRowTemplateId
+                    ),
               title: input.title,
               icon: input.icon,
               values: input.values
