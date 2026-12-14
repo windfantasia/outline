@@ -23,6 +23,7 @@ import CalendarView from "./CalendarView";
 import { HeaderButton, Select, TextButton, showError } from "./common";
 import PropertyForm from "./PropertyForm";
 import PropertyValue from "./PropertyValue";
+import TimelineView from "./TimelineView";
 
 type Props = {
   /** The collection to display as a database. */
@@ -158,6 +159,7 @@ const Database = observer(function Database_({ collection }: Props) {
     { type: DatabaseViewType.Table, name: t("Table") },
     { type: DatabaseViewType.Board, name: t("Board") },
     { type: DatabaseViewType.Calendar, name: t("Calendar") },
+    { type: DatabaseViewType.Timeline, name: t("Timeline") },
   ];
 
   const handleAddView = async (type: DatabaseViewType) => {
@@ -297,7 +299,8 @@ const Database = observer(function Database_({ collection }: Props) {
               </Select>
             </label>
           )}
-          {view?.type === DatabaseViewType.Calendar && (
+          {(view?.type === DatabaseViewType.Calendar ||
+            view?.type === DatabaseViewType.Timeline) && (
             <label>
               {t("Date")}{" "}
               <Select
@@ -315,6 +318,29 @@ const Database = observer(function Database_({ collection }: Props) {
               >
                 {properties
                   .filter((item) => item.type === DatabasePropertyType.Date)
+                  .map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+              </Select>
+            </label>
+          )}
+          {view?.type === DatabaseViewType.Timeline && (
+            <label>
+              {t("Color")}{" "}
+              <Select
+                value={view.config.groupByPropertyId ?? ""}
+                disabled={!can.update}
+                onChange={(ev) =>
+                  saveConfig({
+                    groupByPropertyId: ev.target.value || undefined,
+                  })
+                }
+              >
+                <option value="">—</option>
+                {properties
+                  .filter((item) => item.type === DatabasePropertyType.Select)
                   .map((item) => (
                     <option key={item.id} value={item.id}>
                       {item.name}
@@ -433,7 +459,13 @@ const Database = observer(function Database_({ collection }: Props) {
         />
       )}
       {view && view.type === DatabaseViewType.Timeline && (
-        <NoRows>{t("The timeline view is not available yet.")}</NoRows>
+        <TimelineView
+          collection={collection}
+          view={view}
+          properties={properties}
+          filters={completeFilters}
+          sorts={sorts}
+        />
       )}
       {isTable && (
         <>
