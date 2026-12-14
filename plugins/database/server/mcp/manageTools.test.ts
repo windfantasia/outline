@@ -1,0 +1,444 @@
+import { buildCollection } from "@server/test/factories";
+import { buildOAuthUser, callMcpTool } from "@server/test/McpHelper";
+import { getTestServer } from "@server/test/support";
+
+const server = getTestServer();
+
+type Result = Awaited<ReturnType<typeof callMcpTool>>;
+
+/**
+ * Reads the single object a tool returned.
+ *
+ * @param res the response of the tool call.
+ * @returns the parsed object.
+ */
+function parse<T>(res: Result): T {
+  expect(res?.result?.content?.[0]?.text).toBeDefined();
+  expect(res?.result?.isError, res?.result?.content?.[0]?.text).toBeFalsy();
+  return JSON.parse(res?.result?.content?.[0]?.text ?? "{}") as T;
+}
+
+/**
+ * Reads the list a tool returned, one item per content block.
+ *
+ * @param res the response of the tool call.
+ * @returns the parsed items.
+ */
+function parseList<T>(res: Result): T[] {
+  expect(res?.result?.isError, res?.result?.content?.[0]?.text).toBeFalsy();
+  const content = res?.result?.content ?? [];
+  if (content.length === 1 && content[0]?.text === "[]") {
+    return [];
+  }
+  return content.map((item) => JSON.parse(item.text ?? "{}") as T);
+}
+
+/**
+ * Creates a collection owned by an admin who has an access token for MCP,
+ * and a function that calls a tool on that collection.
+ *
+ * @returns the admin, the token, the collection and the function.
+ */
+async function buildDatabase() {
+  const { user, accessToken } = await buildOAuthUser({ role: "admin" });
+  const collection = await buildCollection({
+    teamId: user.teamId,
+    userId: user.id,
+  });
+  const call = (tool: string, args: Record<string, unknown> = {}) =>
+    callMcpTool(server, accessToken, tool, {
+      collectionId: collection.id,
+      ...args,
+    });
+  return { user, accessToken, collection, call };
+}
+
+type Property = {
+  id: string;
+  name: string;
+  type: string;
+  choices?: { name: string; group?: string }[];
+  formula?: string;
+  rollupRelation?: string;
+  rollupTarget?: string;
+  rollupCalculation?: string;
+  prefix?: string;
+};
+
+type Row = { id: string; title: string; properties: Record<string, unknown> };
+
+describe("database property tools", () => {
+  it("creates, updates and deletes properties by name", async () => {
+    const { call, accessToken } = await buildDatabase();
+
+    const status = parse<Property>(
+      await call("create_database_property", {
+        name: "Stage",
+        type: "select",
+        choices: [{ name: "Todo" }, { name: "Done" }],
+      })
+    );
+    expect(status.choices?.map((choice) => choice.name)).toEqual([
+      "Todo",
+      "Done",
+    ]);
+
+    const row = parse<Row>(
+      await call("create_database_row", {
+        title: "Row",
+        values: { Stage: "Todo" },
+      })
+    );
+    expect(row.properties.Stage).toEqual("Todo");
+
+    // Renaming a choice by replacing it removes the old one from rows, a
+    // choice that keeps its name keeps its values.
+    const updated = parse<Property>(
+      await call("update_database_property", {
+        property: "stage",
+        name: "Status",
+        choices: [{ name: "Todo" }, { name: "Doing" }],
+      })
+    );
+    expect(updated.name).toEqual("Status");
+    expect(updated.choices?.map((choice) => choice.name)).toEqual([
+      "Todo",
+      "Doing",
+    ]);
+    const read = parse<Row>(
+      await callMcpTool(server, accessToken, "get_database_row", {
+        documentId: row.id,
+      })
+    );
+    expect(read.properties.Status).toEqual("Todo");
+
+    const duplicate = await call("create_database_property", {
+      name: "status",
+      type: "text",
+    });
+    expect(duplicate?.result?.isError).toBe(true);
+
+    parse(await call("delete_database_property", { property: "Status" }));
+    const listed = parse<{ properties: Property[] }>(
+      await call("list_database_properties")
+    );
+    expect(listed.properties).toEqual([]);
+  });
+
+  it("creates formula and rollup properties from names", async () => {
+    const { call } = await buildDatabase();
+    parse(
+      await call("create_database_property", { name: "Points", type: "number" })
+    );
+    parse(
+      await call("create_database_property", {
+        name: "Blocks",
+        type: "relation",
+      })
+    );
+    const formula = parse<Property>(
+      await call("create_database_property", {
+        name: "Double",
+        type: "formula",
+        formula: 'prop("Points") * 2',
+      })
+    );
+    expect(formula.formula).toEqual('prop("Points") * 2');
+
+    const rollup = parse<Property>(
+      await call("create_database_property", {
+        name: "Blocked points",
+        type: "rollup",
+        rollupRelation: "Blocks",
+        rollupTarget: "Points",
+        rollupCalculation: "sum",
+      })
+    );
+    expect(rollup.rollupRelation).toEqual("Blocks");
+    expect(rollup.rollupTarget).toEqual("Points");
+    expect(rollup.rollupCalculation).toEqual("sum");
+
+    const a = parse<Row>(
+      await call("create_database_row", { title: "A", values: { Points: 4 } })
+    );
+    const b = parse<Row>(
+      await call("create_database_row", {
+        title: "B",
+        values: { Points: 1, Blocks: [a.id] },
+      })
+    );
+    expect(b.properties.Double).toEqual("2");
+    expect(b.properties["Blocked points"]).toEqual("4");
+
+    const changed = parse<Property>(
+      await call("update_database_property", {
+        property: "Double",
+        formula: 'prop("Points") * 3',
+      })
+    );
+    expect(changed.formula).toEqual('prop("Points") * 3');
+
+    const broken = await call("update_database_property", {
+      property: "Double",
+      formula: 'prop("Missing") * 3',
+    });
+    expect(broken?.result?.isError).toBe(true);
+  });
+
+  it("does not let a member without permission change properties", async () => {
+    const { user, collection } = await buildDatabase();
+    const member = await buildOAuthUser({ teamId: user.teamId });
+
+    const res = await callMcpTool(
+      server,
+      member.accessToken,
+      "create_database_property",
+      { collectionId: collection.id, name: "Nope", type: "text" }
+    );
+    expect(res?.result?.isError).toBe(true);
+  });
+});
+
+describe("database view tools", () => {
+  it("creates, updates, lists and deletes views by property name", async () => {
+    const { call } = await buildDatabase();
+    parse(
+      await call("create_database_property", {
+        name: "Status",
+        type: "status",
+        choices: [
+          { name: "Todo", group: "todo" },
+          { name: "Done", group: "done" },
+        ],
+      })
+    );
+    parse(
+      await call("create_database_property", { name: "Due", type: "date" })
+    );
+    parse(
+      await call("create_database_property", { name: "Points", type: "number" })
+    );
+
+    type View = {
+      id: string;
+      name: string;
+      type: string;
+      url: string;
+      config: Record<string, unknown>;
+    };
+
+    const board = parse<View>(
+      await call("create_database_view", {
+        name: "Board",
+        type: "board",
+        groupBy: "Status",
+        filters: [
+          { property: "Status", operator: "is", value: "Todo" },
+          {
+            operator: "or",
+            filters: [
+              { property: "Points", operator: "gt", value: 1 },
+              { property: "title", operator: "contains", value: "x" },
+            ],
+          },
+        ],
+        sorts: [{ property: "Points", direction: "desc" }],
+        visibleProperties: ["Points", "Due"],
+      })
+    );
+    expect(board.type).toEqual("board");
+    expect(board.url).toMatch(/\/collection\/.+\/database\?view=/);
+    expect(board.config.groupBy).toEqual("Status");
+    expect(board.config.visibleProperties).toEqual(["Points", "Due"]);
+    expect(board.config.filters).toEqual([
+      { property: "Status", operator: "is", value: "Todo" },
+      {
+        operator: "or",
+        filters: [
+          { property: "Points", operator: "gt", value: 1 },
+          { property: "title", operator: "contains", value: "x" },
+        ],
+      },
+    ]);
+
+    await call("create_database_row", {
+      title: "x",
+      values: { Status: "Todo", Points: 0 },
+    });
+    await call("create_database_row", {
+      title: "y",
+      values: { Status: "Todo", Points: 0 },
+    });
+    const rows = parse<{ total: number; rows: Row[] }>(
+      await call("query_database_rows", { viewId: board.id })
+    );
+    expect(rows.rows.map((row) => row.title)).toEqual(["x"]);
+
+    const updated = parse<View>(
+      await call("update_database_view", {
+        viewId: board.id,
+        name: "Calendar",
+        dateProperty: "Due",
+        groupBy: null,
+        calculations: { Points: "sum", title: "count_all" },
+      })
+    );
+    expect(updated.name).toEqual("Calendar");
+    expect(updated.config.groupBy).toBeUndefined();
+    expect(updated.config.dateProperty).toEqual("Due");
+    expect(updated.config.calculations).toEqual({
+      Points: "sum",
+      title: "count_all",
+    });
+    // Settings that were not given are kept.
+    expect(updated.config.sorts).toEqual([
+      { property: "Points", direction: "desc" },
+    ]);
+
+    const views = parseList<View>(await call("list_database_views"));
+    expect(views.map((view) => view.name)).toContain("Calendar");
+
+    parse(await call("delete_database_view", { viewId: board.id }));
+    const after = parseList<View>(await call("list_database_views"));
+    expect(after.map((view) => view.id)).not.toContain(board.id);
+  });
+});
+
+describe("database row template tools", () => {
+  it("manages row templates and creates rows from them", async () => {
+    const { call } = await buildDatabase();
+    parse(
+      await call("create_database_property", {
+        name: "Status",
+        type: "select",
+        choices: [{ name: "Todo" }, { name: "Done" }],
+      })
+    );
+    parse(
+      await call("create_database_property", { name: "Points", type: "number" })
+    );
+
+    type Template = {
+      id: string;
+      name: string;
+      title: string | null;
+      isDefault: boolean;
+      values: Record<string, unknown>;
+    };
+
+    const template = parse<Template>(
+      await call("create_database_row_template", {
+        name: "Task",
+        title: "New task",
+        values: { Status: "Todo", Points: 2 },
+      })
+    );
+    expect(template.values).toEqual({ Status: "Todo", Points: 2 });
+
+    const row = parse<Row>(
+      await call("create_database_row", {
+        rowTemplateId: template.id,
+        values: { Points: 5 },
+      })
+    );
+    expect(row.title).toEqual("New task");
+    expect(row.properties.Status).toEqual("Todo");
+    expect(row.properties.Points).toEqual(5);
+
+    const updated = parse<Template>(
+      await call("update_database_row_template", {
+        rowTemplateId: template.id,
+        name: "Bug",
+        isDefault: true,
+        values: { Status: "Done" },
+      })
+    );
+    expect(updated.name).toEqual("Bug");
+    expect(updated.isDefault).toBe(true);
+    expect(updated.values).toEqual({ Status: "Done" });
+
+    const listed = parseList<Template>(
+      await call("list_database_row_templates")
+    );
+    expect(listed.map((item) => item.name)).toEqual(["Bug"]);
+
+    parse(
+      await call("delete_database_row_template", { rowTemplateId: template.id })
+    );
+    expect(
+      parseList<Template>(await call("list_database_row_templates"))
+    ).toEqual([]);
+  });
+});
+
+describe("database report tools", () => {
+  it("creates rows in bulk, calculates over them and exports them", async () => {
+    const { call } = await buildDatabase();
+    parse(
+      await call("create_database_property", {
+        name: "Status",
+        type: "select",
+        choices: [{ name: "Todo" }, { name: "Done" }],
+      })
+    );
+    parse(
+      await call("create_database_property", { name: "Points", type: "number" })
+    );
+
+    const created = parse<{ created: number; rows: Row[] }>(
+      await call("create_database_rows", {
+        rows: [
+          { title: "A", values: { Status: "Todo", Points: 1 } },
+          { title: "B", values: { Status: "Done", Points: 2 } },
+          { title: "C", values: { Status: "Todo", Points: 4 } },
+        ],
+      })
+    );
+    expect(created.created).toEqual(3);
+    expect(created.rows.map((row) => row.title)).toEqual(["A", "B", "C"]);
+
+    // A row that is not valid leaves no rows behind.
+    const invalid = await call("create_database_rows", {
+      rows: [
+        { title: "D", values: { Points: 1 } },
+        { title: "E", values: { Status: "Later" } },
+      ],
+    });
+    expect(invalid?.result?.isError).toBe(true);
+    expect(invalid?.result?.content?.[0]?.text).toContain("Row 2");
+
+    const totals = parse<{
+      results: Record<string, { value: number | string | null }>;
+    }>(
+      await call("calculate_database_rows", {
+        calculations: { Points: "sum", title: "count_all" },
+      })
+    );
+    expect(Number(totals.results.Points.value)).toEqual(7);
+    expect(Number(totals.results.title.value)).toEqual(3);
+
+    const filtered = parse<{
+      results: Record<string, { value: number | string | null }>;
+    }>(
+      await call("calculate_database_rows", {
+        filters: [{ property: "Status", operator: "is", value: "Todo" }],
+        calculations: { Points: "sum" },
+      })
+    );
+    expect(Number(filtered.results.Points.value)).toEqual(5);
+
+    const exported = parse<{ csv: string; rowCount: number }>(
+      await call("export_database_rows", {
+        filters: [{ property: "Status", operator: "is", value: "Todo" }],
+        sorts: [{ property: "Points", direction: "desc" }],
+        properties: ["Points", "Status"],
+      })
+    );
+    expect(exported.rowCount).toEqual(2);
+    const lines = exported.csv.trim().split(/\r?\n/);
+    expect(lines[0]).toContain("Points");
+    expect(lines[1]).toContain("C");
+    expect(lines[1]).toContain("4");
+    expect(lines[2]).toContain("A");
+  });
+});

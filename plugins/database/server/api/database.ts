@@ -3,6 +3,7 @@ import Router from "@koa/router";
 import fractionalIndex from "fractional-index";
 import type { Transaction, WhereOptions } from "sequelize";
 import { Op, QueryTypes, Sequelize } from "sequelize";
+import type { z } from "zod";
 import type { Fn, Literal } from "sequelize/types/utils";
 import {
   DatabaseCalculation,
@@ -1884,6 +1885,63 @@ async function removeChoicesFromValues(
       );
     }
   }
+}
+
+/**
+ * Runs the handler of a route of this router outside of an HTTP request, for
+ * callers such as the MCP tools that have already authenticated the user. The
+ * body is validated with the schema of the route, and the handler runs in a
+ * transaction when the route does. Rate limits of the route do not apply.
+ *
+ * @param ctx a context with the acting user, it is not changed.
+ * @param name the name of the route, such as "databaseProperties.create".
+ * @param schema the schema of the route.
+ * @param body the body of the request.
+ * @returns the body of the response.
+ * @throws ValidationError if the body is not valid.
+ */
+export async function runDatabaseRoute<T = unknown>(
+  ctx: Context,
+  name: string,
+  schema: z.ZodType<{ body?: unknown }>,
+  body: unknown
+): Promise<T> {
+  const layer = router.stack.find(
+    (item) => item.path === name || item.path === `/${name}`
+  );
+  if (!layer) {
+    throw new Error(`Route ${name} does not exist`);
+  }
+  const handler = layer.stack[layer.stack.length - 1] as unknown as (
+    ctx: Context,
+    next: () => Promise<void>
+  ) => Promise<void>;
+
+  const parsed = schema.safeParse({ body, query: {} });
+  if (!parsed.success) {
+    const { path, message } = parsed.error.issues[0];
+    throw ValidationError(
+      path.length > 0 ? `${String(path[path.length - 1])}: ${message}` : message
+    );
+  }
+
+  // Presenters read the API version from the headers of the request.
+  const inner = {
+    ...ctx,
+    headers: ctx.headers ?? {},
+    input: parsed.data,
+  } as Context;
+  const run = () => handler(inner, async () => {});
+
+  if (layer.stack.some((item) => item.name === "transactionMiddleware")) {
+    await sequelize.transaction(async (transaction) => {
+      inner.transaction = transaction;
+      await run();
+    });
+  } else {
+    await run();
+  }
+  return inner.body as T;
 }
 
 export default router;

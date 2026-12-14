@@ -113,7 +113,7 @@ describe("database tools", () => {
       properties: {
         name: string;
         type: string;
-        choices?: string[];
+        choices?: { name: string }[];
         canSet: boolean;
       }[];
       views: { id: string; type: string }[];
@@ -131,7 +131,10 @@ describe("database tools", () => {
       "Blocks",
       "Double",
     ]);
-    expect(data.properties[0].choices).toEqual(["Todo", "Done"]);
+    expect(data.properties[0].choices?.map((choice) => choice.name)).toEqual([
+      "Todo",
+      "Done",
+    ]);
     expect(data.properties[0].canSet).toBe(true);
     expect(data.properties[5].canSet).toBe(false);
     expect(data.views.length).toBeGreaterThanOrEqual(1);

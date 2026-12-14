@@ -31,9 +31,9 @@ import {
   withTracing,
 } from "@server/mcp/util";
 import {
+  Attachment,
   Collection,
   Document,
-  DatabaseView,
   DocumentPropertyValue,
   User,
   type DatabaseProperty,
@@ -46,9 +46,11 @@ import {
   loadCsvLookups,
   loadRowsContext,
   relatedDocumentIds,
+  runDatabaseRoute,
 } from "../api/database";
+import { DatabaseRowsCreateSchema } from "../api/schema";
 import propertyValuesWriter from "../commands/propertyValuesWriter";
-import rowCreator from "../commands/rowCreator";
+import rowCreator, { assignRowNumbers } from "../commands/rowCreator";
 import { loadFormulaValues } from "../helpers/formulaValues";
 import { loadRelatedDocuments } from "../helpers/relatedDocuments";
 import { loadRollupValues } from "../helpers/rollupValues";
@@ -63,7 +65,7 @@ const uuidPattern =
 const rowFields = new Set<string>(Object.values(DatabaseRowField));
 
 /** A value as a tool receives it, null to clear the value. */
-const inputValue = z.union([
+export const inputValue = z.union([
   z.string().max(DatabaseValidation.maxTextLength),
   z.number(),
   z.boolean(),
@@ -71,10 +73,10 @@ const inputValue = z.union([
   z.null(),
 ]);
 
-const valuesSchema = z
+export const valuesSchema = z
   .record(z.string().max(200), inputValue)
   .describe(
-    'The values to set, keyed by property name or id. Text, URL, email and phone take a string. Number takes a number. Checkbox takes true or false. Select and status take the name of a choice, multi-select a list of names. Date takes "YYYY-MM-DD", or "YYYY-MM-DD → YYYY-MM-DD" for a period. Person takes a list of user names or emails. Relation takes a list of document ids of the related rows. null clears the value. Files, rollups, formulas, ids and created or updated properties cannot be set.'
+    'The values to set, keyed by property name or id. Text, URL, email and phone take a string. Number takes a number. Checkbox takes true or false. Select and status take the name of a choice, multi-select a list of names. Date takes "YYYY-MM-DD", or "YYYY-MM-DD → YYYY-MM-DD" for a period. Person takes a list of user names or emails. Relation takes a list of document ids of the related rows. File takes a list of ids of attachments of the document of the row, so it can only be set on an existing row. null clears the value. Rollups, formulas, ids and created or updated properties cannot be set.'
   );
 
 /** A row as a tool returns it. */
@@ -95,7 +97,7 @@ type PresentedRow = {
  * @returns the property.
  * @throws ValidationError if no property matches.
  */
-function findProperty(
+export function findProperty(
   properties: DatabaseProperty[],
   key: string
 ): DatabaseProperty {
@@ -120,7 +122,7 @@ function findProperty(
  * @returns the id, name and type, with the names of choices and whether
  * values can be set.
  */
-function presentProperty(property: DatabaseProperty) {
+export function presentProperty(property: DatabaseProperty) {
   const choices = property.options?.choices;
   return {
     id: property.id,
@@ -130,9 +132,7 @@ function presentProperty(property: DatabaseProperty) {
     ...(property.type === DatabasePropertyType.Relation && {
       relatedCollectionId: DatabasePropertyHelper.relationTarget(property),
     }),
-    canSet:
-      !DatabasePropertyHelper.isComputed(property.type) &&
-      property.type !== DatabasePropertyType.File,
+    canSet: !DatabasePropertyHelper.isComputed(property.type),
   };
 }
 
@@ -147,7 +147,7 @@ function presentProperty(property: DatabaseProperty) {
  * @param documents the rows to present.
  * @returns the rows in the order they were given.
  */
-async function presentRows(
+export async function presentRows(
   ctx: Context,
   properties: DatabaseProperty[],
   documents: Document[]
@@ -285,7 +285,7 @@ async function presentRows(
  * @throws ValidationError if a property does not exist, cannot be set, or a
  * value cannot be read as its type.
  */
-async function parseValues(
+export async function parseValues(
   ctx: Context,
   properties: DatabaseProperty[],
   input: Record<string, z.infer<typeof inputValue>>
@@ -312,16 +312,44 @@ async function parseValues(
 
   const values: Record<string, unknown> = {};
   for (const [property, raw] of entries) {
-    if (
-      DatabasePropertyHelper.isComputed(property.type) ||
-      property.type === DatabasePropertyType.File
-    ) {
+    if (DatabasePropertyHelper.isComputed(property.type)) {
       throw ValidationError(
         `Property "${property.name}" (${property.type}) cannot be set`
       );
     }
     if (raw === null || raw === "" || (Array.isArray(raw) && !raw.length)) {
       values[property.id] = null;
+      continue;
+    }
+
+    // Files are given as the ids of attachments, the writer checks that they
+    // belong to the document of the row.
+    if (property.type === DatabasePropertyType.File) {
+      const ids = (Array.isArray(raw) ? raw : String(raw).split(","))
+        .map((id) => id.trim())
+        .filter(Boolean);
+      const invalid = ids.find((id) => !uuidPattern.test(id));
+      if (invalid) {
+        throw ValidationError(
+          `Property "${property.name}" takes attachment ids, "${invalid}" is not one`
+        );
+      }
+      const attachments = await Attachment.findAll({
+        where: { id: ids, teamId: ctx.auth.user.teamId },
+      });
+      const byId = new Map(attachments.map((item) => [item.id, item]));
+      values[property.id] = ids.map((id) => {
+        const attachment = byId.get(id);
+        if (!attachment) {
+          throw ValidationError(`Attachment ${id} does not exist`);
+        }
+        return {
+          id: attachment.id,
+          name: attachment.name,
+          contentType: attachment.contentType,
+          size: Number(attachment.size),
+        };
+      });
       continue;
     }
 
@@ -378,12 +406,83 @@ async function parseValues(
   return values;
 }
 
-type FilterInput = {
-  property: string;
-  operator: DatabaseFilterOperator;
-  value?: string | number | boolean;
-  valueEnd?: string;
-};
+const conditionSchema = z.object({
+  property: z
+    .string()
+    .max(200)
+    .describe("The name or id of the property, or a field."),
+  operator: z
+    .enum(DatabaseFilterOperator)
+    .describe(
+      "is, is_not, contains, is_empty, is_not_empty, gt, lt (numbers), before, after, within (dates)."
+    ),
+  value: z
+    .union([
+      z.string().max(DatabaseValidation.maxTextLength),
+      z.number(),
+      z.boolean(),
+    ])
+    .optional()
+    .describe(
+      'The value to compare with: the name of a choice for select properties, "YYYY-MM-DD" for dates, a user id for people, a document id for relations. Not used by is_empty and is_not_empty.'
+    ),
+  valueEnd: optionalString().describe(
+    'The last day "YYYY-MM-DD" of the period, for the within operator, where value is the first day.'
+  ),
+});
+
+const groupOperator = z
+  .enum(["and", "or"])
+  .describe("How the conditions of the group are combined.");
+
+/** A group inside a group, which holds conditions only. */
+const innerGroupSchema = z.object({
+  operator: groupOperator,
+  filters: z.array(conditionSchema).max(DatabaseValidation.maxConditions),
+});
+
+const groupSchema = z.object({
+  operator: groupOperator,
+  filters: z
+    .array(z.union([conditionSchema, innerGroupSchema]))
+    .max(DatabaseValidation.maxConditions),
+});
+
+/**
+ * The filters of a tool call: conditions, and groups of conditions that can
+ * hold one more level of groups, which is as deep as filters can be nested.
+ */
+export const filtersSchema = z
+  .array(z.union([conditionSchema, groupSchema]))
+  .max(DatabaseValidation.maxConditions)
+  .describe(
+    'The conditions rows must match. An entry is a condition, or a group { operator: "and" | "or", filters: [...] } of conditions that is matched as a whole.'
+  );
+
+export const filterOperatorSchema = z
+  .enum(["and", "or"])
+  .describe(
+    "Whether rows must match all filters (and, the default) or any (or)."
+  );
+
+export const sortsSchema = z
+  .array(
+    z.object({
+      property: z
+        .string()
+        .max(200)
+        .describe("The name or id of the property, or a field."),
+      direction: z.enum(["asc", "desc"]),
+    })
+  )
+  .max(DatabaseValidation.maxConditions)
+  .describe("The order of the rows.");
+
+type ConditionInput = z.infer<typeof conditionSchema>;
+
+export type FilterInput =
+  | ConditionInput
+  | { operator: "and" | "or"; filters: FilterInput[] };
 
 /**
  * Converts the filters of a tool call, which name properties and choices, to
@@ -393,11 +492,17 @@ type FilterInput = {
  * @param filters the filters as the tool received them.
  * @returns the filters by property id or document field.
  */
-function toFilters(
+export function toFilters(
   properties: DatabaseProperty[],
   filters: FilterInput[]
 ): DatabaseFilterItem[] {
-  return filters.map((filter) => {
+  return filters.map((filter): DatabaseFilterItem => {
+    if ("filters" in filter) {
+      return {
+        operator: filter.operator,
+        filters: toFilters(properties, filter.filters),
+      };
+    }
     const value =
       filter.operator === DatabaseFilterOperator.Within
         ? { start: String(filter.value ?? ""), end: filter.valueEnd ?? "" }
@@ -444,7 +549,7 @@ function toFilters(
  * @param sorts the sorts as the tool received them.
  * @returns the sorts by property id or document field.
  */
-function toSorts(
+export function toSorts(
   properties: DatabaseProperty[],
   sorts: { property: string; direction: "asc" | "desc" }[]
 ): DatabaseSort[] {
@@ -462,67 +567,16 @@ function toSorts(
 }
 
 /**
- * Registers the MCP tools of databases on the given server, filtered by the
- * OAuth scopes granted to the current token. Rows are documents, so reading
+ * Registers the MCP tools that read and write the rows of databases, filtered
+ * by the OAuth scopes granted to the current token. Rows are documents, so reading
  * rows needs the scope to read documents and writing them the scope to
  * create or update documents.
  *
  * @param server the MCP server instance to register on.
  * @param scopes the OAuth scopes granted to the access token.
  */
-export function databaseTools(server: McpServer, scopes: string[]) {
+export function databaseRowTools(server: McpServer, scopes: string[]) {
   if (AuthenticationHelper.canAccess("documents.list", scopes)) {
-    server.registerTool(
-      "list_database_properties",
-      {
-        title: "List database properties",
-        description:
-          "Lists the properties (columns) and the views of the database of a collection. Every collection can be used as a database, where each document is a row. Call this before reading or writing rows to learn the property names, their types and the choices of select properties.",
-        annotations: {
-          destructiveHint: false,
-          idempotentHint: true,
-          openWorldHint: false,
-          readOnlyHint: true,
-        },
-        inputSchema: z.object({
-          collectionId: z.string().describe("The id of the collection."),
-        }),
-      },
-      withTracing(
-        "list_database_properties",
-        async ({ collectionId }, extra) => {
-          try {
-            const user = getActorFromContext(extra);
-            const collection = await Collection.findByPk(collectionId, {
-              userId: user.id,
-            });
-            authorize(user, "read", collection);
-
-            const [{ properties }, views] = await Promise.all([
-              loadRowsContext(collection),
-              DatabaseView.findAll({
-                where: { collectionId: collection.id },
-                order: [["createdAt", "ASC"]],
-              }),
-            ]);
-
-            return success({
-              collectionId: collection.id,
-              name: collection.name,
-              properties: properties.map(presentProperty),
-              views: views.map((view) => ({
-                id: view.id,
-                name: view.name,
-                type: view.type,
-              })),
-            });
-          } catch (message) {
-            return error(message);
-          }
-        }
-      )
-    );
-
     server.registerTool(
       "query_database_rows",
       {
@@ -540,55 +594,9 @@ export function databaseTools(server: McpServer, scopes: string[]) {
           viewId: optionalString().describe(
             "The id of a view whose saved filters and sorts are applied."
           ),
-          filters: z
-            .array(
-              z.object({
-                property: z
-                  .string()
-                  .max(200)
-                  .describe("The name or id of the property, or a field."),
-                operator: z
-                  .enum(DatabaseFilterOperator)
-                  .describe(
-                    "is, is_not, contains, is_empty, is_not_empty, gt, lt (numbers), before, after, within (dates)."
-                  ),
-                value: z
-                  .union([
-                    z.string().max(DatabaseValidation.maxTextLength),
-                    z.number(),
-                    z.boolean(),
-                  ])
-                  .optional()
-                  .describe(
-                    'The value to compare with: the name of a choice for select properties, "YYYY-MM-DD" for dates, a user id for people, a document id for relations. Not used by is_empty and is_not_empty.'
-                  ),
-                valueEnd: optionalString().describe(
-                  'The last day "YYYY-MM-DD" of the period, for the within operator, where value is the first day.'
-                ),
-              })
-            )
-            .max(DatabaseValidation.maxConditions)
-            .optional()
-            .describe("The conditions rows must match."),
-          filterOperator: z
-            .enum(["and", "or"])
-            .optional()
-            .describe(
-              "Whether rows must match all filters (and, the default) or any (or)."
-            ),
-          sorts: z
-            .array(
-              z.object({
-                property: z
-                  .string()
-                  .max(200)
-                  .describe("The name or id of the property, or a field."),
-                direction: z.enum(["asc", "desc"]),
-              })
-            )
-            .max(DatabaseValidation.maxConditions)
-            .optional()
-            .describe("The order of the rows."),
+          filters: filtersSchema.optional(),
+          filterOperator: filterOperatorSchema.optional(),
+          sorts: sortsSchema.optional(),
           offset: z.coerce
             .number()
             .int()
@@ -732,9 +740,72 @@ export function databaseTools(server: McpServer, scopes: string[]) {
           parentDocumentId: optionalString().describe(
             "The id of a row of the same collection to create this row under, as a sub-item."
           ),
+          rowTemplateId: optionalString().describe(
+            'The id of a row template to start from, see "list_database_row_templates". Values given here win over those of the template.'
+          ),
         }),
       },
       withTracing("create_database_row", async (input, extra) => {
+        try {
+          const user = getActorFromContext(extra);
+          const ctx = buildAPIContext(extra);
+          const collection = await Collection.findByPk(input.collectionId, {
+            userId: user.id,
+          });
+          authorize(user, "readDocument", collection);
+
+          const { properties } = await loadRowsContext(collection);
+          const res = await runDatabaseRoute<{
+            data: { document: { id: string } };
+          }>(ctx, "databaseRows.create", DatabaseRowsCreateSchema, {
+            collectionId: collection.id,
+            title: input.title,
+            parentDocumentId: input.parentDocumentId,
+            rowTemplateId: input.rowTemplateId,
+            values: await parseValues(ctx, properties, input.values ?? {}),
+          });
+
+          const document = await Document.findByPk(res.data.document.id, {
+            userId: user.id,
+            rejectOnEmpty: true,
+          });
+          const [row] = await presentRows(ctx, properties, [document]);
+          return success({ collectionId: collection.id, ...row });
+        } catch (message) {
+          return error(message);
+        }
+      })
+    );
+
+    server.registerTool(
+      "create_database_rows",
+      {
+        title: "Create database rows",
+        description: `Creates several rows in the database of a collection at once, up to ${DatabaseValidation.maxImportBatch} per call. Either every row is created or none. Use this to import a table or a CSV file: create the properties first, then pass each line as a row.`,
+        annotations: {
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: false,
+          readOnlyHint: false,
+        },
+        inputSchema: z.object({
+          collectionId: z.string().describe("The id of the collection."),
+          rows: z
+            .array(
+              z.object({
+                title: z
+                  .string()
+                  .max(DatabaseValidation.maxTextLength)
+                  .describe("The title of the row."),
+                values: valuesSchema.optional(),
+              })
+            )
+            .min(1)
+            .max(DatabaseValidation.maxImportBatch)
+            .describe("The rows to create, in order."),
+        }),
+      },
+      withTracing("create_database_rows", async (input, extra) => {
         try {
           const ctx = buildAPIContext(extra);
           const created = await sequelize.transaction(async (transaction) => {
@@ -742,30 +813,43 @@ export function databaseTools(server: McpServer, scopes: string[]) {
 
             const { collection } = await authorizeDocumentCreate(ctx, {
               collectionId: input.collectionId,
-              parentDocumentId: input.parentDocumentId,
             });
             if (!collection || collection.id !== input.collectionId) {
-              throw ValidationError(
-                "parentDocumentId must be in the collection"
-              );
+              throw ValidationError("collectionId must refer to a collection");
             }
 
             const { properties } = await loadRowsContext(collection);
-            const { document } = await rowCreator(ctx, {
-              collection,
-              title: input.title,
-              parentDocumentId: input.parentDocumentId,
-              values: await parseValues(ctx, properties, input.values ?? {}),
-            });
-            return { collection, document };
+            const documents: Document[] = [];
+            for (const [position, row] of input.rows.entries()) {
+              try {
+                const { document } = await rowCreator(ctx, {
+                  collection,
+                  title: row.title,
+                  values: await parseValues(ctx, properties, row.values ?? {}),
+                  assignNumbers: false,
+                });
+                documents.push(document);
+              } catch (err) {
+                if ((err as { status?: number }).status === 400) {
+                  throw ValidationError(
+                    `Row ${position + 1}: ${err instanceof Error ? err.message : "Invalid value"}`
+                  );
+                }
+                throw err;
+              }
+            }
+            await assignRowNumbers(ctx, collection);
+            return { collection, documents };
           });
 
           // Read with a context that is not bound to the finished transaction.
+          const fresh = buildAPIContext(extra);
           const { properties } = await loadRowsContext(created.collection);
-          const [row] = await presentRows(buildAPIContext(extra), properties, [
-            created.document,
-          ]);
-          return success({ collectionId: created.collection.id, ...row });
+          return success({
+            collectionId: created.collection.id,
+            created: created.documents.length,
+            rows: await presentRows(fresh, properties, created.documents),
+          });
         } catch (message) {
           return error(message);
         }

@@ -9,7 +9,7 @@ import { notificationTools } from "./tools/notifications";
 import { revisionTools } from "./tools/revisions";
 import { templateTools } from "./tools/templates";
 import { userTools } from "./tools/users";
-import { databaseTools } from "../../plugins/database/server/mcp/tools";
+import { databaseTools } from "../../plugins/database/server/mcp";
 import { skillResources, skillsExtensionId } from "./skills";
 import { iconNamesResourceUri } from "./util";
 import { version } from "../../package.json";
@@ -118,4 +118,4 @@ Each user can have a personal collection, marked with isPersonal. It is private 
 
 When asked to create a document that follows a template, use the "list_templates" tool to find a matching template. To use it unchanged, pass its ID as templateId to "create_document" and the new document is pre-filled from it. To adapt it first, read its body with the "fetch" tool (resource "template"), modify it, and pass the result as the text parameter to "create_document".
 
-Every collection can be used as a database: each document is a row, and the collection defines properties (columns) such as status, date, person or relation. Use "list_database_properties" to learn the properties of a collection, "query_database_rows" to read rows with their values, and "create_database_row" or "update_database_row" to write values. The title and content of a row are those of its document.`;
+Every collection can be used as a database: each document is a row, and the collection defines properties (columns) such as status, date, person, relation, rollup or formula. Use "list_database_properties" to learn the properties of a collection, "query_database_rows" to read rows with their values, and "create_database_row", "create_database_rows" or "update_database_row" to write values. The title and content of a row are those of its document, so use "update_document" to change them and "delete_document" to delete a row. The structure is managed with "create_database_property", "update_database_property" and "delete_database_property", saved views (table, board, calendar, timeline, list, gallery) with the "*_database_view" tools, and presets for new rows with the "*_database_row_template" tools. "calculate_database_rows" computes sums, counts and averages, and "export_database_rows" returns CSV. Properties, choices and people are given by name. To show a view inside a document, put the url of the view alone on a line as a link whose text is the url.`;
