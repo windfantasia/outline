@@ -40,6 +40,7 @@ import { sequelize } from "@server/storage/database";
 import { LockHelper } from "@server/storage/LockHelper";
 import type { Context } from "@server/types";
 import propertyValuesWriter from "../commands/propertyValuesWriter";
+import { assignUniqueIds } from "../commands/uniqueIdAssigner";
 import {
   buildDateCondition,
   buildFilterConditions,
@@ -198,6 +199,16 @@ router.post(
     }
     await assertNameAvailable(collection.id, name, transaction);
 
+    if (type === DatabasePropertyType.UniqueId) {
+      const idProperties = await DatabaseProperty.count({
+        where: { collectionId: collection.id, type },
+        transaction,
+      });
+      if (idProperties > 0) {
+        throw ValidationError("A collection can have only one ID property");
+      }
+    }
+
     const property = await DatabaseProperty.createWithCtx(ctx, {
       name,
       type,
@@ -214,6 +225,11 @@ router.post(
       teamId: collection.teamId,
       createdById: user.id,
     });
+
+    // Existing rows are numbered when the property is created.
+    if (type === DatabasePropertyType.UniqueId) {
+      await assignUniqueIds(collection.id, [property], transaction);
+    }
 
     // The first property turns the collection into a database, which needs a
     // view to be displayed in.
@@ -475,6 +491,8 @@ router.post(
     ]);
     const propertiesById = new Map(properties.map((p) => [p.id, p]));
 
+    await assignUniqueIds(collection.id, properties);
+
     // Conditions sent with the request replace those saved on the view, which
     // lets a client preview changes before they are saved. A saved condition
     // may refer to a property that was deleted since, those are skipped.
@@ -588,6 +606,27 @@ router.post(
       values: values ?? {},
     });
 
+    // The new row gets the next number of the unique id property.
+    const idProperties = await DatabaseProperty.findAll({
+      where: {
+        collectionId: collection.id,
+        type: DatabasePropertyType.UniqueId,
+      },
+      transaction: ctx.transaction,
+    });
+    if (idProperties.length) {
+      await assignUniqueIds(collection.id, idProperties, ctx.transaction);
+      stored.push(
+        ...(await DocumentPropertyValue.findAll({
+          where: {
+            documentId: document.id,
+            propertyId: idProperties.map((property) => property.id),
+          },
+          transaction: ctx.transaction,
+        }))
+      );
+    }
+
     ctx.body = {
       data: {
         document: await presentDocument(ctx, document),
@@ -608,6 +647,18 @@ router.post(
 
     const document = await Document.findByPkWithCtx(ctx, documentId);
     authorize(user, "read", document);
+
+    if (document.collectionId) {
+      const idProperties = await DatabaseProperty.findAll({
+        where: {
+          collectionId: document.collectionId,
+          type: DatabasePropertyType.UniqueId,
+        },
+      });
+      if (idProperties.length) {
+        await assignUniqueIds(document.collectionId, idProperties);
+      }
+    }
 
     // Values of deleted properties are kept until cleanup, the join on the
     // property leaves them out.
@@ -694,10 +745,9 @@ async function removeChoicesFromValues(
       await value.update(
         {
           valueIds,
-          value:
-            property.type === DatabasePropertyType.Select
-              ? valueIds[0]
-              : valueIds,
+          value: DatabasePropertyHelper.isSingleChoice(property.type)
+            ? valueIds[0]
+            : valueIds,
         },
         { transaction }
       );

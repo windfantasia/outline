@@ -14,6 +14,14 @@ export enum DatabasePropertyType {
   Checkbox = "checkbox",
   Url = "url",
   Relation = "relation",
+  Status = "status",
+  Email = "email",
+  Phone = "phone",
+  CreatedTime = "created_time",
+  CreatedBy = "created_by",
+  UpdatedTime = "updated_time",
+  UpdatedBy = "updated_by",
+  UniqueId = "unique_id",
 }
 
 /** The layout a database view displays its rows in. */
@@ -24,7 +32,10 @@ export enum DatabaseViewType {
   Timeline = "timeline",
 }
 
-/** A choice of a select or multi-select property. */
+/** The group a choice of a status property belongs to. */
+export type DatabaseStatusGroup = "todo" | "in_progress" | "done";
+
+/** A choice of a select, multi-select or status property. */
 export type DatabasePropertyChoice = {
   /** Unique identifier of the choice, a UUID. */
   id: string;
@@ -32,6 +43,8 @@ export type DatabasePropertyChoice = {
   name: string;
   /** Color of the choice as a hex value. */
   color?: string;
+  /** The group of the choice, only used by status properties. */
+  group?: DatabaseStatusGroup;
 };
 
 /** Type specific settings of a database property. */
@@ -44,6 +57,8 @@ export type DatabasePropertyOptions = {
   includeTime?: boolean;
   /** Whether a date property may hold a range with a different end. */
   allowRange?: boolean;
+  /** The prefix displayed before the number of a unique id property. */
+  prefix?: string;
 };
 
 /** The value of a date property. */

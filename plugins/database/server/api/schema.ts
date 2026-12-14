@@ -23,6 +23,7 @@ const ChoiceSchema = z.object({
     .string()
     .regex(/^#[0-9a-fA-F]{3,8}$/)
     .optional(),
+  group: z.enum(["todo", "in_progress", "done"]).optional(),
 });
 
 const PropertyOptionsSchema = z.object({
@@ -30,6 +31,7 @@ const PropertyOptionsSchema = z.object({
   numberFormat: z.enum(["plain", "comma", "percent"]).optional(),
   includeTime: z.boolean().optional(),
   allowRange: z.boolean().optional(),
+  prefix: z.string().max(100).optional(),
 });
 
 const RangeSchema = z.object({

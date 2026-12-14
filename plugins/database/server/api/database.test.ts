@@ -679,3 +679,384 @@ describe("relation properties", () => {
     expect(body.data.config.timeline.autoShift).toEqual(true);
   });
 });
+
+describe("status properties", () => {
+  const [todo, doing, done] = [randomUUID(), randomUUID(), randomUUID()];
+  const choices = [
+    { id: todo, name: "Not started", group: "todo" },
+    { id: doing, name: "Working", group: "in_progress" },
+    { id: done, name: "Finished", group: "done" },
+  ];
+
+  it("should reject a status property without choices", async () => {
+    const { admin, collection } = await buildDatabase();
+
+    const res = await server.post("/api/databaseProperties.create", admin, {
+      body: {
+        collectionId: collection.id,
+        name: "Status",
+        type: DatabasePropertyType.Status,
+      },
+    });
+    expect(res.status).toEqual(400);
+  });
+
+  it("should store the group of each choice", async () => {
+    const { admin, collection } = await buildDatabase();
+
+    const property = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Status",
+      type: DatabasePropertyType.Status,
+      options: {
+        choices: [
+          { id: todo, name: "Not started" },
+          { id: done, name: "Finished", group: "done" },
+        ],
+      },
+    });
+    expect(
+      property.options.choices.map((choice: { group: string }) => choice.group)
+    ).toEqual(["todo", "done"]);
+  });
+
+  it("should store, filter and sort values", async () => {
+    const { admin, collection } = await buildDatabase();
+    const property = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Status",
+      type: DatabasePropertyType.Status,
+      options: { choices },
+    });
+    const build = (title: string) =>
+      buildDocument({
+        title,
+        teamId: admin.teamId,
+        userId: admin.id,
+        collectionId: collection.id,
+      });
+    const [a, b, c] = [await build("A"), await build("B"), await build("C")];
+
+    expect(
+      (await updateValues(admin, a.id, { [property.id]: done })).status
+    ).toEqual(200);
+    expect(
+      (await updateValues(admin, b.id, { [property.id]: todo })).status
+    ).toEqual(200);
+    expect(
+      (await updateValues(admin, c.id, { [property.id]: randomUUID() })).status
+    ).toEqual(400);
+
+    let res = await server.post("/api/databaseRows.query", admin, {
+      body: {
+        collectionId: collection.id,
+        filters: [{ propertyId: property.id, operator: "is", value: done }],
+      },
+    });
+    expect(
+      (await res.json()).data.documents.map(
+        (document: { title: string }) => document.title
+      )
+    ).toEqual(["A"]);
+
+    res = await server.post("/api/databaseRows.query", admin, {
+      body: {
+        collectionId: collection.id,
+        sorts: [{ propertyId: property.id, direction: "asc" }],
+      },
+    });
+    expect(
+      (await res.json()).data.documents.map(
+        (document: { title: string }) => document.title
+      )
+    ).toEqual(["B", "A", "C"]);
+  });
+});
+
+describe("email and phone properties", () => {
+  it("should store valid values and reject invalid ones", async () => {
+    const { admin, collection } = await buildDatabase();
+    const email = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Email",
+      type: DatabasePropertyType.Email,
+    });
+    const phone = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Phone",
+      type: DatabasePropertyType.Phone,
+    });
+    const document = await buildDocument({
+      teamId: admin.teamId,
+      userId: admin.id,
+      collectionId: collection.id,
+    });
+
+    let res = await updateValues(admin, document.id, {
+      [email.id]: "someone@example.com",
+      [phone.id]: "+82 10-1234-5678",
+    });
+    expect(res.status).toEqual(200);
+    expect((await res.json()).data.values.length).toEqual(2);
+
+    res = await updateValues(admin, document.id, {
+      [email.id]: "not-an-email",
+    });
+    expect(res.status).toEqual(400);
+
+    res = await updateValues(admin, document.id, { [phone.id]: "call me" });
+    expect(res.status).toEqual(400);
+  });
+});
+
+describe("computed properties", () => {
+  const types = [
+    DatabasePropertyType.CreatedTime,
+    DatabasePropertyType.CreatedBy,
+    DatabasePropertyType.UpdatedTime,
+    DatabasePropertyType.UpdatedBy,
+  ];
+
+  it("should create the properties and reject writes to their values", async () => {
+    const { admin, collection } = await buildDatabase();
+    const document = await buildDocument({
+      teamId: admin.teamId,
+      userId: admin.id,
+      collectionId: collection.id,
+    });
+
+    for (const type of types) {
+      const property = await createProperty(admin, {
+        collectionId: collection.id,
+        name: type,
+        type,
+      });
+      const res = await updateValues(admin, document.id, {
+        [property.id]: "2026-12-14",
+      });
+      expect(res.status).toEqual(400);
+    }
+  });
+
+  it("should filter by the user who created a row", async () => {
+    const { admin, collection } = await buildDatabase();
+    const other = await buildUser({ teamId: admin.teamId });
+    const property = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Created by",
+      type: DatabasePropertyType.CreatedBy,
+    });
+    await buildDocument({
+      title: "Mine",
+      teamId: admin.teamId,
+      userId: admin.id,
+      collectionId: collection.id,
+    });
+    await buildDocument({
+      title: "Theirs",
+      teamId: admin.teamId,
+      userId: other.id,
+      collectionId: collection.id,
+    });
+
+    const query = async (operator: string) => {
+      const res = await server.post("/api/databaseRows.query", admin, {
+        body: {
+          collectionId: collection.id,
+          filters: [{ propertyId: property.id, operator, value: other.id }],
+        },
+      });
+      return res;
+    };
+
+    const is = await query("is");
+    expect(
+      (await is.json()).data.documents.map(
+        (document: { title: string }) => document.title
+      )
+    ).toEqual(["Theirs"]);
+
+    const isNot = await query("is_not");
+    expect(
+      (await isNot.json()).data.documents.map(
+        (document: { title: string }) => document.title
+      )
+    ).toEqual(["Mine"]);
+
+    const empty = await server.post("/api/databaseRows.query", admin, {
+      body: {
+        collectionId: collection.id,
+        filters: [{ propertyId: property.id, operator: "is_empty" }],
+      },
+    });
+    expect(empty.status).toEqual(400);
+  });
+
+  it("should sort by the time a row was created", async () => {
+    const { admin, collection } = await buildDatabase();
+    const property = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Created",
+      type: DatabasePropertyType.CreatedTime,
+    });
+    const build = (title: string, createdAt: Date) =>
+      buildDocument({
+        title,
+        createdAt,
+        updatedAt: createdAt,
+        teamId: admin.teamId,
+        userId: admin.id,
+        collectionId: collection.id,
+      });
+    await build("Middle", new Date("2026-02-01T00:00:00Z"));
+    await build("Newest", new Date("2026-03-01T00:00:00Z"));
+    await build("Oldest", new Date("2026-01-01T00:00:00Z"));
+
+    const res = await server.post("/api/databaseRows.query", admin, {
+      body: {
+        collectionId: collection.id,
+        sorts: [{ propertyId: property.id, direction: "asc" }],
+      },
+    });
+    expect(
+      (await res.json()).data.documents.map(
+        (document: { title: string }) => document.title
+      )
+    ).toEqual(["Oldest", "Middle", "Newest"]);
+  });
+
+  it("should not sort by the user who created a row", async () => {
+    const { admin, collection } = await buildDatabase();
+    const property = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Created by",
+      type: DatabasePropertyType.CreatedBy,
+    });
+
+    const res = await server.post("/api/databaseRows.query", admin, {
+      body: {
+        collectionId: collection.id,
+        sorts: [{ propertyId: property.id, direction: "asc" }],
+      },
+    });
+    expect(res.status).toEqual(400);
+  });
+});
+
+describe("unique id properties", () => {
+  /**
+   * Creates a database with three documents, created in the order A, B, C.
+   */
+  async function buildNumberedRows() {
+    const { admin, collection } = await buildDatabase();
+    const build = (title: string, createdAt: Date) =>
+      buildDocument({
+        title,
+        createdAt,
+        updatedAt: createdAt,
+        teamId: admin.teamId,
+        userId: admin.id,
+        collectionId: collection.id,
+      });
+    const a = await build("A", new Date("2026-01-01T00:00:00Z"));
+    const b = await build("B", new Date("2026-01-02T00:00:00Z"));
+    const c = await build("C", new Date("2026-01-03T00:00:00Z"));
+    return { admin, collection, a, b, c };
+  }
+
+  const numbers = async (
+    admin: User,
+    collectionId: string,
+    propertyId: string
+  ) => {
+    const res = await server.post("/api/databaseRows.query", admin, {
+      body: { collectionId },
+    });
+    const body = await res.json();
+    const byDocument = new Map<string, number>(
+      body.data.values
+        .filter((v: { propertyId: string }) => v.propertyId === propertyId)
+        .map((v: { documentId: string; value: number }) => [
+          v.documentId,
+          v.value,
+        ])
+    );
+    return body.data.documents.map(
+      (document: { id: string; title: string }) => [
+        document.title,
+        byDocument.get(document.id),
+      ]
+    );
+  };
+
+  it("should number existing rows when the property is created", async () => {
+    const { admin, collection } = await buildNumberedRows();
+    const property = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "ID",
+      type: DatabasePropertyType.UniqueId,
+      options: { prefix: "TASK" },
+    });
+    expect(property.options.prefix).toEqual("TASK");
+
+    const rows = await numbers(admin, collection.id, property.id);
+    expect(Object.fromEntries(rows)).toEqual({ A: 1, B: 2, C: 3 });
+  });
+
+  it("should give a new row the next number", async () => {
+    const { admin, collection } = await buildNumberedRows();
+    const property = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "ID",
+      type: DatabasePropertyType.UniqueId,
+    });
+
+    const res = await server.post("/api/databaseRows.create", admin, {
+      body: { collectionId: collection.id, title: "D" },
+    });
+    const body = await res.json();
+    expect(res.status).toEqual(200);
+    expect(
+      body.data.values.find(
+        (v: { propertyId: string }) => v.propertyId === property.id
+      ).value
+    ).toEqual(4);
+  });
+
+  it("should not change numbers when queried again", async () => {
+    const { admin, collection } = await buildNumberedRows();
+    const property = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "ID",
+      type: DatabasePropertyType.UniqueId,
+    });
+
+    const first = await numbers(admin, collection.id, property.id);
+    const second = await numbers(admin, collection.id, property.id);
+    expect(second).toEqual(first);
+    expect(
+      await DocumentPropertyValue.count({ where: { propertyId: property.id } })
+    ).toEqual(3);
+  });
+
+  it("should reject writing a value and a second unique id property", async () => {
+    const { admin, collection, a } = await buildNumberedRows();
+    const property = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "ID",
+      type: DatabasePropertyType.UniqueId,
+    });
+
+    const write = await updateValues(admin, a.id, { [property.id]: 10 });
+    expect(write.status).toEqual(400);
+
+    const second = await server.post("/api/databaseProperties.create", admin, {
+      body: {
+        collectionId: collection.id,
+        name: "Other ID",
+        type: DatabasePropertyType.UniqueId,
+      },
+    });
+    expect(second.status).toEqual(400);
+  });
+});

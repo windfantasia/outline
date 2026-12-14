@@ -274,4 +274,142 @@ describe("DatabasePropertyHelper", () => {
       ).toEqual({ includeTime: false, allowRange: true });
     });
   });
+
+  describe("new property types", () => {
+    it("should identify computed and single choice types", () => {
+      for (const type of [
+        DatabasePropertyType.CreatedTime,
+        DatabasePropertyType.CreatedBy,
+        DatabasePropertyType.UpdatedTime,
+        DatabasePropertyType.UpdatedBy,
+        DatabasePropertyType.UniqueId,
+      ]) {
+        expect(DatabasePropertyHelper.isComputed(type)).toBe(true);
+        expect(() => DatabasePropertyHelper.normalize(type, {}, "x")).toThrow(
+          "This property is read only"
+        );
+      }
+      expect(DatabasePropertyHelper.isComputed(DatabasePropertyType.Text)).toBe(
+        false
+      );
+      expect(
+        DatabasePropertyHelper.isSingleChoice(DatabasePropertyType.Status)
+      ).toBe(true);
+      expect(
+        DatabasePropertyHelper.isSingleChoice(DatabasePropertyType.Select)
+      ).toBe(true);
+      expect(
+        DatabasePropertyHelper.isSingleChoice(DatabasePropertyType.MultiSelect)
+      ).toBe(false);
+    });
+
+    it("should store a status choice like a select", () => {
+      const result = DatabasePropertyHelper.normalize(
+        DatabasePropertyType.Status,
+        { choices },
+        choiceA
+      );
+      expect(result?.valueIds).toEqual([choiceA]);
+      expect(() =>
+        DatabasePropertyHelper.normalize(
+          DatabasePropertyType.Status,
+          { choices },
+          "9d5bf435-dc00-4475-8241-b7139b3cd8d6"
+        )
+      ).toThrow();
+    });
+
+    it("should validate status options and default the group", () => {
+      expect(() =>
+        DatabasePropertyHelper.normalizeOptions(DatabasePropertyType.Status, {})
+      ).toThrow("A status property needs at least one choice");
+      expect(() =>
+        DatabasePropertyHelper.normalizeOptions(DatabasePropertyType.Status, {
+          choices: [{ id: choiceA, name: "A", group: "bogus" as "todo" }],
+        })
+      ).toThrow();
+      const options = DatabasePropertyHelper.normalizeOptions(
+        DatabasePropertyType.Status,
+        {
+          choices: [
+            { id: choiceA, name: "A" },
+            { id: choiceB, name: "B", group: "done" },
+          ],
+        }
+      );
+      expect(options.choices?.map((choice) => choice.group)).toEqual([
+        "todo",
+        "done",
+      ]);
+    });
+
+    it("should validate emails", () => {
+      const result = DatabasePropertyHelper.normalize(
+        DatabasePropertyType.Email,
+        {},
+        " a@b.co "
+      );
+      expect(result?.valueText).toBe("a@b.co");
+      expect(() =>
+        DatabasePropertyHelper.normalize(DatabasePropertyType.Email, {}, "a@b")
+      ).toThrow("Value must be a valid email address");
+    });
+
+    it("should validate phone numbers", () => {
+      const result = DatabasePropertyHelper.normalize(
+        DatabasePropertyType.Phone,
+        {},
+        "+82 (10) 1234-5678"
+      );
+      expect(result?.valueText).toBe("+82 (10) 1234-5678");
+      expect(() =>
+        DatabasePropertyHelper.normalize(DatabasePropertyType.Phone, {}, "abc")
+      ).toThrow("Value must be a valid phone number");
+      expect(() =>
+        DatabasePropertyHelper.normalize(
+          DatabasePropertyType.Phone,
+          {},
+          "1".repeat(DatabaseValidation.maxPhoneLength + 1)
+        )
+      ).toThrow("Value must be a valid phone number");
+    });
+
+    it("should validate the prefix of a unique id property", () => {
+      expect(
+        DatabasePropertyHelper.normalizeOptions(DatabasePropertyType.UniqueId, {
+          prefix: " TASK ",
+        })
+      ).toEqual({ prefix: "TASK" });
+      expect(
+        DatabasePropertyHelper.normalizeOptions(DatabasePropertyType.UniqueId, {
+          prefix: "  ",
+        })
+      ).toEqual({});
+      expect(() =>
+        DatabasePropertyHelper.normalizeOptions(DatabasePropertyType.UniqueId, {
+          prefix: "a-b",
+        })
+      ).toThrow();
+      expect(() =>
+        DatabasePropertyHelper.normalizeOptions(DatabasePropertyType.UniqueId, {
+          prefix: "a".repeat(DatabaseValidation.maxPrefixLength + 1),
+        })
+      ).toThrow();
+    });
+
+    it("should return empty options for other new types", () => {
+      for (const type of [
+        DatabasePropertyType.Email,
+        DatabasePropertyType.Phone,
+        DatabasePropertyType.CreatedTime,
+        DatabasePropertyType.CreatedBy,
+        DatabasePropertyType.UpdatedTime,
+        DatabasePropertyType.UpdatedBy,
+      ]) {
+        expect(
+          DatabasePropertyHelper.normalizeOptions(type, { prefix: "x" })
+        ).toEqual({});
+      }
+    });
+  });
 });

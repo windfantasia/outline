@@ -12,6 +12,7 @@ import {
   type DatabaseFilter,
   type DatabaseViewConfig,
 } from "@shared/types";
+import { DatabasePropertyHelper } from "@shared/utils/DatabasePropertyHelper";
 import type Collection from "~/models/Collection";
 import type { DatabaseProperty } from "~/stores/DatabaseStore";
 import Button from "~/components/Button";
@@ -49,9 +50,25 @@ const operatorsFor = (type: DatabasePropertyType | "title") => {
       ];
     case DatabasePropertyType.Checkbox:
       return [O.Is];
+    case DatabasePropertyType.UniqueId:
+      return [
+        O.Is,
+        O.IsNot,
+        O.GreaterThan,
+        O.LessThan,
+        O.IsEmpty,
+        O.IsNotEmpty,
+      ];
     case DatabasePropertyType.Date:
       return [O.Is, O.Before, O.After, O.IsEmpty, O.IsNotEmpty];
+    case DatabasePropertyType.CreatedTime:
+    case DatabasePropertyType.UpdatedTime:
+      return [O.Is, O.Before, O.After];
+    case DatabasePropertyType.CreatedBy:
+    case DatabasePropertyType.UpdatedBy:
+      return [O.Is, O.IsNot];
     case DatabasePropertyType.Select:
+    case DatabasePropertyType.Status:
     case DatabasePropertyType.MultiSelect:
     case DatabasePropertyType.Person:
     case DatabasePropertyType.Relation:
@@ -226,7 +243,9 @@ const Database = observer(function Database_({ collection }: Props) {
     (property) =>
       property.type !== DatabasePropertyType.MultiSelect &&
       property.type !== DatabasePropertyType.Person &&
-      property.type !== DatabasePropertyType.Relation
+      property.type !== DatabasePropertyType.Relation &&
+      property.type !== DatabasePropertyType.CreatedBy &&
+      property.type !== DatabasePropertyType.UpdatedBy
   );
 
   return (
@@ -279,8 +298,8 @@ const Database = observer(function Database_({ collection }: Props) {
               <Select
                 value={
                   view.config.groupByPropertyId ??
-                  properties.find(
-                    (item) => item.type === DatabasePropertyType.Select
+                  properties.find((item) =>
+                    DatabasePropertyHelper.isSingleChoice(item.type)
                   )?.id ??
                   ""
                 }
@@ -292,7 +311,9 @@ const Database = observer(function Database_({ collection }: Props) {
                 }
               >
                 {properties
-                  .filter((item) => item.type === DatabasePropertyType.Select)
+                  .filter((item) =>
+                    DatabasePropertyHelper.isSingleChoice(item.type)
+                  )
                   .map((item) => (
                     <option key={item.id} value={item.id}>
                       {item.name}
@@ -387,7 +408,9 @@ const Database = observer(function Database_({ collection }: Props) {
               >
                 <option value="">—</option>
                 {properties
-                  .filter((item) => item.type === DatabasePropertyType.Select)
+                  .filter((item) =>
+                    DatabasePropertyHelper.isSingleChoice(item.type)
+                  )
                   .map((item) => (
                     <option key={item.id} value={item.id}>
                       {item.name}
@@ -575,7 +598,10 @@ const Database = observer(function Database_({ collection }: Props) {
                             property={property}
                             documentId={id}
                             value={database.getValue(id, property.id)}
-                            readOnly={!canUpdate}
+                            readOnly={
+                              !canUpdate ||
+                              DatabasePropertyHelper.isComputed(property.type)
+                            }
                             onChange={(value) =>
                               database
                                 .setValue(id, property.id, value)
@@ -732,7 +758,10 @@ function FilterRow({
         }))
       : type === DatabasePropertyType.Person
         ? users.orderedData.map((user) => ({ id: user.id, name: user.name }))
-        : (property?.options.choices ?? []);
+        : type === DatabasePropertyType.CreatedBy ||
+            type === DatabasePropertyType.UpdatedBy
+          ? users.orderedData.map((user) => ({ id: user.id, name: user.name }))
+          : (property?.options.choices ?? []);
 
   const setValue = (value: DatabaseFilter["value"]) =>
     onChange({ ...filter, value });
@@ -742,7 +771,10 @@ function FilterRow({
     if (
       type === DatabasePropertyType.Select ||
       type === DatabasePropertyType.MultiSelect ||
+      type === DatabasePropertyType.Status ||
       type === DatabasePropertyType.Person ||
+      type === DatabasePropertyType.CreatedBy ||
+      type === DatabasePropertyType.UpdatedBy ||
       type === DatabasePropertyType.Relation
     ) {
       valueInput = (
@@ -775,9 +807,12 @@ function FilterRow({
         <FilterInput
           key={`${filter.propertyId ?? filter.field}-${type}`}
           type={
-            type === DatabasePropertyType.Date
+            type === DatabasePropertyType.Date ||
+            type === DatabasePropertyType.CreatedTime ||
+            type === DatabasePropertyType.UpdatedTime
               ? "date"
-              : type === DatabasePropertyType.Number
+              : type === DatabasePropertyType.Number ||
+                  type === DatabasePropertyType.UniqueId
                 ? "number"
                 : "text"
           }
@@ -792,7 +827,8 @@ function FilterRow({
             setValue(
               text === ""
                 ? undefined
-                : type === DatabasePropertyType.Number
+                : type === DatabasePropertyType.Number ||
+                    type === DatabasePropertyType.UniqueId
                   ? Number(text)
                   : text
             );

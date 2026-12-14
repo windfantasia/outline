@@ -3,6 +3,7 @@ import {
   type DatabaseDateValue,
   type DatabasePropertyOptions,
   type DatabasePropertyValue,
+  type DatabaseStatusGroup,
 } from "../types";
 
 /** Limits that apply to database properties, views and values. */
@@ -25,6 +26,10 @@ export const DatabaseValidation = {
   maxValuesPerUpdate: 50,
   /** The maximum number of filters or sorts on a view. */
   maxConditions: 20,
+  /** The maximum length of the prefix of a unique id property. */
+  maxPrefixLength: 10,
+  /** The maximum length of a phone value. */
+  maxPhoneLength: 30,
 };
 
 /** The indexed columns a value is stored in, alongside the raw value. */
@@ -40,6 +45,14 @@ export type NormalizedPropertyValue = {
 
 const uuidRegex =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const phoneRegex = /^[0-9+\-() .]+$/;
+
+const prefixRegex = /^[A-Za-z0-9]*$/;
+
+const statusGroups: DatabaseStatusGroup[] = ["todo", "in_progress", "done"];
 
 const dayRegex = /^(\d{4})-(\d{2})-(\d{2})$/;
 
@@ -65,6 +78,36 @@ export class DatabasePropertyHelper {
    */
   static isUUID(value: unknown): value is string {
     return typeof value === "string" && uuidRegex.test(value);
+  }
+
+  /**
+   * Whether the values of a property type are computed by the server and
+   * cannot be written by clients.
+   *
+   * @param type the type of the property.
+   * @returns true if the type is computed.
+   */
+  static isComputed(type: DatabasePropertyType): boolean {
+    return (
+      type === DatabasePropertyType.CreatedTime ||
+      type === DatabasePropertyType.CreatedBy ||
+      type === DatabasePropertyType.UpdatedTime ||
+      type === DatabasePropertyType.UpdatedBy ||
+      type === DatabasePropertyType.UniqueId
+    );
+  }
+
+  /**
+   * Whether a property type holds a single choice of its options.
+   *
+   * @param type the type of the property.
+   * @returns true for select and status properties.
+   */
+  static isSingleChoice(type: DatabasePropertyType): boolean {
+    return (
+      type === DatabasePropertyType.Select ||
+      type === DatabasePropertyType.Status
+    );
   }
 
   /**
@@ -154,6 +197,10 @@ export class DatabasePropertyHelper {
     options: DatabasePropertyOptions | null | undefined,
     raw: unknown
   ): NormalizedPropertyValue | null {
+    if (this.isComputed(type)) {
+      throw new Error("This property is read only");
+    }
+
     if (this.isEmpty(raw)) {
       return null;
     }
@@ -192,6 +239,26 @@ export class DatabasePropertyHelper {
         return { ...emptyColumns, value: raw, valueBoolean: raw };
       }
 
+      case DatabasePropertyType.Email: {
+        const text = this.assertString(raw);
+        if (!emailRegex.test(text)) {
+          throw new Error("Value must be a valid email address");
+        }
+        return { ...emptyColumns, value: text, valueText: text };
+      }
+
+      case DatabasePropertyType.Phone: {
+        const text = this.assertString(raw);
+        if (
+          !phoneRegex.test(text) ||
+          text.length > DatabaseValidation.maxPhoneLength
+        ) {
+          throw new Error("Value must be a valid phone number");
+        }
+        return { ...emptyColumns, value: text, valueText: text };
+      }
+
+      case DatabasePropertyType.Status:
       case DatabasePropertyType.Select: {
         const id = Array.isArray(raw) && raw.length === 1 ? raw[0] : raw;
         if (!this.isUUID(id)) {
@@ -241,6 +308,7 @@ export class DatabasePropertyHelper {
     const input = options ?? {};
 
     switch (type) {
+      case DatabasePropertyType.Status:
       case DatabasePropertyType.Select:
       case DatabasePropertyType.MultiSelect: {
         const choices = input.choices ?? [];
@@ -248,6 +316,9 @@ export class DatabasePropertyHelper {
           throw new Error(
             `A property cannot have more than ${DatabaseValidation.maxChoices} choices`
           );
+        }
+        if (type === DatabasePropertyType.Status && choices.length === 0) {
+          throw new Error("A status property needs at least one choice");
         }
         const ids = new Set<string>();
         const names = new Set<string>();
@@ -264,6 +335,13 @@ export class DatabasePropertyHelper {
           if (ids.has(choice.id) || names.has(name.toLowerCase())) {
             throw new Error("Choices must be unique");
           }
+          if (
+            type === DatabasePropertyType.Status &&
+            choice.group !== undefined &&
+            !statusGroups.includes(choice.group)
+          ) {
+            throw new Error("Choice group must be todo, in_progress or done");
+          }
           ids.add(choice.id);
           names.add(name.toLowerCase());
         }
@@ -272,8 +350,24 @@ export class DatabasePropertyHelper {
             id: choice.id,
             name: choice.name.trim(),
             ...(choice.color ? { color: choice.color } : {}),
+            ...(type === DatabasePropertyType.Status
+              ? { group: choice.group ?? "todo" }
+              : {}),
           })),
         };
+      }
+
+      case DatabasePropertyType.UniqueId: {
+        const prefix = (input.prefix ?? "").trim();
+        if (prefix.length > DatabaseValidation.maxPrefixLength) {
+          throw new Error(
+            `Prefix must be ${DatabaseValidation.maxPrefixLength} characters or less`
+          );
+        }
+        if (!prefixRegex.test(prefix)) {
+          throw new Error("Prefix can only contain letters and numbers");
+        }
+        return prefix ? { prefix } : {};
       }
 
       case DatabasePropertyType.Number:

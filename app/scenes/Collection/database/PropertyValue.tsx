@@ -8,6 +8,8 @@ import {
   type DatabaseDateValue,
   type DatabasePropertyValue,
 } from "@shared/types";
+import { DatabasePropertyHelper } from "@shared/utils/DatabasePropertyHelper";
+import Time from "~/components/Time";
 import type { DatabaseProperty } from "~/stores/DatabaseStore";
 import useStores from "~/hooks/useStores";
 
@@ -37,6 +39,16 @@ const PropertyValue = observer(function PropertyValue_({
   readOnly,
   onChange,
 }: Props) {
+  if (DatabasePropertyHelper.isComputed(property.type)) {
+    return (
+      <ComputedValue
+        property={property}
+        value={value}
+        documentId={documentId}
+      />
+    );
+  }
+
   switch (property.type) {
     case DatabasePropertyType.Checkbox:
       return (
@@ -50,6 +62,7 @@ const PropertyValue = observer(function PropertyValue_({
       );
 
     case DatabasePropertyType.Select:
+    case DatabasePropertyType.Status:
     case DatabasePropertyType.MultiSelect:
     case DatabasePropertyType.Person:
     case DatabasePropertyType.Relation:
@@ -85,7 +98,59 @@ const PropertyValue = observer(function PropertyValue_({
   }
 });
 
-/** Edits text, url and number values, saving when the input loses focus. */
+/**
+ * Displays a value the server maintains, such as creation time or a unique
+ * id. These are never editable, they are read from the document itself.
+ */
+const ComputedValue = observer(function ComputedValue_({
+  property,
+  value,
+  documentId,
+}: Pick<Props, "property" | "value" | "documentId">) {
+  const { documents } = useStores();
+  const document = documentId ? documents.get(documentId) : undefined;
+
+  switch (property.type) {
+    case DatabasePropertyType.UniqueId: {
+      if (typeof value !== "number") {
+        return <ReadOnlyText />;
+      }
+      const prefix = property.options.prefix;
+      return (
+        <ReadOnlyText>{prefix ? `${prefix}-${value}` : value}</ReadOnlyText>
+      );
+    }
+
+    case DatabasePropertyType.CreatedTime:
+    case DatabasePropertyType.UpdatedTime: {
+      const dateTime =
+        property.type === DatabasePropertyType.CreatedTime
+          ? document?.createdAt
+          : document?.updatedAt;
+      return (
+        <ReadOnlyText>
+          {dateTime ? <Time dateTime={dateTime} addSuffix /> : null}
+        </ReadOnlyText>
+      );
+    }
+
+    case DatabasePropertyType.CreatedBy:
+    case DatabasePropertyType.UpdatedBy: {
+      const user =
+        property.type === DatabasePropertyType.CreatedBy
+          ? document?.createdBy
+          : document?.updatedBy;
+      return (
+        <Chips>{user && <Chip $color={defaultColor}>{user.name}</Chip>}</Chips>
+      );
+    }
+
+    default:
+      return <ReadOnlyText />;
+  }
+});
+
+/** Edits text, url, email, phone and number values, saving when the input loses focus. */
 function TextValue({ property, value, readOnly, onChange }: Props) {
   const isNumber = property.type === DatabasePropertyType.Number;
   const stored =
@@ -119,6 +184,12 @@ function TextValue({ property, value, readOnly, onChange }: Props) {
   };
 
   if (readOnly) {
+    if (property.type === DatabasePropertyType.Email && stored) {
+      return <a href={`mailto:${stored}`}>{stored}</a>;
+    }
+    if (property.type === DatabasePropertyType.Phone && stored) {
+      return <a href={`tel:${stored}`}>{stored}</a>;
+    }
     return property.type === DatabasePropertyType.Url && stored ? (
       <a href={stored} target="_blank" rel="noopener noreferrer">
         {stored}
@@ -133,7 +204,15 @@ function TextValue({ property, value, readOnly, onChange }: Props) {
   return (
     <TextInput
       $number={isNumber}
-      type={property.type === DatabasePropertyType.Url ? "url" : "text"}
+      type={
+        property.type === DatabasePropertyType.Url
+          ? "url"
+          : property.type === DatabasePropertyType.Email
+            ? "email"
+            : property.type === DatabasePropertyType.Phone
+              ? "tel"
+              : "text"
+      }
       inputMode={isNumber ? "decimal" : undefined}
       value={draft}
       aria-label={property.name}
@@ -166,7 +245,7 @@ function formatNumber(property: DatabaseProperty, text: string) {
 }
 
 /**
- * Edits select, multi-select, person and relation values as removable chips.
+ * Edits select, status, multi-select, person and relation values as removable chips.
  */
 const IdsValue = observer(function IdsValue_({
   property,
@@ -177,7 +256,7 @@ const IdsValue = observer(function IdsValue_({
 }: Props) {
   const { t } = useTranslation();
   const { users, documents } = useStores();
-  const single = property.type === DatabasePropertyType.Select;
+  const single = DatabasePropertyHelper.isSingleChoice(property.type);
   const ids = Array.isArray(value)
     ? value
     : typeof value === "string"

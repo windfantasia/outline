@@ -11,6 +11,7 @@ import {
   type DatabaseDateValue,
   type DatabasePropertyValue,
 } from "@shared/types";
+import { DatabasePropertyHelper } from "@shared/utils/DatabasePropertyHelper";
 import usePolicy from "~/hooks/usePolicy";
 import useStores from "~/hooks/useStores";
 import { daysOf, shiftDays, toDay } from "./calendarDates";
@@ -89,7 +90,7 @@ const TimelineView = observer(function TimelineView_({
   const colorProperty = properties.find(
     (property) =>
       property.id === view.config.groupByPropertyId &&
-      property.type === DatabasePropertyType.Select
+      DatabasePropertyHelper.isSingleChoice(property.type)
   );
 
   const dependencyProperty = properties.find(

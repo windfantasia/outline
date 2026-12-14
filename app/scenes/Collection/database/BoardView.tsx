@@ -12,7 +12,7 @@ import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import styled from "styled-components";
 import { s } from "@shared/styles";
-import { DatabasePropertyType } from "@shared/types";
+import { DatabasePropertyHelper } from "@shared/utils/DatabasePropertyHelper";
 import type { DatabaseProperty } from "~/stores/DatabaseStore";
 import usePolicy from "~/hooks/usePolicy";
 import useStores from "~/hooks/useStores";
@@ -39,8 +39,8 @@ const BoardView = observer(function BoardView_({
   const { t } = useTranslation();
   const { database, documents, policies } = useStores();
   const can = usePolicy(collection);
-  const selects = properties.filter(
-    (property) => property.type === DatabasePropertyType.Select
+  const selects = properties.filter((property) =>
+    DatabasePropertyHelper.isSingleChoice(property.type)
   );
   const groupBy =
     selects.find((property) => property.id === view.config.groupByPropertyId) ??

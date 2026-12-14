@@ -106,9 +106,44 @@ function assertValue<T extends "string" | "number" | "boolean">(
 
 function propertyCondition(
   property: DatabaseProperty,
-  { operator, value }: DatabaseFilter
+  filter: DatabaseFilter
 ): string {
+  const { operator, value } = filter;
   const id = property.id;
+
+  // Properties computed from the document itself have no stored values.
+  switch (property.type) {
+    case DatabasePropertyType.CreatedTime:
+    case DatabasePropertyType.UpdatedTime:
+      if (operator === Operator.IsEmpty || operator === Operator.IsNotEmpty) {
+        throw unsupported(operator, property.type);
+      }
+      return fieldCondition({
+        field:
+          property.type === DatabasePropertyType.CreatedTime
+            ? DatabaseRowField.CreatedAt
+            : DatabaseRowField.UpdatedAt,
+        operator,
+        value,
+      });
+    case DatabasePropertyType.CreatedBy:
+    case DatabasePropertyType.UpdatedBy: {
+      if (operator !== Operator.Is && operator !== Operator.IsNot) {
+        throw unsupported(operator, property.type);
+      }
+      if (!DatabasePropertyHelper.isUUID(value)) {
+        throw ValidationError("Filter value must be an id");
+      }
+      const column =
+        property.type === DatabasePropertyType.CreatedBy
+          ? "createdById"
+          : "lastModifiedById";
+      return `"document"."${column}" ${
+        operator === Operator.Is ? "=" : "!="
+      } ${escape(value)}`;
+    }
+    default:
+  }
 
   if (operator === Operator.IsEmpty) {
     return notExists(id);
@@ -119,7 +154,9 @@ function propertyCondition(
 
   switch (property.type) {
     case DatabasePropertyType.Text:
-    case DatabasePropertyType.Url: {
+    case DatabasePropertyType.Url:
+    case DatabasePropertyType.Email:
+    case DatabasePropertyType.Phone: {
       const text = assertValue(value, "string");
       switch (operator) {
         case Operator.Is:
@@ -136,7 +173,8 @@ function propertyCondition(
       }
     }
 
-    case DatabasePropertyType.Number: {
+    case DatabasePropertyType.Number:
+    case DatabasePropertyType.UniqueId: {
       const number = escape(assertValue(value, "number"));
       switch (operator) {
         case Operator.Is:
@@ -168,6 +206,7 @@ function propertyCondition(
     }
 
     case DatabasePropertyType.Select:
+    case DatabasePropertyType.Status:
     case DatabasePropertyType.MultiSelect:
     case DatabasePropertyType.Person:
     case DatabasePropertyType.Relation: {
@@ -335,14 +374,18 @@ function sortExpression(property: DatabaseProperty): string {
   switch (property.type) {
     case DatabasePropertyType.Text:
     case DatabasePropertyType.Url:
+    case DatabasePropertyType.Email:
+    case DatabasePropertyType.Phone:
       return `"v"."valueText"`;
     case DatabasePropertyType.Number:
+    case DatabasePropertyType.UniqueId:
       return `"v"."valueNumber"`;
     case DatabasePropertyType.Checkbox:
       return `"v"."valueBoolean"`;
     case DatabasePropertyType.Date:
       return `"v"."valueDateStart"`;
-    case DatabasePropertyType.Select: {
+    case DatabasePropertyType.Select:
+    case DatabasePropertyType.Status: {
       // Sorted by the order of the choices rather than by their names.
       const ids = (property.options?.choices ?? [])
         .map((choice) => choice.id)
@@ -379,6 +422,18 @@ export function buildOrder(
 
     if (sort.propertyId) {
       const property = findProperty(properties, sort.propertyId);
+      if (
+        property.type === DatabasePropertyType.CreatedTime ||
+        property.type === DatabasePropertyType.UpdatedTime
+      ) {
+        order.push([
+          property.type === DatabasePropertyType.CreatedTime
+            ? "createdAt"
+            : "updatedAt",
+          direction,
+        ]);
+        continue;
+      }
       order.push(
         Sequelize.literal(
           `(${valueSubquery(

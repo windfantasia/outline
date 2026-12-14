@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { toast } from "sonner";
 import styled from "styled-components";
 import { s } from "@shared/styles";
+import { DatabasePropertyHelper } from "@shared/utils/DatabasePropertyHelper";
 import type Document from "~/models/Document";
 import usePolicy from "~/hooks/usePolicy";
 import useStores from "~/hooks/useStores";
@@ -55,7 +56,9 @@ const DocumentProperties = observer(function DocumentProperties_({
               property={property}
               documentId={id}
               value={database.getValue(id, property.id)}
-              readOnly={!can.update}
+              readOnly={
+                !can.update || DatabasePropertyHelper.isComputed(property.type)
+              }
               onChange={(value) =>
                 database
                   .setValue(id, property.id, value)

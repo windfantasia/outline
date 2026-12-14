@@ -5,8 +5,11 @@ import { v4 as uuidv4 } from "uuid";
 import { s } from "@shared/styles";
 import {
   DatabasePropertyType,
+  type DatabasePropertyChoice,
   type DatabasePropertyOptions,
+  type DatabaseStatusGroup,
 } from "@shared/types";
+import { DatabaseValidation } from "@shared/utils/DatabasePropertyHelper";
 import Button from "~/components/Button";
 
 type Props = {
@@ -30,6 +33,23 @@ const choiceColors = [
   "#7a8699",
 ];
 
+const statusGroups: { group: DatabaseStatusGroup; color: string }[] = [
+  { group: "todo", color: "#7a8699" },
+  { group: "in_progress", color: "#4e5ba6" },
+  { group: "done", color: "#2f9e6f" },
+];
+
+/** Splits a comma separated list into unique, trimmed names. */
+const parseNames = (text: string) =>
+  Array.from(
+    new Set(
+      text
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean)
+    )
+  );
+
 /**
  * A form to define a new database property: its name, type and, for select
  * types, the choices it offers.
@@ -39,11 +59,21 @@ function PropertyForm({ onSubmit, onCancel }: Props) {
   const [name, setName] = useState("");
   const [type, setType] = useState(DatabasePropertyType.Text);
   const [choices, setChoices] = useState("");
+  const [statusNames, setStatusNames] = useState<
+    Record<DatabaseStatusGroup, string>
+  >({
+    todo: t("To do"),
+    in_progress: t("In progress"),
+    done: t("Done"),
+  });
+  const [prefix, setPrefix] = useState("");
   const [saving, setSaving] = useState(false);
 
   const hasChoices =
     type === DatabasePropertyType.Select ||
     type === DatabasePropertyType.MultiSelect;
+  const isStatus = type === DatabasePropertyType.Status;
+  const isUniqueId = type === DatabasePropertyType.UniqueId;
 
   const typeLabels: Record<DatabasePropertyType, string> = {
     [DatabasePropertyType.Text]: t("Text"),
@@ -55,6 +85,14 @@ function PropertyForm({ onSubmit, onCancel }: Props) {
     [DatabasePropertyType.Checkbox]: t("Checkbox"),
     [DatabasePropertyType.Url]: t("URL"),
     [DatabasePropertyType.Relation]: t("Relation"),
+    [DatabasePropertyType.Status]: t("Status"),
+    [DatabasePropertyType.Email]: t("Email"),
+    [DatabasePropertyType.Phone]: t("Phone"),
+    [DatabasePropertyType.CreatedTime]: t("Created time"),
+    [DatabasePropertyType.CreatedBy]: t("Created by"),
+    [DatabasePropertyType.UpdatedTime]: t("Last edited time"),
+    [DatabasePropertyType.UpdatedBy]: t("Last edited by"),
+    [DatabasePropertyType.UniqueId]: t("ID"),
   };
 
   const handleSubmit = async (ev: React.FormEvent) => {
@@ -62,31 +100,42 @@ function PropertyForm({ onSubmit, onCancel }: Props) {
     if (!name.trim() || saving) {
       return;
     }
-    const names = Array.from(
-      new Set(
-        choices
-          .split(",")
-          .map((choice) => choice.trim())
-          .filter(Boolean)
-      )
-    );
+    const names = parseNames(choices);
+    let options: DatabasePropertyOptions | undefined;
+    if (hasChoices) {
+      options = {
+        choices: names.map((choice, index) => ({
+          id: uuidv4(),
+          name: choice,
+          color: choiceColors[index % choiceColors.length],
+        })),
+      };
+    } else if (isStatus) {
+      options = {
+        choices: statusGroups.flatMap(({ group, color }) =>
+          parseNames(statusNames[group]).map(
+            (choice): DatabasePropertyChoice => ({
+              id: uuidv4(),
+              name: choice,
+              color,
+              group,
+            })
+          )
+        ),
+      };
+    } else if (isUniqueId && prefix.trim()) {
+      options = { prefix: prefix.trim() };
+    }
     setSaving(true);
     try {
       await onSubmit({
         name: name.trim(),
         type,
-        options: hasChoices
-          ? {
-              choices: names.map((choice, index) => ({
-                id: uuidv4(),
-                name: choice,
-                color: choiceColors[index % choiceColors.length],
-              })),
-            }
-          : undefined,
+        options,
       });
       setName("");
       setChoices("");
+      setPrefix("");
     } finally {
       setSaving(false);
     }
@@ -120,6 +169,38 @@ function PropertyForm({ onSubmit, onCancel }: Props) {
           aria-label={t("Choices, separated by commas")}
           style={{ minWidth: 240 }}
           onChange={(ev) => setChoices(ev.target.value)}
+        />
+      )}
+      {isStatus &&
+        statusGroups.map(({ group }) => {
+          const label =
+            group === "todo"
+              ? t("To do")
+              : group === "in_progress"
+                ? t("In progress")
+                : t("Done");
+          return (
+            <Field
+              key={group}
+              value={statusNames[group]}
+              placeholder={label}
+              aria-label={label}
+              onChange={(ev) =>
+                setStatusNames((current) => ({
+                  ...current,
+                  [group]: ev.target.value,
+                }))
+              }
+            />
+          );
+        })}
+      {isUniqueId && (
+        <Field
+          value={prefix}
+          placeholder={t("Prefix")}
+          aria-label={t("Prefix")}
+          maxLength={DatabaseValidation.maxPrefixLength}
+          onChange={(ev) => setPrefix(ev.target.value)}
         />
       )}
       <Button type="submit" disabled={!name.trim() || saving}>
