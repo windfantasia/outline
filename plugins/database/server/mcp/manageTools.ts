@@ -376,7 +376,7 @@ function viewTools(server: McpServer, can: (route: string) => boolean) {
       {
         title: "List database views",
         description:
-          "Lists the views of the database of a collection with their settings: the layout (table, board, calendar, timeline, list or gallery), saved filters and sorts, grouping and shown properties. The url of a view opens it, and embeds the view in a document when it is written alone on a line as a link whose text is the url.",
+          "Lists the views of the database of a collection with their settings: the layout (table, board, calendar, timeline, list or gallery), saved filters and sorts, grouping and shown properties. The url of a view opens it. A view cannot be embedded in a document through markdown: a link to it stays a link, and the embed is inserted in the editor by pasting the url.",
         annotations: readOnly,
         inputSchema: z.object({ collectionId }),
       },
