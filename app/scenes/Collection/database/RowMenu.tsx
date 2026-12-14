@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import styled from "styled-components";
 import { s } from "@shared/styles";
+import { isPlainClick, useRowPeek } from "./RowPeekContext";
 import {
   Popover,
   PopoverContent,
@@ -16,6 +17,10 @@ import {
 } from "~/components/primitives/components/Menu";
 
 type Props = {
+  /** The id of the document the row is of. */
+  rowId: string;
+  /** The ids of the rows in the order the view shows them. */
+  rowIds?: string[];
   /** The path of the page of the document the row is of. */
   path: string;
   /** Called to move the row to the trash. */
@@ -26,8 +31,9 @@ type Props = {
  * A "⋮⋮" button shown on a row of the table when hovering it, that opens a
  * menu to open the row as a page or to delete it.
  */
-export function RowMenu({ path, onDelete }: Props) {
+export function RowMenu({ rowId, rowIds, path, onDelete }: Props) {
   const { t } = useTranslation();
+  const { openRow } = useRowPeek();
   const [open, setOpen] = useState(false);
 
   return (
@@ -43,7 +49,16 @@ export function RowMenu({ path, onDelete }: Props) {
         shrink
         aria-label={t("Row actions")}
       >
-        <MenuInternalLink to={path} onClick={() => setOpen(false)}>
+        <MenuInternalLink
+          to={path}
+          onClick={(event) => {
+            setOpen(false);
+            if (isPlainClick(event)) {
+              event.preventDefault();
+              openRow(rowId, rowIds);
+            }
+          }}
+        >
           <MenuIconWrapper aria-hidden>
             <OpenIcon size={20} />
           </MenuIconWrapper>

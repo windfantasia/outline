@@ -55,6 +55,8 @@ type RowsQuery = {
   datePropertyId?: string;
   /** Only rows whose date overlaps these days are returned. */
   range?: { start: string; end: string };
+  /** Only rows without a value of the date property are returned. */
+  withoutDate?: boolean;
   offset?: number;
   limit?: number;
 };

@@ -44,7 +44,7 @@ import {
 } from "~/components/primitives/components/Menu";
 import useStores from "~/hooks/useStores";
 import type { DatabaseView } from "~/stores/DatabaseStore";
-import { showError } from "./common";
+import { mobileQuery, showError } from "./common";
 import { useViewLayouts } from "./viewTypes";
 
 type Props = {
@@ -335,6 +335,13 @@ const Tabs = styled.div`
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
+
+  ${mobileQuery} {
+    flex: 1 1 auto;
+    min-width: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
 `;
 
 const Tab = styled.button<{ $active?: boolean }>`
@@ -347,6 +354,8 @@ const Tab = styled.button<{ $active?: boolean }>`
   background: ${(props) =>
     props.$active ? s("backgroundSecondary") : "transparent"};
   font-weight: ${(props) => (props.$active ? 500 : 400)};
+  flex-shrink: 0;
+  white-space: nowrap;
 
   &:hover {
     background: ${s("backgroundSecondary")};

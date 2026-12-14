@@ -1,6 +1,6 @@
 import { toast } from "sonner";
 import styled from "styled-components";
-import { s } from "@shared/styles";
+import { breakpoints, s } from "@shared/styles";
 import type { DatabaseFilterItem, DatabaseSort } from "@shared/types";
 import type Collection from "~/models/Collection";
 import type { DatabaseProperty, DatabaseView } from "~/stores/DatabaseStore";
@@ -20,6 +20,9 @@ export type ViewProps = {
   /** The sorts of the view. */
   sorts: DatabaseSort[];
 };
+
+/** The media query that matches the narrow screens of phones. */
+export const mobileQuery = `@media (max-width: ${breakpoints.tablet - 1}px)`;
 
 /** Reports a failed request to the user. */
 export const showError = (err: unknown) => {

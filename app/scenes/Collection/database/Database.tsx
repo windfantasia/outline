@@ -1,8 +1,10 @@
 import { observer } from "mobx-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useHistory } from "react-router-dom";
 import styled from "styled-components";
-import { s } from "@shared/styles";
+import { MenuIcon, PlusIcon, SortAscendingIcon } from "outline-icons";
+import { breakpoints, s } from "@shared/styles";
 import {
   DatabasePropertyType,
   DatabaseViewType,
@@ -13,6 +15,7 @@ import {
 import { DatabasePropertyHelper } from "@shared/utils/DatabasePropertyHelper";
 import type Collection from "~/models/Collection";
 import Button from "~/components/Button";
+import useMobile from "~/hooks/useMobile";
 import usePolicy from "~/hooks/usePolicy";
 import useStores from "~/hooks/useStores";
 import type { DatabaseProperty } from "~/stores/DatabaseStore";
@@ -23,6 +26,8 @@ import CalendarView from "./CalendarView";
 import { toDay } from "./calendarDates";
 import { TextButton, ToolbarButton, showError } from "./common";
 import { FilterBar } from "./FilterBar";
+import GalleryView from "./GalleryView";
+import ListView from "./ListView";
 import { newFilterFor } from "./filterOperators";
 import {
   addFilter,
@@ -32,11 +37,14 @@ import {
   normalizeTopLevel,
 } from "./filterTree";
 import { PropertiesPanel } from "./PropertiesPanel";
+import { RowPeek } from "./RowPeek";
+import { RowPeekContext } from "./RowPeekContext";
 import { SortMenu } from "./SortMenu";
 import TableView from "./TableView";
 import TimelineView from "./TimelineView";
 import { ViewOptions } from "./ViewOptions";
 import { ViewTabs } from "./ViewTabs";
+import { boardGroupProperty } from "./viewProperties";
 
 type Props = {
   /** The collection to display as a database. */
@@ -51,8 +59,10 @@ type Props = {
  */
 const Database = observer(function Database_({ collection }: Props) {
   const { t } = useTranslation();
-  const { database, users } = useStores();
+  const { database, users, documents } = useStores();
+  const history = useHistory();
   const can = usePolicy(collection);
+  const isMobile = useMobile();
   const collectionId = collection.id;
 
   const properties = database.propertiesFor(collectionId);
@@ -63,6 +73,8 @@ const Database = observer(function Database_({ collection }: Props) {
   const isTable = !view || view.type === DatabaseViewType.Table;
 
   const [loaded, setLoaded] = useState(false);
+  const [peek, setPeek] = useState<{ id: string; rowIds?: string[] }>();
+  const openIn = view?.config.openIn ?? "side";
   const [openFilter, setOpenFilter] = useState<number>();
   // Changes when a row is added, to have the view load its rows again.
   const [rowsVersion, setRowsVersion] = useState(0);
@@ -93,6 +105,25 @@ const Database = observer(function Database_({ collection }: Props) {
       .finally(() => setLoaded(true));
     void users.fetchPage({ limit: 100 }).catch(() => undefined);
   }, [database, users, collectionId]);
+
+  const openRow = useCallback(
+    (id: string, rowIds?: string[]) => {
+      if (openIn === "full") {
+        const path = documents.get(id)?.path;
+        if (path) {
+          history.push(path);
+        }
+        return;
+      }
+      setPeek({ id, rowIds });
+    },
+    [openIn, documents, history]
+  );
+
+  const rowPeek = useMemo(
+    () => ({ openRow, openRowId: peek?.id }),
+    [openRow, peek?.id]
+  );
 
   const saveConfig = (config: DatabaseViewConfig) => {
     if (view) {
@@ -196,124 +227,189 @@ const Database = observer(function Database_({ collection }: Props) {
   const viewKey = `${view?.id}:${rowsVersion}`;
 
   return (
-    <Wrapper>
-      <Toolbar>
-        <ViewTabs
-          collectionId={collectionId}
-          views={views}
-          activeId={view?.id}
+    <RowPeekContext.Provider value={rowPeek}>
+      <Wrapper>
+        <Toolbar>
+          <ViewTabs
+            collectionId={collectionId}
+            views={views}
+            activeId={view?.id}
+            readOnly={!can.update}
+            onSelect={(id) => {
+              setViewId(id);
+              setPeek(undefined);
+            }}
+          />
+          <Controls>
+            {can.update && (
+              <AddFilterMenu
+                properties={properties}
+                disabled={!canAddCondition(filters)}
+                onAdd={handleAddFilter}
+                onAddAdvanced={handleAddAdvancedFilter}
+              >
+                <ToolbarButton
+                  type="button"
+                  aria-label={t("Filter")}
+                  $active={filters.length > 0}
+                >
+                  {isMobile ? <MenuIcon size={20} /> : t("Filter")}
+                </ToolbarButton>
+              </AddFilterMenu>
+            )}
+            {sortable && (can.update || sorts.length > 0) && (
+              <SortMenu
+                sorts={sorts}
+                properties={properties}
+                readOnly={!can.update}
+                onChange={(next) => saveConfig({ sorts: next })}
+              >
+                <ToolbarButton
+                  type="button"
+                  aria-label={t("Sort")}
+                  $active={sorts.length > 0}
+                >
+                  {isMobile ? <SortAscendingIcon size={20} /> : t("Sort")}
+                </ToolbarButton>
+              </SortMenu>
+            )}
+            {view && hasProperties(view.type) && (
+              <PropertiesPanel
+                viewType={view.type}
+                excludeId={
+                  view.type === DatabaseViewType.Board
+                    ? boardGroupProperty(
+                        properties,
+                        view.config.groupByPropertyId
+                      )?.id
+                    : undefined
+                }
+                properties={properties}
+                visibleIds={view.config.visiblePropertyIds}
+                readOnly={!can.update}
+                onChange={(ids) => saveConfig({ visiblePropertyIds: ids })}
+              />
+            )}
+            {view && can.update && (
+              <ViewOptions
+                view={view}
+                properties={properties}
+                readOnly={!can.update}
+                onChange={saveConfig}
+              />
+            )}
+            {can.createDocument && (
+              <Button
+                type="button"
+                aria-label={t("New")}
+                icon={isMobile ? <PlusIcon size={20} /> : undefined}
+                onClick={() => void handleNew()}
+              >
+                {isMobile ? undefined : t("New")}
+              </Button>
+            )}
+          </Controls>
+        </Toolbar>
+
+        <FilterBar
+          filters={filters}
+          properties={properties}
           readOnly={!can.update}
-          onSelect={setViewId}
+          openIndex={openFilter}
+          onOpenIndexChange={setOpenFilter}
+          onChange={(config) => saveFilters(config.filters ?? filters)}
+          onAdd={handleAddFilter}
+          onAddAdvanced={handleAddAdvancedFilter}
         />
-        <Controls>
-          {can.update && (
-            <AddFilterMenu
-              properties={properties}
-              disabled={!canAddCondition(filters)}
-              onAdd={handleAddFilter}
-              onAddAdvanced={handleAddAdvancedFilter}
-            >
-              <ToolbarButton type="button" $active={filters.length > 0}>
-                {t("Filter")}
-              </ToolbarButton>
-            </AddFilterMenu>
-          )}
-          {sortable && (can.update || sorts.length > 0) && (
-            <SortMenu
-              sorts={sorts}
-              properties={properties}
-              readOnly={!can.update}
-              onChange={(next) => saveConfig({ sorts: next })}
-            >
-              <ToolbarButton type="button" $active={sorts.length > 0}>
-                {t("Sort")}
-              </ToolbarButton>
-            </SortMenu>
-          )}
-          {view?.type === DatabaseViewType.Table && (
-            <PropertiesPanel
-              properties={properties}
-              visibleIds={view.config.visiblePropertyIds}
-              readOnly={!can.update}
-              onChange={(ids) => saveConfig({ visiblePropertyIds: ids })}
-            />
-          )}
-          {view && can.update && (
-            <ViewOptions
-              view={view}
-              properties={properties}
-              readOnly={!can.update}
-              onChange={saveConfig}
-            />
-          )}
-          {can.createDocument && (
-            <Button type="button" onClick={() => void handleNew()}>
-              {t("New")}
-            </Button>
-          )}
-        </Controls>
-      </Toolbar>
 
-      <FilterBar
-        filters={filters}
-        properties={properties}
-        readOnly={!can.update}
-        openIndex={openFilter}
-        onOpenIndexChange={setOpenFilter}
-        onChange={(config) => saveFilters(config.filters ?? filters)}
-        onAdd={handleAddFilter}
-        onAddAdvanced={handleAddAdvancedFilter}
-      />
-
-      {view && view.type === DatabaseViewType.Board && (
-        <BoardView
-          key={viewKey}
-          collection={collection}
-          view={view}
-          properties={properties}
-          filters={completeFilters}
-          filterOperator={filterOperator}
-          sorts={sorts}
-        />
-      )}
-      {view && view.type === DatabaseViewType.Calendar && (
-        <CalendarView
-          key={viewKey}
-          collection={collection}
-          view={view}
-          properties={properties}
-          filters={completeFilters}
-          filterOperator={filterOperator}
-          sorts={sorts}
-        />
-      )}
-      {view && view.type === DatabaseViewType.Timeline && (
-        <TimelineView
-          key={viewKey}
-          collection={collection}
-          view={view}
-          properties={properties}
-          filters={completeFilters}
-          filterOperator={filterOperator}
-          sorts={sorts}
-        />
-      )}
-      {isTable && (
-        <TableView
-          key={viewKey}
-          collection={collection}
-          view={view}
-          properties={properties}
-          filters={completeFilters}
-          filterOperator={filterOperator}
-          sorts={sorts}
-          onSaveConfig={saveConfig}
-          onAddFilter={handleAddFilter}
-        />
-      )}
-    </Wrapper>
+        {view && view.type === DatabaseViewType.Board && (
+          <BoardView
+            key={viewKey}
+            collection={collection}
+            view={view}
+            properties={properties}
+            filters={completeFilters}
+            filterOperator={filterOperator}
+            sorts={sorts}
+          />
+        )}
+        {view && view.type === DatabaseViewType.Calendar && (
+          <CalendarView
+            key={viewKey}
+            collection={collection}
+            view={view}
+            properties={properties}
+            filters={completeFilters}
+            filterOperator={filterOperator}
+            sorts={sorts}
+          />
+        )}
+        {view && view.type === DatabaseViewType.Timeline && (
+          <TimelineView
+            key={viewKey}
+            collection={collection}
+            view={view}
+            properties={properties}
+            filters={completeFilters}
+            filterOperator={filterOperator}
+            sorts={sorts}
+          />
+        )}
+        {view && view.type === DatabaseViewType.List && (
+          <ListView
+            key={viewKey}
+            collection={collection}
+            view={view}
+            properties={properties}
+            filters={completeFilters}
+            filterOperator={filterOperator}
+            sorts={sorts}
+          />
+        )}
+        {view && view.type === DatabaseViewType.Gallery && (
+          <GalleryView
+            key={viewKey}
+            collection={collection}
+            view={view}
+            properties={properties}
+            filters={completeFilters}
+            filterOperator={filterOperator}
+            sorts={sorts}
+          />
+        )}
+        {isTable && (
+          <TableView
+            key={viewKey}
+            collection={collection}
+            view={view}
+            properties={properties}
+            filters={completeFilters}
+            filterOperator={filterOperator}
+            sorts={sorts}
+            onSaveConfig={saveConfig}
+            onAddFilter={handleAddFilter}
+          />
+        )}
+        {peek && openIn !== "full" && (
+          <RowPeek
+            rowId={peek.id}
+            rowIds={peek.rowIds}
+            mode={openIn}
+            onClose={() => setPeek(undefined)}
+            onOpenRow={(id) => setPeek({ id, rowIds: peek.rowIds })}
+          />
+        )}
+      </Wrapper>
+    </RowPeekContext.Provider>
   );
 });
+
+/** Tells whether a layout lets the user choose the properties it shows. */
+const hasProperties = (type: DatabaseViewType) =>
+  type === DatabaseViewType.Table ||
+  type === DatabaseViewType.List ||
+  type === DatabaseViewType.Gallery ||
+  type === DatabaseViewType.Board;
 
 const Wrapper = styled.div`
   margin-top: 16px;
@@ -331,6 +427,11 @@ const Toolbar = styled.div`
   flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 8px;
+
+  @media (max-width: ${breakpoints.tablet - 1}px) {
+    flex-wrap: nowrap;
+    min-width: 0;
+  }
 `;
 
 const Controls = styled.div`
@@ -339,6 +440,7 @@ const Controls = styled.div`
   gap: 4px;
   font-size: 13px;
   color: ${s("textTertiary")};
+  flex-shrink: 0;
 `;
 
 export default Database;

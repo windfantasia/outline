@@ -25,7 +25,6 @@ import {
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import styled from "styled-components";
 import { s } from "@shared/styles";
@@ -42,6 +41,7 @@ import { DatabasePropertyHelper } from "@shared/utils/DatabasePropertyHelper";
 import type { DatabaseProperty, DatabaseView } from "~/stores/DatabaseStore";
 import Button from "~/components/Button";
 import NudeButton from "~/components/NudeButton";
+import useMobile from "~/hooks/useMobile";
 import usePolicy from "~/hooks/usePolicy";
 import useStores from "~/hooks/useStores";
 import useUserLocale from "~/hooks/useUserLocale";
@@ -53,10 +53,11 @@ import {
   formatCalculation,
   type ColumnType,
 } from "./calculations";
-import { TextButton, showError } from "./common";
+import { TextButton, mobileQuery, showError } from "./common";
 import { addFilter } from "./filterTree";
 import { PropertyMenu } from "./PropertyMenu";
 import PropertyValue from "./PropertyValue";
+import { PeekLink } from "./PeekLink";
 import { RowMenu } from "./RowMenu";
 import {
   clampColumnWidth,
@@ -112,6 +113,7 @@ const TableView = observer(function TableView_({
   const { t } = useTranslation();
   const { database, documents, policies } = useStores();
   const can = usePolicy(collection);
+  const isMobile = useMobile();
   const collectionId = collection.id;
   const config = view?.config;
   const subItems = config?.subItems === true;
@@ -198,6 +200,10 @@ const TableView = observer(function TableView_({
         groupBy
       )
     : undefined;
+  // The rows in the order they are shown, for the peek to move between.
+  const flatIds = (
+    groups ? groups.flatMap((group) => entriesOf(group.rowIds)) : entriesOf(ids)
+  ).map((entry) => entry.id);
 
   const calculations = config?.calculations;
   const activeCalculations = useMemo(() => {
@@ -451,7 +457,8 @@ const TableView = observer(function TableView_({
   });
 
   const resizeHandle = (key: string) =>
-    can.update && <ResizeHandle aria-hidden="true" {...resizeProps(key)} />;
+    can.update &&
+    !isMobile && <ResizeHandle aria-hidden="true" {...resizeProps(key)} />;
 
   const setCalculation = (
     key: string,
@@ -535,6 +542,8 @@ const TableView = observer(function TableView_({
           <TitleCell style={{ paddingLeft: depth * indentWidth }}>
             {abilities.delete && (
               <RowMenu
+                rowId={id}
+                rowIds={flatIds}
                 path={document.path}
                 onDelete={() => handleDeleteRow(id)}
               />
@@ -568,7 +577,9 @@ const TableView = observer(function TableView_({
                 +
               </AddSubItem>
             )}
-            <OpenLink to={document.path}>{t("Open")}</OpenLink>
+            <OpenLink to={document.path} rowId={id} rowIds={flatIds}>
+              {t("Open")}
+            </OpenLink>
           </TitleCell>
         </Td>
         {columns.map((property) => (
@@ -634,6 +645,7 @@ const TableView = observer(function TableView_({
                       key={property.id}
                       property={property}
                       canUpdate={!!can.update}
+                      dragDisabled={isMobile}
                       open={menuPropertyId === property.id}
                       onOpenChange={(open) =>
                         setMenuPropertyId(open ? property.id : undefined)
@@ -742,6 +754,8 @@ const TableView = observer(function TableView_({
 type SortableHeaderProps = {
   property: DatabaseProperty;
   canUpdate: boolean;
+  /** Turns off moving the column by dragging, as on narrow screens. */
+  dragDisabled?: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSort: (direction: DatabaseSort["direction"]) => void;
@@ -758,6 +772,7 @@ type SortableHeaderProps = {
 function SortableHeader({
   property,
   canUpdate,
+  dragDisabled,
   open,
   onOpenChange,
   onSort,
@@ -766,7 +781,7 @@ function SortableHeader({
   children,
 }: SortableHeaderProps) {
   const { listeners, setNodeRef, transform, transition, isDragging } =
-    useSortable({ id: property.id, disabled: !canUpdate });
+    useSortable({ id: property.id, disabled: !canUpdate || dragDisabled });
 
   const label = <span>{property.name}</span>;
 
@@ -788,7 +803,7 @@ function SortableHeader({
           onFilter={onFilter}
           onHide={onHide}
         >
-          <HeaderButtonCell type="button" {...listeners}>
+          <HeaderButtonCell type="button" {...(dragDisabled ? {} : listeners)}>
             {label}
           </HeaderButtonCell>
         </PropertyMenu>
@@ -888,6 +903,15 @@ const Th = styled.th`
   &:last-child {
     border-right: 0;
   }
+
+  ${mobileQuery} {
+    &:first-child {
+      position: sticky;
+      left: 0;
+      z-index: 2;
+      box-shadow: 1px 0 0 ${s("divider")};
+    }
+  }
 `;
 
 const ResizeHandle = styled.div`
@@ -915,6 +939,16 @@ const Td = styled.td`
   &:last-child {
     border-right: 0;
   }
+
+  ${mobileQuery} {
+    &:first-child {
+      position: sticky;
+      left: 0;
+      z-index: 1;
+      background: ${s("background")};
+      box-shadow: 1px 0 0 ${s("divider")};
+    }
+  }
 `;
 
 const FootCell = styled.td`
@@ -928,6 +962,15 @@ const FootCell = styled.td`
 
   &:last-child {
     border-right: 0;
+  }
+
+  ${mobileQuery} {
+    &:first-child {
+      position: sticky;
+      left: 0;
+      z-index: 1;
+      box-shadow: 1px 0 0 ${s("divider")};
+    }
   }
 `;
 
@@ -1000,6 +1043,10 @@ const HeaderButtonCell = styled.button`
   cursor: var(--pointer);
   touch-action: none;
 
+  ${mobileQuery} {
+    touch-action: auto;
+  }
+
   &:hover {
     background: ${s("divider")};
   }
@@ -1059,7 +1106,7 @@ const TitleField = styled.input`
   }
 `;
 
-const OpenLink = styled(Link)`
+const OpenLink = styled(PeekLink)`
   font-size: 12px;
   color: ${s("textTertiary")};
   white-space: nowrap;

@@ -88,3 +88,50 @@ export function shiftDays(
  */
 export const daysBetween = (from: string, to: string) =>
   differenceInCalendarDays(parseISO(to), parseISO(from));
+
+/**
+ * Returns the seven days of the week a date is in.
+ *
+ * @param date any date in the week.
+ * @returns the days formatted as YYYY-MM-DD, starting on Monday.
+ */
+export function weekGrid(date: Date): string[] {
+  const first = startOfWeek(date, { weekStartsOn });
+  return Array.from({ length: 7 }, (_, index) => toDay(addDays(first, index)));
+}
+
+/**
+ * Moves the start or the end of a date value to a day, keeping the other end
+ * and the time of day. The start never moves past the end and the end never
+ * moves before the start.
+ *
+ * @param value the date value to change.
+ * @param edge the end of the range to move.
+ * @param day the day to move it to, formatted as YYYY-MM-DD.
+ * @returns the changed date value.
+ */
+export function resizeRange(
+  value: DatabaseDateValue,
+  edge: "start" | "end",
+  day: string
+): DatabaseDateValue {
+  const covered = daysOf(value);
+  const moveTo = (text: string, from: string, to: string) =>
+    value.time
+      ? addDays(new Date(text), daysBetween(from, to)).toISOString()
+      : to;
+
+  if (edge === "start") {
+    const target = day > covered.end ? covered.end : day;
+    return {
+      ...value,
+      start: moveTo(value.start, covered.start, target),
+      end: value.end ?? value.start,
+    };
+  }
+  const target = day < covered.start ? covered.start : day;
+  return {
+    ...value,
+    end: moveTo(value.end ?? value.start, covered.end, target),
+  };
+}

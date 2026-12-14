@@ -1,0 +1,83 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { DatabaseFilterItem, DatabaseSort } from "@shared/types";
+import useStores from "~/hooks/useStores";
+import { showError } from "./common";
+
+type Query = {
+  filters: DatabaseFilterItem[];
+  filterOperator?: "and" | "or";
+  sorts: DatabaseSort[];
+};
+
+const pageSize = 100;
+
+/**
+ * Loads the rows of a collection that match a query a page of 100 at a time,
+ * for the views that list rows and have a "Load more" button.
+ *
+ * @param collectionId the collection to load rows of.
+ * @param query the filters and sorts rows must match.
+ * @returns the ids of the rows loaded in order, whether there are more rows
+ * to load, a function to load the next page, and one to add a row that was
+ * just created at the end.
+ */
+export default function usePagedRows(collectionId: string, query: Query) {
+  const { database } = useStores();
+  const [rowIds, setRowIds] = useState<string[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const request = useRef(0);
+  const key = JSON.stringify(query);
+
+  const fetchPage = useCallback(
+    async (offset: number) => {
+      const current = ++request.current;
+      try {
+        const res = await database.fetchRows(collectionId, {
+          ...(JSON.parse(key) as Query),
+          offset,
+          limit: pageSize,
+        });
+        // A newer request has replaced this one, its result wins.
+        if (current !== request.current) {
+          return;
+        }
+        setRowIds((ids) => (offset === 0 ? res.ids : [...ids, ...res.ids]));
+        setHasMore(res.hasMore);
+      } catch (err) {
+        showError(err);
+      }
+    },
+    [database, collectionId, key]
+  );
+
+  // The first page is requested again when the collection or query changes.
+  useEffect(() => {
+    const current = ++request.current;
+    database
+      .fetchRows(collectionId, {
+        ...(JSON.parse(key) as Query),
+        offset: 0,
+        limit: pageSize,
+      })
+      .then((res) => {
+        if (current === request.current) {
+          setRowIds(res.ids);
+          setHasMore(res.hasMore);
+        }
+        return undefined;
+      })
+      .catch(showError);
+  }, [database, collectionId, key]);
+
+  const loadMore = useCallback(
+    () => fetchPage(rowIds.length),
+    [fetchPage, rowIds]
+  );
+
+  const addRow = useCallback(
+    (id: string) => setRowIds((ids) => (ids.includes(id) ? ids : [...ids, id])),
+    []
+  );
+
+  return { rowIds, hasMore, loadMore, addRow };
+}

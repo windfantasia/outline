@@ -2,7 +2,7 @@ import { differenceInCalendarDays, parseISO } from "date-fns";
 import { observer } from "mobx-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link, useHistory } from "react-router-dom";
+import { useHistory } from "react-router-dom";
 import { toast } from "sonner";
 import styled, { useTheme } from "styled-components";
 import { s } from "@shared/styles";
@@ -12,15 +12,23 @@ import {
   type DatabasePropertyValue,
 } from "@shared/types";
 import { DatabasePropertyHelper } from "@shared/utils/DatabasePropertyHelper";
+import useMobile from "~/hooks/useMobile";
 import usePolicy from "~/hooks/usePolicy";
 import useStores from "~/hooks/useStores";
 import { daysOf, shiftDays, toDay } from "./calendarDates";
-import { Message, TextButton, showError, type ViewProps } from "./common";
+import {
+  Message,
+  TextButton,
+  mobileQuery,
+  showError,
+  type ViewProps,
+} from "./common";
 import {
   dateToX,
   dayWidths,
   dragToDays,
   dragUnits,
+  xToDate,
   quarterOf,
   resizeDays,
   scaleUnits,
@@ -35,10 +43,17 @@ import {
   successorsToShift,
   wouldCreateCycle,
 } from "./timelineDependencies";
+import { PeekLink } from "./PeekLink";
+import { TimelineGroupHeader } from "./TimelineGroupHeader";
+import { layoutTimeline } from "./timelineSections";
+import { useRowPeek } from "./RowPeekContext";
 import useAllRows, { maxRows } from "./useAllRows";
 
 const rowHeight = 36;
 const titleWidth = 240;
+
+/** The width of the column of titles on narrow screens. */
+const mobileTitleWidth = 120;
 
 /** A pointer that moves less than this many pixels counts as a click. */
 const clickDistance = 4;
@@ -65,6 +80,7 @@ const TimelineView = observer(function TimelineView_({
   const { t, i18n } = useTranslation();
   const { database, documents, policies } = useStores();
   const can = usePolicy(collection);
+  const isMobile = useMobile();
   const theme = useTheme();
   const scroller = useRef<HTMLDivElement>(null);
   const rowsBox = useRef<HTMLDivElement>(null);
@@ -72,6 +88,12 @@ const TimelineView = observer(function TimelineView_({
     fromId: string;
     x: number;
     y: number;
+  }>();
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  const [adding, setAdding] = useState<{
+    line: number;
+    from: number;
+    to: number;
   }>();
   const zoom = view.config.timeline?.zoom ?? "week";
 
@@ -84,6 +106,12 @@ const TimelineView = observer(function TimelineView_({
   const colorProperty = properties.find(
     (property) =>
       property.id === view.config.groupByPropertyId &&
+      DatabasePropertyHelper.isSingleChoice(property.type)
+  );
+
+  const sectionProperty = properties.find(
+    (property) =>
+      property.id === view.config.timeline?.sectionPropertyId &&
       DatabasePropertyHelper.isSingleChoice(property.type)
   );
 
@@ -115,6 +143,31 @@ const TimelineView = observer(function TimelineView_({
       }
     }
   }
+
+  const { lines, rowLine } = layoutTimeline({
+    rows: dated.map((row) => {
+      const value = sectionProperty
+        ? database.getValue(row.id, sectionProperty.id)
+        : undefined;
+      const first = Array.isArray(value) ? value[0] : value;
+      return {
+        id: row.id,
+        section: typeof first === "string" && first ? first : null,
+      };
+    }),
+    choices: sectionProperty
+      ? (sectionProperty.options.choices ?? []).map((choice) => choice.id)
+      : undefined,
+    collapsed,
+    editable: can.createDocument,
+  });
+  const linesHeight = Math.max(lines.length, 1) * rowHeight;
+
+  // The rows in the order they are listed, for the peek to move between.
+  const orderedIds = [
+    ...lines.flatMap((line) => (line.kind === "row" ? [line.id] : [])),
+    ...undated,
+  ];
 
   // The period only grows while the view is open, so that the scale does not
   // jump under the pointer when a bar is dragged past the first or last row.
@@ -319,9 +372,9 @@ const TimelineView = observer(function TimelineView_({
   };
 
   /** The middle of the left and right ends of the bar of a dated row. */
-  const anchorsOf = (index: number, value: DatabaseDateValue) => {
+  const anchorsOf = (line: number, value: DatabaseDateValue) => {
     const { start, end } = daysOf(value);
-    const y = index * rowHeight + rowHeight / 2;
+    const y = line * rowHeight + rowHeight / 2;
     return {
       left: { x: dateToX(start, range.start, zoom), y },
       right: { x: dateToX(end, range.start, zoom) + dayWidths[zoom], y },
@@ -354,48 +407,79 @@ const TimelineView = observer(function TimelineView_({
     onCancel: () => setConnecting(undefined),
   });
 
-  const datedIndex = new Map(dated.map((row, index) => [row.id, index]));
+  const datedValue = new Map(dated.map((row) => [row.id, row.value]));
+  // Rows in a collapsed section have no line, so arrows to them are left out.
   const arrows = edges.flatMap((edge) => {
-    const fromIndex = datedIndex.get(edge.from);
-    const toIndex = datedIndex.get(edge.to);
-    if (fromIndex === undefined || toIndex === undefined) {
+    const fromLine = rowLine.get(edge.from);
+    const toLine = rowLine.get(edge.to);
+    const fromValue = datedValue.get(edge.from);
+    const toValue = datedValue.get(edge.to);
+    if (
+      fromLine === undefined ||
+      toLine === undefined ||
+      !fromValue ||
+      !toValue
+    ) {
       return [];
     }
-    const fromValue = dated[fromIndex].value;
-    const toValue = dated[toIndex].value;
     return [
       {
         key: `${edge.from}:${edge.to}`,
         edge,
         d: arrowPath(
-          anchorsOf(fromIndex, fromValue).right,
-          anchorsOf(toIndex, toValue).left
+          anchorsOf(fromLine, fromValue).right,
+          anchorsOf(toLine, toValue).left
         ),
         conflict: isConflict(daysOf(fromValue).end, daysOf(toValue).start),
       },
     ];
   });
-  const connectingFrom = connecting
-    ? datedIndex.get(connecting.fromId)
+  const connectingLine = connecting
+    ? rowLine.get(connecting.fromId)
+    : undefined;
+  const connectingValue = connecting
+    ? datedValue.get(connecting.fromId)
     : undefined;
   const connectingStart =
-    connecting && connectingFrom !== undefined
-      ? anchorsOf(connectingFrom, dated[connectingFrom].value).right
+    connectingLine !== undefined && connectingValue
+      ? anchorsOf(connectingLine, connectingValue).right
       : undefined;
   const markerId = `timeline-arrow-${view.id}`;
 
-  const handleAdd = async () => {
+  const allowRange = dateProperty.options.allowRange !== false;
+
+  /** Creates a row on the given days, in the section of a line if it has one. */
+  const handleAdd = async (
+    start: string,
+    end: string,
+    section: string | null
+  ) => {
     try {
-      const id = await database.createRow(collection.id, {
-        values: {
-          [dateProperty.id]: { start: today, end: today, time: false },
+      const values: Record<string, DatabasePropertyValue> = {
+        [dateProperty.id]: {
+          start,
+          end: allowRange ? end : start,
+          time: false,
         },
-      });
+      };
+      if (sectionProperty && section !== null) {
+        values[sectionProperty.id] = section;
+      }
+      const id = await database.createRow(collection.id, { values });
       addRow(id);
     } catch (err) {
       showError(err);
     }
   };
+
+  const toggleSection = (key: string) =>
+    setCollapsed((current) => {
+      const next = new Set(current);
+      if (!next.delete(key)) {
+        next.add(key);
+      }
+      return next;
+    });
 
   const colorOf = (id: string) => {
     const value = colorProperty
@@ -415,13 +499,46 @@ const TimelineView = observer(function TimelineView_({
       <Frame>
         <Titles>
           <TitlesHeader>{t("Title")}</TitlesHeader>
-          {dated.map((row) => (
-            <TitleCell key={row.id}>
-              <Link to={documents.get(row.id)?.path ?? ""}>
-                {documents.get(row.id)?.title || t("Untitled")}
-              </Link>
-            </TitleCell>
-          ))}
+          {lines.map((line, index) => {
+            if (line.kind === "header") {
+              return (
+                <TitleCell key={`header-${line.key}`} $header>
+                  <TimelineGroupHeader
+                    choice={sectionProperty?.options.choices?.find(
+                      (choice) => choice.id === line.value
+                    )}
+                    empty={line.value === null}
+                    count={line.count}
+                    collapsed={line.collapsed}
+                    onToggle={() => toggleSection(line.key)}
+                  />
+                </TitleCell>
+              );
+            }
+            if (line.kind === "add") {
+              return (
+                <TitleCell key={`add-${index}`}>
+                  <TextButton
+                    type="button"
+                    onClick={() => handleAdd(today, today, line.value)}
+                  >
+                    {t("+ New")}
+                  </TextButton>
+                </TitleCell>
+              );
+            }
+            return (
+              <TitleCell key={line.id}>
+                <PeekLink
+                  to={documents.get(line.id)?.path ?? ""}
+                  rowId={line.id}
+                  rowIds={orderedIds}
+                >
+                  {documents.get(line.id)?.title || t("Untitled")}
+                </PeekLink>
+              </TitleCell>
+            );
+          })}
         </Titles>
         <Scroller ref={scroller}>
           <Canvas style={{ width }}>
@@ -446,10 +563,7 @@ const TimelineView = observer(function TimelineView_({
                 </ScaleCell>
               ))}
             </ScaleRow>
-            <Rows
-              ref={rowsBox}
-              style={{ height: Math.max(dated.length, 1) * rowHeight }}
-            >
+            <Rows ref={rowsBox} style={{ height: linesHeight }}>
               {scale.weekends.map((segment) => (
                 <Weekend
                   key={segment.day}
@@ -457,31 +571,61 @@ const TimelineView = observer(function TimelineView_({
                 />
               ))}
               <TodayLine style={{ left: todayX + dayWidths[zoom] / 2 }} />
-              {dated.map((row) => (
-                <Row key={row.id}>
-                  <TimelineBar
-                    title={documents.get(row.id)?.title || t("Untitled")}
-                    path={documents.get(row.id)?.path ?? ""}
-                    value={row.value}
-                    origin={range.start}
-                    zoom={zoom}
-                    color={colorOf(row.id)}
-                    disabled={!policies.abilities(row.id).update}
-                    rowId={row.id}
-                    connect={
-                      dependencyProperty && policies.abilities(row.id).update
-                        ? connectProps(row.id)
-                        : undefined
-                    }
-                    onChange={(next) => handleChange(row.id, next)}
-                  />
-                </Row>
-              ))}
+              {lines.map((line, index) => {
+                if (line.kind === "header") {
+                  return <Row key={`header-${line.key}`} $header />;
+                }
+                if (line.kind === "add") {
+                  // Creating a row by dragging over the days is for pointers.
+                  if (isMobile) {
+                    return <Row key={`add-${index}`} />;
+                  }
+                  return (
+                    <AddLine
+                      key={`add-${index}`}
+                      width={width}
+                      origin={range.start}
+                      zoom={zoom}
+                      active={adding?.line === index ? adding : undefined}
+                      onChange={(next) =>
+                        setAdding(next ? { line: index, ...next } : undefined)
+                      }
+                      onCreate={(start, end) =>
+                        handleAdd(start, end, line.value)
+                      }
+                    />
+                  );
+                }
+                const value = datedValue.get(line.id);
+                if (!value) {
+                  return null;
+                }
+                return (
+                  <Row key={line.id}>
+                    <TimelineBar
+                      title={documents.get(line.id)?.title || t("Untitled")}
+                      path={documents.get(line.id)?.path ?? ""}
+                      value={value}
+                      origin={range.start}
+                      zoom={zoom}
+                      color={colorOf(line.id)}
+                      disabled={!policies.abilities(line.id).update}
+                      rowId={line.id}
+                      rowIds={orderedIds}
+                      connect={
+                        dependencyProperty &&
+                        !isMobile &&
+                        policies.abilities(line.id).update
+                          ? connectProps(line.id)
+                          : undefined
+                      }
+                      onChange={(next) => handleChange(line.id, next)}
+                    />
+                  </Row>
+                );
+              })}
               {dependencyProperty && (
-                <Arrows
-                  width={width}
-                  height={Math.max(dated.length, 1) * rowHeight}
-                >
+                <Arrows width={width} height={linesHeight}>
                   <defs>
                     {[
                       { id: markerId, color: theme.textTertiary },
@@ -543,11 +687,6 @@ const TimelineView = observer(function TimelineView_({
         </Scroller>
       </Frame>
       {dated.length === 0 && <Message>{t("No rows have a date yet.")}</Message>}
-      {can.createDocument && (
-        <TextButton type="button" onClick={handleAdd}>
-          + {t("New row")}
-        </TextButton>
-      )}
       {undated.length > 0 && (
         <Undated>
           <UndatedHeading>
@@ -555,9 +694,13 @@ const TimelineView = observer(function TimelineView_({
           </UndatedHeading>
           {undated.map((id) => (
             <UndatedRow key={id}>
-              <Link to={documents.get(id)?.path ?? ""}>
+              <PeekLink
+                to={documents.get(id)?.path ?? ""}
+                rowId={id}
+                rowIds={orderedIds}
+              >
                 {documents.get(id)?.title || t("Untitled")}
-              </Link>
+              </PeekLink>
               {policies.abilities(id).update && (
                 <TextButton
                   type="button"
@@ -592,6 +735,8 @@ type TimelineBarProps = {
   color?: string;
   disabled: boolean;
   rowId: string;
+  /** The ids of the rows in the order the view shows them. */
+  rowIds: string[];
   connect?: Connect;
   onChange: (value: DatabaseDateValue) => void;
 };
@@ -625,11 +770,14 @@ function TimelineBar({
   color,
   disabled,
   rowId,
+  rowIds,
   connect,
   onChange,
 }: TimelineBarProps) {
   const { t } = useTranslation();
   const history = useHistory();
+  const { openRow } = useRowPeek();
+  const isMobile = useMobile();
   const pointer = useRef<{ x: number; mode: DragMode } | undefined>(undefined);
   const [drag, setDrag] = useState<{ mode: DragMode; days: number }>();
 
@@ -667,7 +815,11 @@ function TimelineBar({
       if (days !== 0) {
         onChange(applyDrag(value, mode, days));
       } else if (mode === "move" && Math.abs(distance) < clickDistance) {
-        history.push(path);
+        if (ev.ctrlKey || ev.metaKey) {
+          history.push(path);
+        } else {
+          openRow(rowId, rowIds);
+        }
       }
     },
     onPointerCancel: () => {
@@ -676,12 +828,19 @@ function TimelineBar({
     },
   });
 
+  // On narrow screens a bar is only tapped to open the row.
+  const locked = disabled || isMobile;
+
   const handleKeyDown = (ev: React.KeyboardEvent) => {
     if (ev.key === "Enter") {
-      history.push(path);
+      if (ev.ctrlKey || ev.metaKey) {
+        history.push(path);
+      } else {
+        openRow(rowId, rowIds);
+      }
       return;
     }
-    if (disabled || (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight")) {
+    if (locked || (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight")) {
       return;
     }
     ev.preventDefault();
@@ -700,21 +859,23 @@ function TimelineBar({
       })}
       title={`${title} · ${start}${end !== start ? ` → ${end}` : ""}`}
       $color={color}
-      $disabled={disabled}
+      $disabled={locked}
       $dragging={!!drag}
       data-row-id={rowId}
       style={{ left, width }}
       onKeyDown={handleKeyDown}
-      {...dragProps("move")}
+      {...(isMobile
+        ? { onClick: () => openRow(rowId, rowIds) }
+        : dragProps("move"))}
     >
-      {!disabled && <Handle $edge="start" {...dragProps("start")} />}
+      {!locked && <Handle $edge="start" {...dragProps("start")} />}
       {inside ? (
         <Inside>{title}</Inside>
       ) : (
         <Beside $dot={!!connect}>{title}</Beside>
       )}
-      {!disabled && <Handle $edge="end" {...dragProps("end")} />}
-      {connect && <ConnectDot connect={connect} />}
+      {!locked && <Handle $edge="end" {...dragProps("end")} />}
+      {connect && !isMobile && <ConnectDot connect={connect} />}
     </BarBox>
   );
 }
@@ -738,8 +899,13 @@ const Frame = styled.div`
 
 const Titles = styled.div`
   flex: 0 0 ${titleWidth}px;
+
   border-right: 1px solid ${s("divider")};
   background: ${s("background")};
+
+  ${mobileQuery} {
+    flex-basis: ${mobileTitleWidth}px;
+  }
 `;
 
 const TitlesHeader = styled.div`
@@ -755,8 +921,10 @@ const TitlesHeader = styled.div`
   border-bottom: 1px solid ${s("divider")};
 `;
 
-const TitleCell = styled.div`
+const TitleCell = styled.div<{ $header?: boolean }>`
   height: ${rowHeight}px;
+  background: ${(props) =>
+    props.$header ? props.theme.backgroundSecondary : "transparent"};
   padding: 0 10px;
   display: flex;
   align-items: center;
@@ -821,9 +989,11 @@ const Rows = styled.div`
   position: relative;
 `;
 
-const Row = styled.div`
+const Row = styled.div<{ $header?: boolean }>`
   position: relative;
   height: ${rowHeight}px;
+  background: ${(props) =>
+    props.$header ? props.theme.backgroundSecondary : "transparent"};
   border-bottom: 1px solid ${s("divider")};
 
   &:last-child {
@@ -890,6 +1060,10 @@ const BarBox = styled.div<{
   cursor: ${(props) => (props.$disabled ? "pointer" : "grab")};
   touch-action: none;
   user-select: none;
+
+  ${mobileQuery} {
+    touch-action: auto;
+  }
   z-index: ${(props) => (props.$dragging ? 2 : 1)};
 
   &:focus-visible {
@@ -932,6 +1106,103 @@ const Beside = styled.span<{ $dot: boolean }>`
   line-height: 20px;
   color: ${s("textSecondary")};
   white-space: nowrap;
+  pointer-events: none;
+`;
+
+type AddLineProps = {
+  /** The width of the line in pixels. */
+  width: number;
+  origin: string;
+  zoom: Zoom;
+  /** The pixels from the left that the drag started and is now at. */
+  active?: { from: number; to: number };
+  onChange: (value?: { from: number; to: number }) => void;
+  /** Called with the first and last day of the range that was dragged. */
+  onCreate: (start: string, end: string) => void;
+};
+
+/**
+ * A line that a row is created on by pressing and dragging over the days it
+ * spans. A press without a drag creates a row of one day.
+ */
+function AddLine({
+  width,
+  origin,
+  zoom,
+  active,
+  onChange,
+  onCreate,
+}: AddLineProps) {
+  const { t } = useTranslation();
+  const lineRef = useRef<HTMLDivElement>(null);
+  const started = useRef(false);
+
+  const xOf = (ev: React.PointerEvent) => {
+    const left = lineRef.current?.getBoundingClientRect().left ?? 0;
+    return Math.min(Math.max(ev.clientX - left, 0), width - 1);
+  };
+
+  const days = active
+    ? {
+        start: xToDate(Math.min(active.from, active.to), origin, zoom),
+        end: xToDate(Math.max(active.from, active.to), origin, zoom),
+      }
+    : undefined;
+  const left = days ? dateToX(days.start, origin, zoom) : 0;
+  const barWidth = days
+    ? dateToX(days.end, origin, zoom) - left + dayWidths[zoom]
+    : 0;
+
+  return (
+    <Row
+      ref={lineRef}
+      style={{ cursor: "crosshair", touchAction: "none" }}
+      onPointerDown={(ev) => {
+        if (ev.button !== 0) {
+          return;
+        }
+        ev.currentTarget.setPointerCapture(ev.pointerId);
+        started.current = true;
+        const x = xOf(ev);
+        onChange({ from: x, to: x });
+      }}
+      onPointerMove={(ev) => {
+        if (started.current && active) {
+          onChange({ from: active.from, to: xOf(ev) });
+        }
+      }}
+      onPointerUp={(ev) => {
+        if (!started.current) {
+          return;
+        }
+        started.current = false;
+        const from = active?.from ?? xOf(ev);
+        const to = xOf(ev);
+        onChange(undefined);
+        onCreate(
+          xToDate(Math.min(from, to), origin, zoom),
+          xToDate(Math.max(from, to), origin, zoom)
+        );
+      }}
+      onPointerCancel={() => {
+        started.current = false;
+        onChange(undefined);
+      }}
+    >
+      {days && (
+        <Draft aria-label={t("New row")} style={{ left, width: barWidth }} />
+      )}
+    </Row>
+  );
+}
+
+const Draft = styled.div`
+  position: absolute;
+  top: 8px;
+  height: 20px;
+  border-radius: 5px;
+  background: ${s("accent")};
+  opacity: 0.5;
   pointer-events: none;
 `;
 

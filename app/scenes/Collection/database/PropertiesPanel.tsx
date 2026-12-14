@@ -15,10 +15,13 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { EyeIcon, HiddenIcon } from "outline-icons";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import styled from "styled-components";
 import { s } from "@shared/styles";
+import { DatabaseViewType } from "@shared/types";
 import NudeButton from "~/components/NudeButton";
+import useMobile from "~/hooks/useMobile";
 import {
   Popover,
   PopoverContent,
@@ -26,12 +29,16 @@ import {
 } from "~/components/primitives/Popover";
 import type { DatabaseProperty } from "~/stores/DatabaseStore";
 import { TextButton } from "./common";
-import { setPropertyVisible, visibleProperties } from "./tableColumns";
+import { viewProperties } from "./viewProperties";
 
 type Props = {
+  /** The layout of the view the properties are of. */
+  viewType: DatabaseViewType;
+  /** The id of a property the view never shows, such as the board's group. */
+  excludeId?: string;
   /** The properties of the collection in schema order. */
   properties: DatabaseProperty[];
-  /** The saved ids of the properties shown, in order, all when unset. */
+  /** The saved ids of the properties shown, in order, the layout's default when unset. */
   visibleIds?: string[];
   /** Whether the user may only look at the columns. */
   readOnly: boolean;
@@ -40,23 +47,30 @@ type Props = {
 };
 
 /**
- * A button that opens a popover to show, hide and reorder table columns.
+ * A button that opens a popover to show, hide and reorder the properties of a
+ * table, list, gallery or board.
  * Shown properties are dragged to reorder them, the eye shows or hides one.
  */
 export function PropertiesPanel({
+  viewType,
+  excludeId,
   properties,
   visibleIds,
   readOnly,
   onChange,
 }: Props) {
   const { t } = useTranslation();
+  const isMobile = useMobile();
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } })
   );
 
-  const shown = visibleProperties(properties, visibleIds);
+  const shown = viewProperties(properties, viewType, visibleIds, excludeId);
   const shownIds = new Set(shown.map((property) => property.id));
-  const hidden = properties.filter((property) => !shownIds.has(property.id));
+  const hidden = properties.filter(
+    (property) => property.id !== excludeId && !shownIds.has(property.id)
+  );
+  const titles = sectionTitles(viewType, t);
 
   const handleDragEnd = ({ active, over }: DragEndEvent) => {
     if (!over || active.id === over.id) {
@@ -70,17 +84,23 @@ export function PropertiesPanel({
     }
   };
 
-  const toggle = (property: DatabaseProperty, visible: boolean) =>
-    onChange(setPropertyVisible(properties, visibleIds, property.id, visible));
+  const toggle = (property: DatabaseProperty, visible: boolean) => {
+    const others = shown
+      .map((item) => item.id)
+      .filter((id) => id !== property.id);
+    onChange(visible ? [...others, property.id] : others);
+  };
 
   return (
     <Popover>
       <PopoverTrigger>
-        <TextButton type="button">{t("Properties")}</TextButton>
+        <TextButton type="button" aria-label={t("Properties")}>
+          {isMobile ? <EyeIcon size={20} /> : t("Properties")}
+        </TextButton>
       </PopoverTrigger>
       <PopoverContent width={260} align="end" aria-label={t("Properties")}>
         <SectionHeader>
-          <SectionTitle>{t("Shown in table")}</SectionTitle>
+          <SectionTitle>{titles.shown}</SectionTitle>
           {!readOnly && shown.length > 0 && (
             <TextButton type="button" onClick={() => onChange([])}>
               {t("Hide all")}
@@ -111,7 +131,7 @@ export function PropertiesPanel({
         {hidden.length > 0 && (
           <>
             <SectionHeader>
-              <SectionTitle>{t("Hidden in table")}</SectionTitle>
+              <SectionTitle>{titles.hidden}</SectionTitle>
               {!readOnly && (
                 <TextButton
                   type="button"
@@ -140,6 +160,20 @@ export function PropertiesPanel({
       </PopoverContent>
     </Popover>
   );
+}
+
+/** The titles of the shown and hidden sections for a layout. */
+function sectionTitles(type: DatabaseViewType, t: TFunction) {
+  switch (type) {
+    case DatabaseViewType.List:
+      return { shown: t("Shown in list"), hidden: t("Hidden in list") };
+    case DatabaseViewType.Gallery:
+      return { shown: t("Shown in gallery"), hidden: t("Hidden in gallery") };
+    case DatabaseViewType.Board:
+      return { shown: t("Shown in board"), hidden: t("Hidden in board") };
+    default:
+      return { shown: t("Shown in table"), hidden: t("Hidden in table") };
+  }
 }
 
 type PropertyRowProps = {

@@ -9,6 +9,7 @@ type Query = {
   sorts: DatabaseSort[];
   datePropertyId?: string;
   range?: { start: string; end: string };
+  withoutDate?: boolean;
 };
 
 const pageSize = 100;

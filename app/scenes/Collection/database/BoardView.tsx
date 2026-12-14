@@ -9,16 +9,24 @@ import {
 } from "@dnd-kit/core";
 import { observer } from "mobx-react";
 import { useTranslation } from "react-i18next";
-import { Link } from "react-router-dom";
 import styled from "styled-components";
 import { s } from "@shared/styles";
-import { DatabasePropertyHelper } from "@shared/utils/DatabasePropertyHelper";
+import { DatabaseViewType } from "@shared/types";
 import type { DatabaseProperty } from "~/stores/DatabaseStore";
+import useMobile from "~/hooks/useMobile";
 import usePolicy from "~/hooks/usePolicy";
 import useStores from "~/hooks/useStores";
-import { Message, TextButton, showError, type ViewProps } from "./common";
+import {
+  Message,
+  TextButton,
+  mobileQuery,
+  showError,
+  type ViewProps,
+} from "./common";
+import { PeekLink } from "./PeekLink";
 import PropertyValue from "./PropertyValue";
 import useAllRows, { maxRows } from "./useAllRows";
+import { boardGroupProperty, viewProperties } from "./viewProperties";
 
 /** The id of the column for rows that have no value. */
 const noValue = "none";
@@ -40,12 +48,8 @@ const BoardView = observer(function BoardView_({
   const { t } = useTranslation();
   const { database, documents, policies } = useStores();
   const can = usePolicy(collection);
-  const selects = properties.filter((property) =>
-    DatabasePropertyHelper.isSingleChoice(property.type)
-  );
-  const groupBy =
-    selects.find((property) => property.id === view.config.groupByPropertyId) ??
-    selects[0];
+  const isMobile = useMobile();
+  const groupBy = boardGroupProperty(properties, view.config.groupByPropertyId);
 
   const { rowIds, truncated, addRow } = useAllRows(
     collection.id,
@@ -79,7 +83,12 @@ const BoardView = observer(function BoardView_({
     const value = database.getValue(documentId, groupBy.id);
     return typeof value === "string" && known.has(value) ? value : noValue;
   };
-  const shown = properties.filter((property) => property.id !== groupBy.id);
+  const shown = viewProperties(
+    properties,
+    DatabaseViewType.Board,
+    view.config.visiblePropertyIds,
+    groupBy.id
+  );
 
   const handleDragEnd = ({ active, over }: DragEndEvent) => {
     const documentId = String(active.id);
@@ -127,7 +136,8 @@ const BoardView = observer(function BoardView_({
                     id={id}
                     title={documents.get(id)?.title || t("Untitled")}
                     path={documents.get(id)?.path ?? ""}
-                    disabled={!policies.abilities(id).update}
+                    rowIds={rowIds}
+                    disabled={isMobile || !policies.abilities(id).update}
                     properties={shown}
                   />
                 ))}
@@ -173,6 +183,7 @@ type CardProps = {
   id: string;
   title: string;
   path: string;
+  rowIds: string[];
   disabled: boolean;
   properties: DatabaseProperty[];
 };
@@ -182,6 +193,7 @@ const Card = observer(function Card_({
   id,
   title,
   path,
+  rowIds,
   disabled,
   properties,
 }: CardProps) {
@@ -201,7 +213,9 @@ const Card = observer(function Card_({
       {...listeners}
       {...attributes}
     >
-      <CardTitle to={path}>{title}</CardTitle>
+      <CardTitle to={path} rowId={id} rowIds={rowIds}>
+        {title}
+      </CardTitle>
       {properties.map((property) => {
         const value = database.getValue(id, property.id);
         return value === undefined || value === false ? null : (
@@ -227,10 +241,19 @@ const Columns = styled.div`
   overflow-x: auto;
   padding-bottom: 16px;
   margin-bottom: 16px;
+
+  ${mobileQuery} {
+    scroll-snap-type: x mandatory;
+  }
 `;
 
 const ColumnBox = styled.div<{ $over: boolean }>`
   flex: 0 0 260px;
+  scroll-snap-align: start;
+
+  ${mobileQuery} {
+    flex-basis: 80vw;
+  }
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -275,9 +298,14 @@ const CardBox = styled.div<{ $dragging: boolean }>`
     props.$dragging ? "0 4px 12px rgba(0, 0, 0, 0.15)" : "none"};
   cursor: grab;
   touch-action: none;
+
+  ${mobileQuery} {
+    cursor: auto;
+    touch-action: auto;
+  }
 `;
 
-const CardTitle = styled(Link)`
+const CardTitle = styled(PeekLink)`
   display: block;
   font-size: 14px;
   font-weight: 500;

@@ -1302,6 +1302,91 @@ describe("relation properties", () => {
     expect(body.data.config.timeline.dependencyPropertyId).toEqual(relation.id);
     expect(body.data.config.timeline.autoShift).toEqual(true);
   });
+
+  it("should store the section property of a timeline view", async () => {
+    const { admin, collection, relation } = await buildRelations();
+
+    const res = await server.post("/api/databaseViews.create", admin, {
+      body: {
+        collectionId: collection.id,
+        name: "Sections",
+        type: DatabaseViewType.Timeline,
+        config: { timeline: { sectionPropertyId: relation.id } },
+      },
+    });
+    const body = await res.json();
+    expect(res.status).toEqual(200);
+    expect(body.data.config.timeline.sectionPropertyId).toEqual(relation.id);
+  });
+});
+
+describe("list and gallery views", () => {
+  it("should create a list view with the open mode", async () => {
+    const { admin, collection } = await buildDatabase();
+
+    const res = await server.post("/api/databaseViews.create", admin, {
+      body: {
+        collectionId: collection.id,
+        name: "Items",
+        type: DatabaseViewType.List,
+        config: { openIn: "center" },
+      },
+    });
+    const body = await res.json();
+    expect(res.status).toEqual(200);
+    expect(body.data.type).toEqual(DatabaseViewType.List);
+    expect(body.data.config.openIn).toEqual("center");
+  });
+
+  it("should store the gallery settings", async () => {
+    const { admin, collection } = await buildDatabase();
+
+    const res = await server.post("/api/databaseViews.create", admin, {
+      body: {
+        collectionId: collection.id,
+        name: "Cards",
+        type: DatabaseViewType.Gallery,
+        config: { gallery: { preview: "none", cardSize: "large" } },
+      },
+    });
+    const body = await res.json();
+    expect(res.status).toEqual(200);
+    expect(body.data.type).toEqual(DatabaseViewType.Gallery);
+    expect(body.data.config.gallery).toEqual({
+      preview: "none",
+      cardSize: "large",
+    });
+  });
+
+  it("should store the calendar mode", async () => {
+    const { admin, collection } = await buildDatabase();
+
+    const res = await server.post("/api/databaseViews.create", admin, {
+      body: {
+        collectionId: collection.id,
+        name: "Week",
+        type: DatabaseViewType.Calendar,
+        config: { calendar: { mode: "week" } },
+      },
+    });
+    const body = await res.json();
+    expect(res.status).toEqual(200);
+    expect(body.data.config.calendar.mode).toEqual("week");
+  });
+
+  it("should reject an unknown open mode", async () => {
+    const { admin, collection } = await buildDatabase();
+
+    const res = await server.post("/api/databaseViews.create", admin, {
+      body: {
+        collectionId: collection.id,
+        name: "Bad",
+        type: DatabaseViewType.List,
+        config: { openIn: "popup" },
+      },
+    });
+    expect(res.status).toEqual(400);
+  });
 });
 
 describe("status properties", () => {

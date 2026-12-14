@@ -36,8 +36,9 @@ type Props = {
 /**
  * A "⋯" button that opens the options of the layout of a view: what the board
  * is grouped by, the date property of a calendar and timeline, the timeline
- * color, dependencies, auto shift and zoom, and the sub-items and grouping
- * of a table.
+ * color, the property it is grouped by, dependencies, auto shift and zoom, the card preview and size of a
+ * gallery, and the sub-items and grouping of a table, and how pages are
+ * opened from rows.
  */
 export function ViewOptions({ view, properties, readOnly, onChange }: Props) {
   const { t } = useTranslation();
@@ -88,6 +89,23 @@ export function ViewOptions({ view, properties, readOnly, onChange }: Props) {
     </Field>
   );
 
+  const openInOptions: Option[] = [
+    { type: "item", label: t("Side peek"), value: "side" },
+    { type: "item", label: t("Center peek"), value: "center" },
+    { type: "item", label: t("Full page"), value: "full" },
+  ];
+
+  const previewOptions: Option[] = [
+    { type: "item", label: t("Page content"), value: "content" },
+    { type: "item", label: t("None"), value: "none" },
+  ];
+
+  const cardSizeOptions: Option[] = [
+    { type: "item", label: t("Small"), value: "small" },
+    { type: "item", label: t("Medium"), value: "medium" },
+    { type: "item", label: t("Large"), value: "large" },
+  ];
+
   const zoomOptions: Option[] = [
     { type: "item", label: t("Day"), value: "day" },
     { type: "item", label: t("Week"), value: "week" },
@@ -114,6 +132,46 @@ export function ViewOptions({ view, properties, readOnly, onChange }: Props) {
         (id) => onChange({ groupByPropertyId: id })
       );
       break;
+    case DatabaseViewType.List:
+      break;
+    case DatabaseViewType.Gallery:
+      content = (
+        <>
+          <Field>
+            <InputSelect
+              label={t("Card preview")}
+              disabled={readOnly}
+              value={config.gallery?.preview ?? "content"}
+              options={previewOptions}
+              onChange={(preview) =>
+                onChange({
+                  gallery: {
+                    ...config.gallery,
+                    preview: preview as "content" | "none",
+                  },
+                })
+              }
+            />
+          </Field>
+          <Field>
+            <InputSelect
+              label={t("Card size")}
+              disabled={readOnly}
+              value={config.gallery?.cardSize ?? "medium"}
+              options={cardSizeOptions}
+              onChange={(cardSize) =>
+                onChange({
+                  gallery: {
+                    ...config.gallery,
+                    cardSize: cardSize as "small" | "medium" | "large",
+                  },
+                })
+              }
+            />
+          </Field>
+        </>
+      );
+      break;
     case DatabaseViewType.Calendar:
       content = dateField;
       break;
@@ -127,6 +185,20 @@ export function ViewOptions({ view, properties, readOnly, onChange }: Props) {
             choiceProperties,
             true,
             (id) => onChange({ groupByPropertyId: id })
+          )}
+          {field(
+            t("Group by"),
+            choiceProperties.some(
+              (property) => property.id === config.timeline?.sectionPropertyId
+            )
+              ? config.timeline?.sectionPropertyId
+              : none,
+            choiceProperties,
+            true,
+            (id) =>
+              onChange({
+                timeline: { ...config.timeline, sectionPropertyId: id },
+              })
           )}
           {field(
             t("Dependencies"),
@@ -203,6 +275,17 @@ export function ViewOptions({ view, properties, readOnly, onChange }: Props) {
       </PopoverTrigger>
       <PopoverContent width={260} align="end" aria-label={t("View options")}>
         {content}
+        <Field>
+          <InputSelect
+            label={t("Open pages in")}
+            disabled={readOnly}
+            value={config.openIn ?? "side"}
+            options={openInOptions}
+            onChange={(openIn) =>
+              onChange({ openIn: openIn as DatabaseViewConfig["openIn"] })
+            }
+          />
+        </Field>
       </PopoverContent>
     </Popover>
   );

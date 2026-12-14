@@ -30,6 +30,8 @@ export enum DatabaseViewType {
   Board = "board",
   Calendar = "calendar",
   Timeline = "timeline",
+  List = "list",
+  Gallery = "gallery",
 }
 
 /** The group a choice of a status property belongs to. */
@@ -202,5 +204,21 @@ export type DatabaseViewConfig = {
      * it depends on is pushed back.
      */
     autoShift?: boolean;
+    /** The property the timeline rows are split into sections by. */
+    sectionPropertyId?: string;
+  };
+  /** How a row is opened, and when unset it is side. */
+  openIn?: "side" | "center" | "full";
+  /** Settings of the gallery. */
+  gallery?: {
+    /** What the card preview shows, and when unset it is content. */
+    preview?: "content" | "none";
+    /** The size of a card, and when unset it is medium. */
+    cardSize?: "small" | "medium" | "large";
+  };
+  /** Settings of the calendar. */
+  calendar?: {
+    /** The period displayed, and when unset it is month. */
+    mode?: "month" | "week";
   };
 };

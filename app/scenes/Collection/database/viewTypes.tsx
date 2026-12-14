@@ -1,4 +1,11 @@
-import { CalendarIcon, GraphIcon, SplitIcon, TableIcon } from "outline-icons";
+import {
+  BulletedListIcon,
+  CalendarIcon,
+  GraphIcon,
+  ImageIcon,
+  SplitIcon,
+  TableIcon,
+} from "outline-icons";
 import type { ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { DatabaseViewType } from "@shared/types";
@@ -23,6 +30,16 @@ export function useViewLayouts(): ViewLayout[] {
       type: DatabaseViewType.Board,
       name: t("Board"),
       icon: <SplitIcon size={20} />,
+    },
+    {
+      type: DatabaseViewType.List,
+      name: t("List"),
+      icon: <BulletedListIcon size={20} />,
+    },
+    {
+      type: DatabaseViewType.Gallery,
+      name: t("Gallery"),
+      icon: <ImageIcon size={20} />,
     },
     {
       type: DatabaseViewType.Calendar,

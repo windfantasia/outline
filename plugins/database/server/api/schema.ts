@@ -157,6 +157,19 @@ const ViewConfigSchema = z.object({
       showWeekends: z.boolean().optional(),
       dependencyPropertyId: z.uuid().optional(),
       autoShift: z.boolean().optional(),
+      sectionPropertyId: z.uuid().optional(),
+    })
+    .optional(),
+  openIn: z.enum(["side", "center", "full"]).optional(),
+  gallery: z
+    .object({
+      preview: z.enum(["content", "none"]).optional(),
+      cardSize: z.enum(["small", "medium", "large"]).optional(),
+    })
+    .optional(),
+  calendar: z
+    .object({
+      mode: z.enum(["month", "week"]).optional(),
     })
     .optional(),
 });
