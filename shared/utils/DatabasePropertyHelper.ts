@@ -2,6 +2,7 @@ import {
   DatabaseCalculation,
   DatabasePropertyType,
   type DatabaseDateValue,
+  type DatabaseFileValue,
   type DatabaseFilterGroup,
   type DatabaseFilterItem,
   type DatabasePropertyOptions,
@@ -35,6 +36,16 @@ export const DatabaseValidation = {
   maxPrefixLength: 10,
   /** The maximum length of a phone value. */
   maxPhoneLength: 30,
+  /** The maximum number of files in a file value. */
+  maxFiles: 20,
+  /** The maximum number of rows read from a CSV file. */
+  maxImportRows: 1000,
+  /** The maximum number of rows created by one import request. */
+  maxImportBatch: 100,
+  /** The maximum number of rows written to an exported CSV file. */
+  maxExportRows: 10000,
+  /** The maximum number of row templates on a collection. */
+  maxRowTemplates: 50,
 };
 
 /** The indexed columns a value is stored in, alongside the raw value. */
@@ -136,6 +147,15 @@ export class DatabasePropertyHelper {
       case DatabasePropertyType.CreatedTime:
       case DatabasePropertyType.UpdatedTime:
         return [CountAll, Min, Max, Range];
+      case DatabasePropertyType.File:
+        return [
+          CountAll,
+          CountValues,
+          CountEmpty,
+          CountNotEmpty,
+          PercentEmpty,
+          PercentNotEmpty,
+        ];
       case DatabasePropertyType.Number:
       case DatabasePropertyType.UniqueId:
         return [...counts, Sum, Average, Median, Min, Max, Range];
@@ -361,6 +381,19 @@ export class DatabasePropertyHelper {
       case DatabasePropertyType.Date:
         return this.normalizeDate(options, raw);
 
+      case DatabasePropertyType.File: {
+        const files = this.assertFiles(raw);
+        // The stored value is a list of files, which is not a member of
+        // DatabasePropertyValue so that existing consumers of the union are
+        // not affected.
+        return {
+          ...emptyColumns,
+          value: files as unknown as DatabasePropertyValue,
+          valueText: files.map((file) => file.name).join(" "),
+          valueIds: files.map((file) => file.id),
+        };
+      }
+
       default:
         throw new Error("Unsupported property type");
     }
@@ -527,6 +560,52 @@ export class DatabasePropertyHelper {
       );
     }
     return text;
+  }
+
+  /**
+   * Validates the shape of a file value: a list of files without duplicates.
+   * The name, type and size are only checked for their type here, the server
+   * replaces them with the stored attachment's before saving.
+   *
+   * @param raw the value sent by a client.
+   * @returns the files of the value.
+   * @throws Error with a message for the client if the value is not valid.
+   */
+  static assertFiles(raw: unknown): DatabaseFileValue[] {
+    if (!Array.isArray(raw)) {
+      throw new Error("Value must be an array of files");
+    }
+    if (raw.length > DatabaseValidation.maxFiles) {
+      throw new Error(
+        `Value cannot contain more than ${DatabaseValidation.maxFiles} files`
+      );
+    }
+    const files: DatabaseFileValue[] = [];
+    const seen = new Set<string>();
+    for (const item of raw) {
+      if (typeof item !== "object" || item === null || Array.isArray(item)) {
+        throw new Error("Value must be an array of files");
+      }
+      const { id, name, contentType, size } = item as Record<string, unknown>;
+      if (
+        !this.isUUID(id) ||
+        typeof name !== "string" ||
+        typeof contentType !== "string" ||
+        typeof size !== "number" ||
+        !Number.isFinite(size) ||
+        size < 0
+      ) {
+        throw new Error(
+          "Each file must have an attachment id, a name, a content type and a size"
+        );
+      }
+      if (seen.has(id)) {
+        throw new Error("A file can only be added once");
+      }
+      seen.add(id);
+      files.push({ id, name, contentType, size });
+    }
+    return files;
   }
 
   private static assertIds(

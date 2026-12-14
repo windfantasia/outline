@@ -6,6 +6,7 @@ import "./authenticationProvider";
 import "./collection";
 import "./comment";
 import "./databaseProperty";
+import "./databaseRowTemplate";
 import "./databaseView";
 import "./document";
 import "./externalGroup";

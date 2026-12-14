@@ -22,6 +22,7 @@ export enum DatabasePropertyType {
   UpdatedTime = "updated_time",
   UpdatedBy = "updated_by",
   UniqueId = "unique_id",
+  File = "file",
 }
 
 /** The layout a database view displays its rows in. */
@@ -76,9 +77,23 @@ export type DatabaseDateValue = {
   time?: boolean;
 };
 
+/** A file held by a file property, which refers to an attachment. */
+export type DatabaseFileValue = {
+  /** The id of the attachment that stores the file. */
+  id: string;
+  /** The name of the file. */
+  name: string;
+  /** The MIME type of the file. */
+  contentType: string;
+  /** The size of the file in bytes. */
+  size: number;
+};
+
 /**
  * The value a document holds for a property, by property type. The value of a
  * relation property is an array of ids of documents in the same collection.
+ * The value of a file property is an array of DatabaseFileValue, which is
+ * deliberately not a member of this union.
  */
 export type DatabasePropertyValue =
   | string
@@ -165,6 +180,28 @@ export type DatabaseSort = {
   field?: DatabaseRowField;
   /** The direction of the sort. */
   direction: "asc" | "desc";
+};
+
+/** A template for new rows of a database. */
+export type DatabaseRowTemplate = {
+  /** Unique identifier of the template, a UUID. */
+  id: string;
+  /** The collection the template belongs to. */
+  collectionId: string;
+  /** The name the template is listed by. */
+  name: string;
+  /** The title given to rows created from the template, if any. */
+  title: string | null;
+  /** The icon given to rows created from the template, if any. */
+  icon: string | null;
+  /** The property values given to rows created from the template. */
+  values: Record<string, unknown>;
+  /** The Outline document template used as the body of new rows, if any. */
+  templateId: string | null;
+  /** Whether new rows are created from this template by default. */
+  isDefault: boolean;
+  /** The fractional index that orders the template in the list. */
+  index: string;
 };
 
 /** The saved settings of a database view. */

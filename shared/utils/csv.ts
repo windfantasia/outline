@@ -97,3 +97,138 @@ export class CSVHelper {
     return [headerRow, ...dataRows].join("\n");
   }
 }
+
+const csvDelimiters = [",", ";", "\t"];
+
+/**
+ * Picks the delimiter of a CSV file as the one of comma, semicolon and tab
+ * that appears most often in its first line, outside quoted fields.
+ *
+ * @param text the contents of the file.
+ * @returns the delimiter, a comma when none appears.
+ */
+function detectDelimiter(text: string): string {
+  const counts = new Map(csvDelimiters.map((delimiter) => [delimiter, 0]));
+  let quoted = false;
+
+  for (const char of text) {
+    if (char === '"') {
+      quoted = !quoted;
+    } else if (!quoted && (char === "\n" || char === "\r")) {
+      break;
+    } else if (!quoted && counts.has(char)) {
+      counts.set(char, (counts.get(char) ?? 0) + 1);
+    }
+  }
+
+  let best = ",";
+  let bestCount = 0;
+  for (const [delimiter, count] of counts) {
+    if (count > bestCount) {
+      best = delimiter;
+      bestCount = count;
+    }
+  }
+  return best;
+}
+
+/**
+ * Parses CSV text as described by RFC 4180: fields can be quoted, and quoted
+ * fields can contain delimiters, line breaks and doubled quotes. Lines end
+ * with CRLF or LF, a leading byte order mark is ignored and the delimiter is
+ * detected from the first line. Lines without any content are skipped.
+ *
+ * @param text the CSV text.
+ * @returns the rows, each a list of field values.
+ */
+export function parseCsv(text: string): string[][] {
+  const source = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  const delimiter = detectDelimiter(source);
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let quoted = false;
+  // Whether anything was read for the current line, a quoted empty field
+  // counts so that "" is kept as a row but a blank line is not.
+  let touched = false;
+
+  const endField = () => {
+    row.push(field);
+    field = "";
+  };
+  const endRow = () => {
+    if (touched || row.length) {
+      endField();
+      rows.push(row);
+    }
+    row = [];
+    touched = false;
+  };
+
+  for (let i = 0; i < source.length; i++) {
+    const char = source[i];
+
+    if (quoted) {
+      if (char === '"') {
+        if (source[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          quoted = false;
+        }
+      } else {
+        field += char;
+      }
+    } else if (char === '"') {
+      quoted = true;
+      touched = true;
+    } else if (char === delimiter) {
+      touched = true;
+      endField();
+    } else if (char === "\r" || char === "\n") {
+      if (char === "\r" && source[i + 1] === "\n") {
+        i++;
+      }
+      endRow();
+    } else {
+      touched = true;
+      field += char;
+    }
+  }
+  endRow();
+
+  return rows;
+}
+
+const csvSpecial = /[",\r\n]/;
+
+/**
+ * Writes rows as CSV text, quoting only the fields that need it. Lines end
+ * with CRLF and the text starts with a UTF-8 byte order mark, so that
+ * spreadsheet applications detect the encoding.
+ *
+ * @param rows the rows, each a list of field values.
+ * @returns the CSV text.
+ */
+export function toCsv(rows: string[][]): string {
+  const lines = rows.map((row) =>
+    row
+      .map((field) =>
+        csvSpecial.test(field) ? `"${field.replace(/"/g, '""')}"` : field
+      )
+      .join(",")
+  );
+  return `﻿${lines.map((line) => `${line}\r\n`).join("")}`;
+}
+
+/**
+ * Prevents spreadsheet applications from running a text value as a formula,
+ * by prefixing values that start with a character that begins one. Not meant
+ * for numbers, which would turn negative values into text.
+ *
+ * @param text the text to escape.
+ * @returns the text, prefixed with an apostrophe when needed.
+ */
+export function escapeFormula(text: string): string {
+  return /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+}

@@ -366,14 +366,17 @@ const TableView = observer(function TableView_({
       : onSaveConfig({
           filters: addFilter(config?.filters ?? [], {
             propertyId: property.id,
-            operator: [
-              DatabasePropertyType.Text,
-              DatabasePropertyType.Url,
-              DatabasePropertyType.Email,
-              DatabasePropertyType.Phone,
-            ].includes(property.type)
-              ? DatabaseFilterOperator.Contains
-              : DatabaseFilterOperator.Is,
+            operator:
+              property.type === DatabasePropertyType.File
+                ? DatabaseFilterOperator.IsEmpty
+                : [
+                      DatabasePropertyType.Text,
+                      DatabasePropertyType.Url,
+                      DatabasePropertyType.Email,
+                      DatabasePropertyType.Phone,
+                    ].includes(property.type)
+                  ? DatabaseFilterOperator.Contains
+                  : DatabaseFilterOperator.Is,
           }),
         });
 

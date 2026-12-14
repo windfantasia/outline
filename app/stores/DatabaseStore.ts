@@ -5,10 +5,12 @@ import type {
   DatabasePropertyOptions,
   DatabasePropertyType,
   DatabasePropertyValue,
+  DatabaseRowTemplate,
   DatabaseSort,
   DatabaseViewConfig,
   DatabaseViewType,
 } from "@shared/types";
+import type { JSONValue } from "@shared/types/prosemirror";
 import { client } from "~/utils/ApiClient";
 import type RootStore from "./RootStore";
 
@@ -61,6 +63,15 @@ type RowsQuery = {
   limit?: number;
 };
 
+/** The attributes of a row template that can be written. */
+type RowTemplateAttrs = {
+  title?: string | null;
+  icon?: string | null;
+  values?: Record<string, JSONValue>;
+  /** The Outline template used as the body of new rows. */
+  templateId?: string | null;
+};
+
 const valueKey = (documentId: string, propertyId: string) =>
   `${documentId}:${propertyId}`;
 
@@ -83,6 +94,10 @@ export default class DatabaseStore {
   /** Views by collection id, in display order. */
   @observable
   views = new Map<string, DatabaseView[]>();
+
+  /** Row templates by collection id, in display order. */
+  @observable
+  rowTemplates = new Map<string, DatabaseRowTemplate[]>();
 
   /** Values keyed by document and property id. */
   @observable.shallow
@@ -116,6 +131,26 @@ export default class DatabaseStore {
   }
 
   /**
+   * Returns the row templates of a collection.
+   *
+   * @param collectionId the collection to return templates of.
+   * @returns the templates in display order, empty until they are fetched.
+   */
+  rowTemplatesFor(collectionId: string): DatabaseRowTemplate[] {
+    return this.rowTemplates.get(collectionId) ?? [];
+  }
+
+  /**
+   * Returns the template new rows of a collection are created from.
+   *
+   * @param collectionId the collection.
+   * @returns the default template, or undefined if there is none.
+   */
+  defaultRowTemplateFor(collectionId: string): DatabaseRowTemplate | undefined {
+    return this.rowTemplatesFor(collectionId).find((item) => item.isDefault);
+  }
+
+  /**
    * Returns the value a document holds for a property.
    *
    * @param documentId the document.
@@ -142,6 +177,77 @@ export default class DatabaseStore {
     runInAction(() => {
       this.properties.set(collectionId, properties.data);
       this.views.set(collectionId, views.data);
+    });
+  }
+
+  /**
+   * Loads the row templates of a collection.
+   *
+   * @param collectionId the collection to load.
+   */
+  async fetchRowTemplates(collectionId: string) {
+    const res = await client.post("/databaseRowTemplates.list", {
+      collectionId,
+    });
+    runInAction(() => {
+      this.rowTemplates.set(collectionId, res.data);
+    });
+  }
+
+  /**
+   * Creates a row template.
+   *
+   * @param collectionId the collection the template is for.
+   * @param attrs the attributes of the template.
+   * @returns the created template.
+   */
+  async createRowTemplate(
+    collectionId: string,
+    attrs: RowTemplateAttrs & { name: string; isDefault?: boolean }
+  ): Promise<DatabaseRowTemplate> {
+    const res = await client.post("/databaseRowTemplates.create", {
+      collectionId,
+      ...attrs,
+    });
+    await this.fetchRowTemplates(collectionId);
+    return res.data;
+  }
+
+  /**
+   * Updates a row template. The list is loaded again, as making a template the
+   * default makes the others not.
+   *
+   * @param template the template to update.
+   * @param attrs the attributes to change, null clears the title, icon or
+   * content template.
+   * @returns the updated template.
+   */
+  async updateRowTemplate(
+    template: DatabaseRowTemplate,
+    attrs: RowTemplateAttrs & { name?: string; isDefault?: boolean }
+  ): Promise<DatabaseRowTemplate> {
+    const res = await client.post("/databaseRowTemplates.update", {
+      id: template.id,
+      ...attrs,
+    });
+    await this.fetchRowTemplates(template.collectionId);
+    return res.data;
+  }
+
+  /**
+   * Deletes a row template.
+   *
+   * @param template the template to delete.
+   */
+  async deleteRowTemplate(template: DatabaseRowTemplate) {
+    await client.post("/databaseRowTemplates.delete", { id: template.id });
+    runInAction(() => {
+      this.rowTemplates.set(
+        template.collectionId,
+        this.rowTemplatesFor(template.collectionId).filter(
+          (item) => item.id !== template.id
+        )
+      );
     });
   }
 
@@ -360,9 +466,11 @@ export default class DatabaseStore {
 
   /**
    * Creates a published document in a collection together with its values.
+   * The row starts from the default row template of the collection, unless
+   * another template is given, or null for an empty row.
    *
    * @param collectionId the collection to add the row to.
-   * @param attrs the title and values of the row.
+   * @param attrs the title, values and row template of the row.
    * @returns the id of the created document.
    */
   async createRow(
@@ -372,11 +480,19 @@ export default class DatabaseStore {
       /** The row to create the new row below, as a sub-item. */
       parentDocumentId?: string;
       values?: Record<string, DatabasePropertyValue>;
+      /** The row template to start from, null for none, the default if unset. */
+      rowTemplateId?: string | null;
     } = {}
   ): Promise<string> {
+    const { rowTemplateId: given, ...rest } = attrs;
+    const rowTemplateId =
+      given === undefined
+        ? this.defaultRowTemplateFor(collectionId)?.id
+        : given;
     const res = await client.post("/databaseRows.create", {
       collectionId,
-      ...attrs,
+      ...rest,
+      ...(rowTemplateId ? { rowTemplateId } : {}),
     });
     return runInAction(() => {
       this.rootStore.documents.add(res.data.document);

@@ -41,6 +41,7 @@ const unsortableTypes = new Set<DatabasePropertyType>([
   DatabasePropertyType.Relation,
   DatabasePropertyType.CreatedBy,
   DatabasePropertyType.UpdatedBy,
+  DatabasePropertyType.File,
 ]);
 
 /**

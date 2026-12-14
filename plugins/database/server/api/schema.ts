@@ -9,6 +9,7 @@ import {
 import { DatabaseValidation } from "@shared/utils/DatabasePropertyHelper";
 import { DocumentValidation } from "@shared/validations";
 import { BaseSchema } from "@server/routes/api/schema";
+import { zodIconType } from "@server/utils/zod";
 
 const name = z.string().trim().min(1).max(DatabaseValidation.maxNameLength);
 
@@ -320,10 +321,48 @@ export const DatabaseRowsCreateSchema = BaseSchema.extend({
     title: z.string().max(DocumentValidation.maxTitleLength).optional(),
     parentDocumentId: z.uuid().optional(),
     values: values.optional(),
+    rowTemplateId: z.uuid().optional(),
   }),
 });
 
 export type DatabaseRowsCreateReq = z.infer<typeof DatabaseRowsCreateSchema>;
+
+export const DatabaseRowsExportSchema = BaseSchema.extend({
+  body: z.object({
+    collectionId: z.uuid(),
+    /** Filters to apply, as in the view being exported. */
+    filters: filters.optional(),
+    /** How the filters are combined, defaults to and. */
+    filterOperator: filterOperator.optional(),
+    /** Sorts to apply, as in the view being exported. */
+    sorts: sorts.optional(),
+    /** The properties to write as columns, in order. Defaults to all. */
+    propertyIds: z
+      .array(z.uuid())
+      .max(DatabaseValidation.maxProperties)
+      .optional(),
+  }),
+});
+
+export type DatabaseRowsExportReq = z.infer<typeof DatabaseRowsExportSchema>;
+
+export const DatabaseRowsImportSchema = BaseSchema.extend({
+  body: z.object({
+    collectionId: z.uuid(),
+    /** The rows to create, with values already converted for their property. */
+    rows: z
+      .array(
+        z.object({
+          title: z.string().max(DocumentValidation.maxTitleLength),
+          values,
+        })
+      )
+      .min(1)
+      .max(DatabaseValidation.maxImportBatch),
+  }),
+});
+
+export type DatabaseRowsImportReq = z.infer<typeof DatabaseRowsImportSchema>;
 
 export const DocumentPropertiesListSchema = BaseSchema.extend({
   body: z.object({
@@ -344,4 +383,59 @@ export const DocumentPropertiesUpdateSchema = BaseSchema.extend({
 
 export type DocumentPropertiesUpdateReq = z.infer<
   typeof DocumentPropertiesUpdateSchema
+>;
+
+export const DatabaseRowTemplatesListSchema = BaseSchema.extend({
+  body: z.object({
+    collectionId: z.uuid(),
+  }),
+});
+
+export type DatabaseRowTemplatesListReq = z.infer<
+  typeof DatabaseRowTemplatesListSchema
+>;
+
+export const DatabaseRowTemplatesCreateSchema = BaseSchema.extend({
+  body: z.object({
+    collectionId: z.uuid(),
+    name,
+    title: z.string().max(DocumentValidation.maxTitleLength).nullish(),
+    icon: zodIconType().nullish(),
+    values: values.optional(),
+    /** The Outline document template used as the body of new rows. */
+    templateId: z.uuid().nullish(),
+    isDefault: z.boolean().optional(),
+    index: index.optional(),
+  }),
+});
+
+export type DatabaseRowTemplatesCreateReq = z.infer<
+  typeof DatabaseRowTemplatesCreateSchema
+>;
+
+export const DatabaseRowTemplatesUpdateSchema = BaseSchema.extend({
+  body: z.object({
+    id: z.uuid(),
+    name: name.optional(),
+    title: z.string().max(DocumentValidation.maxTitleLength).nullish(),
+    icon: zodIconType().nullish(),
+    values: values.optional(),
+    templateId: z.uuid().nullish(),
+    isDefault: z.boolean().optional(),
+    index: index.optional(),
+  }),
+});
+
+export type DatabaseRowTemplatesUpdateReq = z.infer<
+  typeof DatabaseRowTemplatesUpdateSchema
+>;
+
+export const DatabaseRowTemplatesDeleteSchema = BaseSchema.extend({
+  body: z.object({
+    id: z.uuid(),
+  }),
+});
+
+export type DatabaseRowTemplatesDeleteReq = z.infer<
+  typeof DatabaseRowTemplatesDeleteSchema
 >;

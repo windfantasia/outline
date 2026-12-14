@@ -1,11 +1,16 @@
 import { Op } from "sequelize";
-import { DatabasePropertyType } from "@shared/types";
+import {
+  DatabasePropertyType,
+  type DatabaseFileValue,
+  type DatabasePropertyValue,
+} from "@shared/types";
 import {
   DatabasePropertyHelper,
   type NormalizedPropertyValue,
 } from "@shared/utils/DatabasePropertyHelper";
 import { ValidationError } from "@server/errors";
 import {
+  Attachment,
   DatabaseProperty,
   Document,
   DocumentPropertyValue,
@@ -61,6 +66,7 @@ export default async function propertyValuesWriter(
 
   const normalized = new Map<string, NormalizedPropertyValue | null>();
   const personIds = new Set<string>();
+  const fileIds = new Set<string>();
 
   for (const propertyId of propertyIds) {
     const property = propertiesById.get(propertyId);
@@ -86,6 +92,9 @@ export default async function propertyValuesWriter(
     if (value && property.type === DatabasePropertyType.Person) {
       value.valueIds?.forEach((id) => personIds.add(id));
     }
+    if (value && property.type === DatabasePropertyType.File) {
+      value.valueIds?.forEach((id) => fileIds.add(id));
+    }
     normalized.set(propertyId, value);
   }
 
@@ -96,6 +105,40 @@ export default async function propertyValuesWriter(
     });
     if (count !== personIds.size) {
       throw ValidationError("A person value refers to an unknown user");
+    }
+  }
+
+  if (fileIds.size) {
+    // The name, type and size come from the attachments rather than from the
+    // request, which only decides which attachments the value holds.
+    const attachments = await Attachment.findAll({
+      where: { id: [...fileIds], teamId: user.teamId, documentId: document.id },
+      transaction,
+    });
+    const attachmentsById = new Map(attachments.map((a) => [a.id, a]));
+
+    for (const [propertyId, value] of normalized) {
+      const property = propertiesById.get(propertyId);
+      if (!value || property?.type !== DatabasePropertyType.File) {
+        continue;
+      }
+      const files: DatabaseFileValue[] = [];
+      for (const id of value.valueIds ?? []) {
+        const attachment = attachmentsById.get(id);
+        if (!attachment) {
+          throw ValidationError(
+            `${property.name}: A file must be an attachment of this document`
+          );
+        }
+        files.push({
+          id: attachment.id,
+          name: attachment.name,
+          contentType: attachment.contentType,
+          size: Number(attachment.size),
+        });
+      }
+      value.value = files as unknown as DatabasePropertyValue;
+      value.valueText = files.map((file) => file.name).join(" ");
     }
   }
 

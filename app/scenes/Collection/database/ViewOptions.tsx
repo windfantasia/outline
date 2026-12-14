@@ -1,23 +1,44 @@
-import { MoreIcon } from "outline-icons";
+import { ExportIcon, ImportIcon, MoreIcon } from "outline-icons";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import styled from "styled-components";
 import {
   DatabasePropertyType,
   DatabaseViewType,
+  type DatabaseFilterItem,
+  type DatabaseSort,
   type DatabaseViewConfig,
 } from "@shared/types";
-import { DatabasePropertyHelper } from "@shared/utils/DatabasePropertyHelper";
+import {
+  DatabasePropertyHelper,
+  DatabaseValidation,
+} from "@shared/utils/DatabasePropertyHelper";
+import { parseCsv } from "@shared/utils/csv";
 import { InputSelect, type Option } from "~/components/InputSelect";
 import Switch from "~/components/Switch";
+import {
+  MenuButton,
+  MenuIconWrapper,
+  MenuLabel,
+} from "~/components/primitives/components/Menu";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "~/components/primitives/Popover";
+import useStores from "~/hooks/useStores";
 import type { DatabaseProperty, DatabaseView } from "~/stores/DatabaseStore";
-import { ToolbarButton } from "./common";
+import { client } from "~/utils/ApiClient";
+import { download } from "~/utils/download";
+import { CsvImportDialog } from "./CsvImportDialog";
+import { ToolbarButton, showError } from "./common";
 import { isGroupable } from "./tableGroups";
 import type { Zoom } from "./timelineScale";
+import { viewProperties } from "./viewProperties";
+
+/** The largest CSV file that is imported, in bytes. */
+const maxCsvBytes = 5 * 1024 * 1024;
 
 /** The value standing for no property in a select. */
 const none = "none";
@@ -29,6 +50,14 @@ type Props = {
   properties: DatabaseProperty[];
   /** Whether the user may only look at the options. */
   readOnly: boolean;
+  /** The filters of the view that are complete enough to apply. */
+  filters: DatabaseFilterItem[];
+  /** How the top level filters are combined, "and" when unset. */
+  filterOperator?: "and" | "or";
+  /** The sorts of the view. */
+  sorts: DatabaseSort[];
+  /** Called when rows have been imported, to load the view again. */
+  onImported: () => void;
   /** Called with the part of the view configuration that changed. */
   onChange: (config: DatabaseViewConfig) => void;
 };
@@ -40,8 +69,20 @@ type Props = {
  * gallery, and the sub-items and grouping of a table, and how pages are
  * opened from rows.
  */
-export function ViewOptions({ view, properties, readOnly, onChange }: Props) {
+export function ViewOptions({
+  view,
+  properties,
+  readOnly,
+  filters,
+  filterOperator,
+  sorts,
+  onChange,
+  onImported,
+}: Props) {
   const { t } = useTranslation();
+  const { dialogs } = useStores();
+  const [open, setOpen] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
   const { config } = view;
 
   const choiceProperties = properties.filter((property) =>
@@ -266,26 +307,117 @@ export function ViewOptions({ view, properties, readOnly, onChange }: Props) {
       );
   }
 
+  const handleExport = async () => {
+    setOpen(false);
+    const shown =
+      view.type === DatabaseViewType.Calendar ||
+      view.type === DatabaseViewType.Timeline
+        ? properties
+        : viewProperties(properties, view.type, config.visiblePropertyIds);
+    try {
+      const res = await client.post("/databaseRows.export", {
+        collectionId: view.collectionId,
+        filters,
+        filterOperator,
+        sorts,
+        propertyIds: shown.map((property) => property.id),
+      });
+      download(res.data.csv, res.data.fileName, "text/csv;charset=utf-8");
+      if (res.data.truncated) {
+        toast.info(
+          t("Only the first {{count}} rows were exported", {
+            count: DatabaseValidation.maxExportRows,
+          })
+        );
+      }
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  const handleFile = async (file: File | undefined) => {
+    if (!file) {
+      return;
+    }
+    if (file.size > maxCsvBytes) {
+      toast.error(t("The file is larger than {{size}}", { size: "5 MB" }));
+      return;
+    }
+    try {
+      const table = parseCsv((await file.text()).replace(/^\uFEFF/, ""));
+      if (table.length === 0 || table[0].every((cell) => cell.trim() === "")) {
+        toast.error(t("The file has no rows"));
+        return;
+      }
+      setOpen(false);
+      dialogs.openModal({
+        title: t("Merge with CSV"),
+        content: (
+          <CsvImportDialog
+            collectionId={view.collectionId}
+            table={table}
+            onImported={onImported}
+          />
+        ),
+      });
+    } catch (err) {
+      showError(err);
+    }
+  };
+
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger>
         <ToolbarButton type="button" aria-label={t("View options")}>
           <MoreIcon size={20} />
         </ToolbarButton>
       </PopoverTrigger>
       <PopoverContent width={260} align="end" aria-label={t("View options")}>
-        {content}
-        <Field>
-          <InputSelect
-            label={t("Open pages in")}
-            disabled={readOnly}
-            value={config.openIn ?? "side"}
-            options={openInOptions}
-            onChange={(openIn) =>
-              onChange({ openIn: openIn as DatabaseViewConfig["openIn"] })
-            }
-          />
-        </Field>
+        {!readOnly && (
+          <>
+            {content}
+            <Field>
+              <InputSelect
+                label={t("Open pages in")}
+                value={config.openIn ?? "side"}
+                options={openInOptions}
+                onChange={(openIn) =>
+                  onChange({ openIn: openIn as DatabaseViewConfig["openIn"] })
+                }
+              />
+            </Field>
+          </>
+        )}
+        <MenuButton type="button" onClick={() => void handleExport()}>
+          <MenuIconWrapper aria-hidden>
+            <ExportIcon size={20} />
+          </MenuIconWrapper>
+          <MenuLabel>{t("Export CSV")}</MenuLabel>
+        </MenuButton>
+        {!readOnly && (
+          <>
+            <MenuButton
+              type="button"
+              onClick={() => fileInput.current?.click()}
+            >
+              <MenuIconWrapper aria-hidden>
+                <ImportIcon size={20} />
+              </MenuIconWrapper>
+              <MenuLabel>{t("Merge with CSV")}</MenuLabel>
+            </MenuButton>
+            <input
+              ref={fileInput}
+              type="file"
+              accept=".csv,text/csv"
+              hidden
+              onChange={(ev) => {
+                const file = ev.target.files?.[0];
+                ev.target.value = "";
+                void handleFile(file);
+              }}
+            />
+          </>
+        )}
       </PopoverContent>
     </Popover>
   );

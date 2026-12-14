@@ -16,6 +16,8 @@ export { default as Comment } from "./Comment";
 
 export { default as DatabaseProperty } from "./DatabaseProperty";
 
+export { default as DatabaseRowTemplate } from "./DatabaseRowTemplate";
+
 export { default as DatabaseView } from "./DatabaseView";
 
 export { default as Document } from "./Document";

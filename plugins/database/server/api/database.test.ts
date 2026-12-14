@@ -1,11 +1,19 @@
 import { randomUUID } from "node:crypto";
-import { DatabasePropertyType, DatabaseViewType } from "@shared/types";
+import {
+  DatabaseFilterOperator,
+  DatabasePropertyType,
+  DatabaseViewType,
+} from "@shared/types";
+import { parseCsv } from "@shared/utils/csv";
+import { DatabaseValidation } from "@shared/utils/DatabasePropertyHelper";
 import type { User } from "@server/models";
 import { DocumentPropertyValue } from "@server/models";
 import {
   buildAdmin,
+  buildAttachment,
   buildCollection,
   buildDocument,
+  buildTemplate,
   buildUser,
   buildViewer,
 } from "@server/test/factories";
@@ -1767,5 +1775,846 @@ describe("unique id properties", () => {
       },
     });
     expect(second.status).toEqual(400);
+  });
+});
+
+describe("#databaseRows.export", () => {
+  /**
+   * Creates a database with a text and a number property, and three rows,
+   * two of which hold values that a spreadsheet could read as formulas.
+   */
+  async function buildExportRows() {
+    const { admin, collection } = await buildDatabase();
+    const notes = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Notes",
+      type: DatabasePropertyType.Text,
+    });
+    const estimate = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Estimate",
+      type: DatabasePropertyType.Number,
+    });
+    const build = (title: string) =>
+      buildDocument({
+        title,
+        teamId: admin.teamId,
+        userId: admin.id,
+        collectionId: collection.id,
+      });
+    const [a, b] = [await build("=cmd"), await build("B")];
+    await build("C");
+    await updateValues(admin, a.id, {
+      [notes.id]: "@x",
+      [estimate.id]: -5,
+    });
+    await updateValues(admin, b.id, { [estimate.id]: 8 });
+    return { admin, collection, notes, estimate };
+  }
+
+  it("should write the rows in the order of the sorts and columns", async () => {
+    const { admin, collection, notes, estimate } = await buildExportRows();
+
+    const res = await server.post("/api/databaseRows.export", admin, {
+      body: {
+        collectionId: collection.id,
+        propertyIds: [estimate.id, notes.id],
+        sorts: [{ propertyId: estimate.id, direction: "desc" }],
+      },
+    });
+    const body = await res.json();
+
+    expect(res.status).toEqual(200);
+    expect(body.data.rowCount).toEqual(3);
+    expect(body.data.truncated).toEqual(false);
+    expect(body.data.csv.startsWith("\uFEFF")).toBe(true);
+    expect(parseCsv(body.data.csv)).toEqual([
+      ["Name", "Estimate", "Notes"],
+      ["B", "8", ""],
+      ["'=cmd", "-5", "'@x"],
+      ["C", "", ""],
+    ]);
+  });
+
+  it("should apply the filters", async () => {
+    const { admin, collection, estimate } = await buildExportRows();
+
+    const res = await server.post("/api/databaseRows.export", admin, {
+      body: {
+        collectionId: collection.id,
+        propertyIds: [estimate.id],
+        filters: [
+          {
+            propertyId: estimate.id,
+            operator: DatabaseFilterOperator.GreaterThan,
+            value: 0,
+          },
+        ],
+      },
+    });
+    const body = await res.json();
+
+    expect(res.status).toEqual(200);
+    expect(body.data.rowCount).toEqual(1);
+    expect(parseCsv(body.data.csv)).toEqual([
+      ["Name", "Estimate"],
+      ["B", "8"],
+    ]);
+  });
+
+  it("should write all properties when no columns are given", async () => {
+    const { admin, collection } = await buildExportRows();
+
+    const res = await server.post("/api/databaseRows.export", admin, {
+      body: { collectionId: collection.id },
+    });
+    const body = await res.json();
+
+    expect(parseCsv(body.data.csv)[0]).toEqual(["Name", "Notes", "Estimate"]);
+  });
+
+  it("should name the file after the collection", async () => {
+    const admin = await buildAdmin();
+    const collection = await buildCollection({
+      teamId: admin.teamId,
+      userId: admin.id,
+      name: "Plan: 2026/Q1?",
+    });
+
+    const res = await server.post("/api/databaseRows.export", admin, {
+      body: { collectionId: collection.id },
+    });
+    const body = await res.json();
+
+    expect(body.data.fileName).toEqual("Plan_ 2026_Q1_.csv");
+  });
+
+  it("should name only the related documents the user can read", async () => {
+    const { admin, collection } = await buildDatabase();
+    const relation = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Depends on",
+      type: DatabasePropertyType.Relation,
+    });
+    const build = (title: string) =>
+      buildDocument({
+        title,
+        teamId: admin.teamId,
+        userId: admin.id,
+        collectionId: collection.id,
+      });
+    const [a, b] = [await build("Visible"), await build("Hidden")];
+    const row = await build("Row");
+    await updateValues(admin, row.id, { [relation.id]: [a.id, b.id] });
+
+    // The related document is moved out of the collection of the database.
+    const other = await buildCollection({
+      teamId: admin.teamId,
+      userId: admin.id,
+    });
+    await b.update({ collectionId: other.id });
+
+    const res = await server.post("/api/databaseRows.export", admin, {
+      body: { collectionId: collection.id, propertyIds: [relation.id] },
+    });
+    const rows = parseCsv((await res.json()).data.csv);
+    expect(rows.find((r) => r[0] === "Row")).toEqual(["Row", "Visible"]);
+  });
+
+  it("should reject a property of another collection", async () => {
+    const { admin, collection } = await buildExportRows();
+    const other = await buildDatabase();
+    const property = await createProperty(other.admin, {
+      collectionId: other.collection.id,
+      name: "Other",
+      type: DatabasePropertyType.Text,
+    });
+
+    const res = await server.post("/api/databaseRows.export", admin, {
+      body: { collectionId: collection.id, propertyIds: [property.id] },
+    });
+    expect(res.status).toEqual(400);
+  });
+
+  it("should not export to a user who cannot read the collection", async () => {
+    const { collection } = await buildExportRows();
+    const outsider = await buildUser();
+
+    const res = await server.post("/api/databaseRows.export", outsider, {
+      body: { collectionId: collection.id },
+    });
+    expect(res.status).toEqual(403);
+  });
+});
+
+describe("#databaseRows.import", () => {
+  it("should create a row for each entry with its values", async () => {
+    const { admin, collection } = await buildDatabase();
+    const estimate = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Estimate",
+      type: DatabasePropertyType.Number,
+    });
+    const notes = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Notes",
+      type: DatabasePropertyType.Text,
+    });
+
+    const res = await server.post("/api/databaseRows.import", admin, {
+      body: {
+        collectionId: collection.id,
+        rows: [
+          { title: "First", values: { [estimate.id]: 3, [notes.id]: "a" } },
+          { title: "Second", values: { [estimate.id]: 5 } },
+        ],
+      },
+    });
+    expect(res.status).toEqual(200);
+    expect((await res.json()).data.created).toEqual(2);
+
+    const rows = await server.post("/api/databaseRows.query", admin, {
+      body: {
+        collectionId: collection.id,
+        sorts: [{ propertyId: estimate.id, direction: "asc" }],
+      },
+    });
+    const body = await rows.json();
+    expect(
+      body.data.documents.map((document: { title: string }) => document.title)
+    ).toEqual(["First", "Second"]);
+    expect(body.data.documents[0].publishedAt).toBeTruthy();
+    expect(body.data.values.length).toEqual(3);
+  });
+
+  it("should number the rows of a unique id property", async () => {
+    const { admin, collection } = await buildDatabase();
+    const id = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "ID",
+      type: DatabasePropertyType.UniqueId,
+    });
+
+    const res = await server.post("/api/databaseRows.import", admin, {
+      body: {
+        collectionId: collection.id,
+        rows: [
+          { title: "A", values: {} },
+          { title: "B", values: {} },
+        ],
+      },
+    });
+    expect(res.status).toEqual(200);
+
+    const numbers = await DocumentPropertyValue.findAll({
+      where: { propertyId: id.id },
+    });
+    expect(
+      numbers.map((n) => n.valueNumber).sort((x, y) => (x ?? 0) - (y ?? 0))
+    ).toEqual([1, 2]);
+  });
+
+  it("should ignore values of relation, file and computed properties", async () => {
+    const { admin, collection } = await buildDatabase();
+    const file = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Files",
+      type: DatabasePropertyType.File,
+    });
+    const created = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Created",
+      type: DatabasePropertyType.CreatedTime,
+    });
+
+    const res = await server.post("/api/databaseRows.import", admin, {
+      body: {
+        collectionId: collection.id,
+        rows: [
+          {
+            title: "A",
+            values: { [file.id]: "report.pdf", [created.id]: "2026-01-01" },
+          },
+        ],
+      },
+    });
+    expect(res.status).toEqual(200);
+    expect(
+      await DocumentPropertyValue.count({
+        where: { propertyId: [file.id, created.id] },
+      })
+    ).toEqual(0);
+  });
+
+  it("should name the row and property of an invalid value", async () => {
+    const { admin, collection } = await buildDatabase();
+    const estimate = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Estimate",
+      type: DatabasePropertyType.Number,
+    });
+
+    const res = await server.post("/api/databaseRows.import", admin, {
+      body: {
+        collectionId: collection.id,
+        rows: [
+          { title: "A", values: { [estimate.id]: 1 } },
+          { title: "B", values: { [estimate.id]: "many" } },
+        ],
+      },
+    });
+    const body = await res.json();
+
+    expect(res.status).toEqual(400);
+    expect(body.message).toContain("Row 2");
+    expect(body.message).toContain("Estimate");
+
+    // The first row is not kept when a later row fails.
+    const rows = await server.post("/api/databaseRows.query", admin, {
+      body: { collectionId: collection.id },
+    });
+    expect((await rows.json()).data.documents.length).toEqual(0);
+  });
+
+  it("should reject more rows than a batch allows", async () => {
+    const { admin, collection } = await buildDatabase();
+
+    const res = await server.post("/api/databaseRows.import", admin, {
+      body: {
+        collectionId: collection.id,
+        rows: Array.from(
+          { length: DatabaseValidation.maxImportBatch + 1 },
+          () => ({
+            title: "Row",
+            values: {},
+          })
+        ),
+      },
+    });
+    expect(res.status).toEqual(400);
+  });
+
+  it("should reject an empty batch", async () => {
+    const { admin, collection } = await buildDatabase();
+
+    const res = await server.post("/api/databaseRows.import", admin, {
+      body: { collectionId: collection.id, rows: [] },
+    });
+    expect(res.status).toEqual(400);
+  });
+
+  it("should not import for a user who cannot create documents", async () => {
+    const { admin, collection } = await buildDatabase();
+    const viewer = await buildViewer({ teamId: admin.teamId });
+
+    const res = await server.post("/api/databaseRows.import", viewer, {
+      body: {
+        collectionId: collection.id,
+        rows: [{ title: "A", values: {} }],
+      },
+    });
+    expect(res.status).toEqual(403);
+  });
+});
+
+describe("file properties", () => {
+  async function buildFileRow() {
+    const { admin, collection } = await buildDatabase();
+    const property = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Files",
+      type: DatabasePropertyType.File,
+    });
+    const document = await buildDocument({
+      teamId: admin.teamId,
+      userId: admin.id,
+      collectionId: collection.id,
+    });
+    return { admin, collection, property, document };
+  }
+
+  it("should store an attachment of the row with its own details", async () => {
+    const { admin, property, document } = await buildFileRow();
+    const attachment = await buildAttachment(
+      { teamId: admin.teamId, userId: admin.id, documentId: document.id },
+      "report.pdf"
+    );
+
+    const res = await updateValues(admin, document.id, {
+      [property.id]: [
+        { id: attachment.id, name: "fake.exe", contentType: "x/y", size: 1 },
+      ],
+    });
+    const body = await res.json();
+
+    expect(res.status).toEqual(200);
+    expect(body.data.values[0].value).toEqual([
+      {
+        id: attachment.id,
+        name: "report.pdf",
+        contentType: "image/png",
+        size: 1_000_000,
+      },
+    ]);
+    const stored = await DocumentPropertyValue.findOne({
+      where: { propertyId: property.id, documentId: document.id },
+    });
+    expect(stored?.valueIds).toEqual([attachment.id]);
+    expect(stored?.valueText).toEqual("report.pdf");
+  });
+
+  it("should reject an attachment of another document", async () => {
+    const { admin, property, document } = await buildFileRow();
+    const attachment = await buildAttachment({
+      teamId: admin.teamId,
+      userId: admin.id,
+    });
+
+    const res = await updateValues(admin, document.id, {
+      [property.id]: [
+        {
+          id: attachment.id,
+          name: "a.png",
+          contentType: "image/png",
+          size: 1,
+        },
+      ],
+    });
+    expect(res.status).toEqual(400);
+  });
+
+  it("should reject an attachment of another team", async () => {
+    const { admin, property, document } = await buildFileRow();
+    const attachment = await buildAttachment({ documentId: document.id });
+
+    const res = await updateValues(admin, document.id, {
+      [property.id]: [
+        {
+          id: attachment.id,
+          name: "a.png",
+          contentType: "image/png",
+          size: 1,
+        },
+      ],
+    });
+    expect(res.status).toEqual(400);
+  });
+
+  it("should filter rows by whether they have files", async () => {
+    const { admin, collection, property, document } = await buildFileRow();
+    const empty = await buildDocument({
+      teamId: admin.teamId,
+      userId: admin.id,
+      collectionId: collection.id,
+    });
+    const attachment = await buildAttachment({
+      teamId: admin.teamId,
+      userId: admin.id,
+      documentId: document.id,
+    });
+    await updateValues(admin, document.id, {
+      [property.id]: [
+        {
+          id: attachment.id,
+          name: "a.png",
+          contentType: "image/png",
+          size: 1,
+        },
+      ],
+    });
+
+    const query = async (operator: DatabaseFilterOperator) => {
+      const res = await server.post("/api/databaseRows.query", admin, {
+        body: {
+          collectionId: collection.id,
+          filters: [{ propertyId: property.id, operator }],
+        },
+      });
+      return (await res.json()).data.documents.map(
+        (item: { id: string }) => item.id
+      );
+    };
+    expect(await query(DatabaseFilterOperator.IsEmpty)).toEqual([empty.id]);
+    expect(await query(DatabaseFilterOperator.IsNotEmpty)).toEqual([
+      document.id,
+    ]);
+  });
+
+  it("should count files and refuse sorting by them", async () => {
+    const { admin, collection, property } = await buildFileRow();
+
+    const calculated = await server.post("/api/databaseRows.calculate", admin, {
+      body: {
+        collectionId: collection.id,
+        calculations: { [property.id]: "count_empty" },
+      },
+    });
+    expect(calculated.status).toEqual(200);
+    expect((await calculated.json()).data[property.id]).toEqual(1);
+
+    const unique = await server.post("/api/databaseRows.calculate", admin, {
+      body: {
+        collectionId: collection.id,
+        calculations: { [property.id]: "count_unique" },
+      },
+    });
+    expect(unique.status).toEqual(400);
+
+    const sorted = await server.post("/api/databaseRows.query", admin, {
+      body: {
+        collectionId: collection.id,
+        sorts: [{ propertyId: property.id, direction: "asc" }],
+      },
+    });
+    expect(sorted.status).toEqual(400);
+  });
+});
+
+/**
+ * Creates a row template through the API.
+ *
+ * @param user the user creating the template.
+ * @param body the body of the request.
+ * @returns the response.
+ */
+function createRowTemplate(user: User, body: Record<string, unknown>) {
+  return server.post("/api/databaseRowTemplates.create", user, { body });
+}
+
+describe("row templates", () => {
+  it("should create, list, update and delete a template", async () => {
+    const { admin, collection } = await buildDatabase();
+    const property = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Estimate",
+      type: DatabasePropertyType.Number,
+    });
+
+    const created = await createRowTemplate(admin, {
+      collectionId: collection.id,
+      name: "Bug report",
+      title: "Bug: ",
+      icon: "🐛",
+      values: { [property.id]: 3 },
+    });
+    const createdBody = await created.json();
+    expect(created.status).toEqual(200);
+    expect(createdBody.data.name).toEqual("Bug report");
+    expect(createdBody.data.values[property.id]).toEqual(3);
+    expect(createdBody.data.isDefault).toEqual(false);
+    expect(createdBody.data.index).toBeTruthy();
+
+    await createRowTemplate(admin, {
+      collectionId: collection.id,
+      name: "Second",
+    });
+
+    const list = await server.post("/api/databaseRowTemplates.list", admin, {
+      body: { collectionId: collection.id },
+    });
+    const listBody = await list.json();
+    expect(list.status).toEqual(200);
+    expect(listBody.data.map((t: { name: string }) => t.name)).toEqual([
+      "Bug report",
+      "Second",
+    ]);
+
+    const updated = await server.post(
+      "/api/databaseRowTemplates.update",
+      admin,
+      {
+        body: { id: createdBody.data.id, name: "Defect", title: null },
+      }
+    );
+    const updatedBody = await updated.json();
+    expect(updated.status).toEqual(200);
+    expect(updatedBody.data.name).toEqual("Defect");
+    expect(updatedBody.data.title).toBeNull();
+
+    const deleted = await server.post(
+      "/api/databaseRowTemplates.delete",
+      admin,
+      {
+        body: { id: createdBody.data.id },
+      }
+    );
+    expect(deleted.status).toEqual(200);
+
+    const after = await server.post("/api/databaseRowTemplates.list", admin, {
+      body: { collectionId: collection.id },
+    });
+    expect((await after.json()).data).toHaveLength(1);
+  });
+
+  it("should keep a single default template", async () => {
+    const { admin, collection } = await buildDatabase();
+
+    const first = await (
+      await createRowTemplate(admin, {
+        collectionId: collection.id,
+        name: "First",
+        isDefault: true,
+      })
+    ).json();
+    const second = await (
+      await createRowTemplate(admin, {
+        collectionId: collection.id,
+        name: "Second",
+        isDefault: true,
+      })
+    ).json();
+    expect(second.data.isDefault).toEqual(true);
+
+    const third = await (
+      await createRowTemplate(admin, {
+        collectionId: collection.id,
+        name: "Third",
+      })
+    ).json();
+    await server.post("/api/databaseRowTemplates.update", admin, {
+      body: { id: third.data.id, isDefault: true },
+    });
+
+    const list = await server.post("/api/databaseRowTemplates.list", admin, {
+      body: { collectionId: collection.id },
+    });
+    const templates = (await list.json()).data as {
+      id: string;
+      isDefault: boolean;
+    }[];
+    expect(templates.filter((t) => t.isDefault).map((t) => t.id)).toEqual([
+      third.data.id,
+    ]);
+    expect(templates.find((t) => t.id === first.data.id)?.isDefault).toBe(
+      false
+    );
+  });
+
+  it("should not allow a viewer to write templates", async () => {
+    const { admin, collection } = await buildDatabase();
+    const viewer = await buildViewer({ teamId: admin.teamId });
+    const template = await (
+      await createRowTemplate(admin, {
+        collectionId: collection.id,
+        name: "Template",
+      })
+    ).json();
+
+    const created = await createRowTemplate(viewer, {
+      collectionId: collection.id,
+      name: "Nope",
+    });
+    expect(created.status).toEqual(403);
+
+    const updated = await server.post(
+      "/api/databaseRowTemplates.update",
+      viewer,
+      {
+        body: { id: template.data.id, name: "Nope" },
+      }
+    );
+    expect(updated.status).toEqual(403);
+
+    const deleted = await server.post(
+      "/api/databaseRowTemplates.delete",
+      viewer,
+      {
+        body: { id: template.data.id },
+      }
+    );
+    expect(deleted.status).toEqual(403);
+  });
+
+  it("should reject values that cannot be stored in a template", async () => {
+    const { admin, collection } = await buildDatabase();
+    const estimate = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Estimate",
+      type: DatabasePropertyType.Number,
+    });
+    const created = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Created",
+      type: DatabasePropertyType.CreatedTime,
+    });
+    const other = await buildDatabase();
+    const foreign = await createProperty(other.admin, {
+      collectionId: other.collection.id,
+      name: "Foreign",
+      type: DatabasePropertyType.Number,
+    });
+
+    for (const values of [
+      { [created.id]: "2026-01-01" },
+      { [foreign.id]: 1 },
+      { [estimate.id]: "many" },
+    ]) {
+      const res = await createRowTemplate(admin, {
+        collectionId: collection.id,
+        name: "Invalid",
+        values,
+      });
+      expect(res.status).toEqual(400);
+    }
+  });
+
+  it("should not link a template of another team", async () => {
+    const { admin, collection } = await buildDatabase();
+    const foreign = await buildTemplate();
+
+    const res = await createRowTemplate(admin, {
+      collectionId: collection.id,
+      name: "Linked",
+      templateId: foreign.id,
+    });
+    expect(res.status).toEqual(404);
+  });
+
+  it("should not allow more templates than the limit", async () => {
+    const { admin, collection } = await buildDatabase();
+    await Promise.all(
+      Array.from({ length: DatabaseValidation.maxRowTemplates }, (_, i) =>
+        server.post("/api/databaseRowTemplates.create", admin, {
+          body: { collectionId: collection.id, name: `Template ${i}` },
+        })
+      )
+    );
+
+    const res = await createRowTemplate(admin, {
+      collectionId: collection.id,
+      name: "One too many",
+    });
+    expect(res.status).toEqual(400);
+  });
+
+  it("should create a row from a template", async () => {
+    const { admin, collection } = await buildDatabase();
+    const estimate = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Estimate",
+      type: DatabasePropertyType.Number,
+    });
+    const note = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Note",
+      type: DatabasePropertyType.Text,
+    });
+    const template = await (
+      await createRowTemplate(admin, {
+        collectionId: collection.id,
+        name: "Task",
+        title: "Task from template",
+        values: { [estimate.id]: 3, [note.id]: "from template" },
+      })
+    ).json();
+
+    const res = await server.post("/api/databaseRows.create", admin, {
+      body: {
+        collectionId: collection.id,
+        rowTemplateId: template.data.id,
+        values: { [note.id]: "from request" },
+      },
+    });
+    const body = await res.json();
+    expect(res.status).toEqual(200);
+    expect(body.data.document.title).toEqual("Task from template");
+
+    const stored = Object.fromEntries(
+      body.data.values.map((v: { propertyId: string; value: unknown }) => [
+        v.propertyId,
+        v.value,
+      ])
+    );
+    expect(stored[estimate.id]).toEqual(3);
+    expect(stored[note.id]).toEqual("from request");
+
+    const titled = await server.post("/api/databaseRows.create", admin, {
+      body: {
+        collectionId: collection.id,
+        rowTemplateId: template.data.id,
+        title: "Own title",
+      },
+    });
+    expect((await titled.json()).data.document.title).toEqual("Own title");
+  });
+
+  it("should skip values of deleted properties", async () => {
+    const { admin, collection } = await buildDatabase();
+    const kept = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Kept",
+      type: DatabasePropertyType.Number,
+    });
+    const removed = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Removed",
+      type: DatabasePropertyType.Number,
+    });
+    const template = await (
+      await createRowTemplate(admin, {
+        collectionId: collection.id,
+        name: "Task",
+        values: { [kept.id]: 1, [removed.id]: 2 },
+      })
+    ).json();
+    await server.post("/api/databaseProperties.delete", admin, {
+      body: { id: removed.id },
+    });
+
+    const res = await server.post("/api/databaseRows.create", admin, {
+      body: { collectionId: collection.id, rowTemplateId: template.data.id },
+    });
+    const body = await res.json();
+    expect(res.status).toEqual(200);
+    expect(
+      body.data.values.map((v: { propertyId: string }) => v.propertyId)
+    ).toEqual([kept.id]);
+  });
+
+  it("should copy the body of the linked document template", async () => {
+    const { admin, collection } = await buildDatabase();
+    const documentTemplate = await buildTemplate({
+      teamId: admin.teamId,
+      userId: admin.id,
+      collectionId: collection.id,
+      text: "Steps to reproduce",
+    });
+    const template = await (
+      await createRowTemplate(admin, {
+        collectionId: collection.id,
+        name: "Bug",
+        templateId: documentTemplate.id,
+      })
+    ).json();
+
+    const res = await server.post("/api/databaseRows.create", admin, {
+      body: {
+        collectionId: collection.id,
+        title: "Crash",
+        rowTemplateId: template.data.id,
+      },
+    });
+    const body = await res.json();
+    expect(res.status).toEqual(200);
+    expect(body.data.document.text).toContain("Steps to reproduce");
+  });
+
+  it("should not find a template of another collection", async () => {
+    const { admin, collection } = await buildDatabase();
+    const other = await buildCollection({
+      teamId: admin.teamId,
+      userId: admin.id,
+    });
+    const template = await (
+      await createRowTemplate(admin, {
+        collectionId: other.id,
+        name: "Elsewhere",
+      })
+    ).json();
+
+    const res = await server.post("/api/databaseRows.create", admin, {
+      body: { collectionId: collection.id, rowTemplateId: template.data.id },
+    });
+    expect(res.status).toEqual(404);
   });
 });

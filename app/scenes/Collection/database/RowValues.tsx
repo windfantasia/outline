@@ -38,6 +38,7 @@ export const RowValues = observer(function RowValues_({
               documentId={documentId}
               value={value}
               readOnly
+              compact
               onChange={() => undefined}
             />
           </Value>

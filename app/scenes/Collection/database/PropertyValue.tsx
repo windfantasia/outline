@@ -4,6 +4,7 @@ import { DatabasePropertyHelper } from "@shared/utils/DatabasePropertyHelper";
 import { ChoiceCell } from "./cells/ChoiceCell";
 import { ComputedCell } from "./cells/ComputedCell";
 import { DateCell } from "./cells/DateCell";
+import { FileCell } from "./cells/FileCell";
 import { TextCell } from "./cells/TextCell";
 import type { CellProps } from "./cells/CellProps";
 
@@ -48,6 +49,9 @@ const PropertyValue = observer(function PropertyValue_(props: CellProps) {
 
     case DatabasePropertyType.Date:
       return <DateCell {...props} />;
+
+    case DatabasePropertyType.File:
+      return <FileCell {...props} />;
 
     default:
       return <TextCell {...props} />;

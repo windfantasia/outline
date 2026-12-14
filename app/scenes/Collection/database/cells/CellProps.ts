@@ -11,6 +11,8 @@ export type CellProps = {
   documentId?: string;
   /** Whether the value can be edited. */
   readOnly?: boolean;
+  /** Whether to show a short summary, as on cards, instead of the full value. */
+  compact?: boolean;
   /** Called with the new value, or null to clear it. */
   onChange: (value: DatabasePropertyValue | null) => void;
 };

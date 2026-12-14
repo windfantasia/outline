@@ -10,31 +10,39 @@ import {
   type DatabaseFilterItem,
   type DatabasePropertyOptions,
 } from "@shared/types";
+import { escapeFormula, toCsv } from "@shared/utils/csv";
+import {
+  formatCsvValue,
+  type DatabaseCsvLookups,
+} from "@shared/utils/DatabaseCsvHelper";
 import {
   DatabasePropertyHelper,
   DatabaseValidation,
 } from "@shared/utils/DatabasePropertyHelper";
-import documentCreator, {
-  authorizeDocumentCreate,
-} from "@server/commands/documentCreator";
-import { ValidationError } from "@server/errors";
+import { authorizeDocumentCreate } from "@server/commands/documentCreator";
+import { NotFoundError, ValidationError } from "@server/errors";
 import auth from "@server/middlewares/authentication";
+import { rateLimiter } from "@server/middlewares/rateLimiter";
 import { transaction } from "@server/middlewares/transaction";
 import validate from "@server/middlewares/validate";
 import {
   Collection,
   DatabaseProperty,
+  DatabaseRowTemplate,
   DatabaseView,
   Document,
   DocumentPropertyValue,
+  Template,
+  User,
 } from "@server/models";
-import { authorize } from "@server/policies";
+import { authorize, can } from "@server/policies";
 import { presentDocument, presentPolicies } from "@server/presenters";
 import {
   presentDatabaseProperty,
   presentDatabaseView,
   presentDocumentPropertyValue,
 } from "@server/presenters/database";
+import { presentDatabaseRowTemplate } from "@server/presenters/databaseRowTemplate";
 import { presentDocuments } from "@server/presenters/document";
 import pagination, {
   paginateQuery,
@@ -42,7 +50,13 @@ import pagination, {
 import { sequelize } from "@server/storage/database";
 import { LockHelper } from "@server/storage/LockHelper";
 import type { Context } from "@server/types";
+import { RateLimiterStrategy } from "@server/utils/RateLimiter";
 import propertyValuesWriter from "../commands/propertyValuesWriter";
+import rowCreator, { assignRowNumbers } from "../commands/rowCreator";
+import {
+  applicableTemplateValues,
+  validateTemplateValues,
+} from "../commands/rowTemplateValues";
 import { assignUniqueIds } from "../commands/uniqueIdAssigner";
 import {
   buildDateCondition,
@@ -72,7 +86,10 @@ const indexOrder = (alias: string) => [
  * @returns the index for the new row.
  */
 async function nextIndex(
-  model: typeof DatabaseProperty | typeof DatabaseView,
+  model:
+    | typeof DatabaseProperty
+    | typeof DatabaseView
+    | typeof DatabaseRowTemplate,
   alias: string,
   collectionId: string,
   transaction: Transaction
@@ -470,6 +487,202 @@ router.post(
 );
 
 /**
+ * Loads an Outline document template that a row template links to, checking
+ * that the user can read it.
+ *
+ * @param ctx the context with the acting user and the transaction.
+ * @param templateId the id of the document template.
+ * @returns the template.
+ * @throws NotFoundError if the template does not exist in the team.
+ * @throws AuthorizationError if the user cannot read the template.
+ */
+async function findLinkedTemplate(ctx: Context, templateId: string) {
+  const { user } = ctx.auth;
+  const template = await Template.findByPkWithCtx(ctx, templateId, {
+    where: { teamId: user.teamId },
+    rejectOnEmpty: true,
+  });
+  authorize(user, "read", template);
+  return template;
+}
+
+router.post(
+  "databaseRowTemplates.list",
+  auth(),
+  validate(T.DatabaseRowTemplatesListSchema),
+  async (ctx: Context<T.DatabaseRowTemplatesListReq>) => {
+    const { collectionId } = ctx.input.body;
+    const { user } = ctx.auth;
+
+    const collection = await Collection.findByPkWithCtx(ctx, collectionId);
+    authorize(user, "read", collection);
+
+    const templates = await DatabaseRowTemplate.findAll({
+      where: { collectionId: collection.id, teamId: collection.teamId },
+      order: indexOrder("database_row_template"),
+    });
+
+    ctx.body = {
+      data: templates.map(presentDatabaseRowTemplate),
+    };
+  }
+);
+
+router.post(
+  "databaseRowTemplates.create",
+  auth(),
+  validate(T.DatabaseRowTemplatesCreateSchema),
+  transaction(),
+  async (ctx: Context<T.DatabaseRowTemplatesCreateReq>) => {
+    const { collectionId, name, title, icon, values, templateId, index } =
+      ctx.input.body;
+    const isDefault = ctx.input.body.isDefault ?? false;
+    const { user } = ctx.auth;
+    const { transaction } = ctx;
+
+    const collection = await Collection.findByPkWithCtx(ctx, collectionId);
+    authorize(user, "update", collection);
+    await lockDatabase(collection.id, transaction);
+
+    const count = await DatabaseRowTemplate.count({
+      where: { collectionId: collection.id },
+      transaction,
+    });
+    if (count >= DatabaseValidation.maxRowTemplates) {
+      throw ValidationError(
+        `A collection cannot have more than ${DatabaseValidation.maxRowTemplates} row templates`
+      );
+    }
+
+    await validateTemplateValues(ctx, collection.id, values ?? {});
+    if (templateId) {
+      await findLinkedTemplate(ctx, templateId);
+    }
+
+    if (isDefault) {
+      await DatabaseRowTemplate.update(
+        { isDefault: false },
+        { where: { collectionId: collection.id }, transaction }
+      );
+    }
+
+    const template = await DatabaseRowTemplate.createWithCtx(ctx, {
+      name,
+      title: title ?? null,
+      icon: icon ?? null,
+      values: values ?? {},
+      templateId: templateId ?? null,
+      isDefault,
+      index:
+        index ??
+        (await nextIndex(
+          DatabaseRowTemplate,
+          "database_row_template",
+          collection.id,
+          transaction
+        )),
+      collectionId: collection.id,
+      teamId: collection.teamId,
+      createdById: user.id,
+    });
+
+    ctx.body = {
+      data: presentDatabaseRowTemplate(template),
+    };
+  }
+);
+
+router.post(
+  "databaseRowTemplates.update",
+  auth(),
+  validate(T.DatabaseRowTemplatesUpdateSchema),
+  transaction(),
+  async (ctx: Context<T.DatabaseRowTemplatesUpdateReq>) => {
+    const { id, name, title, icon, values, templateId, isDefault, index } =
+      ctx.input.body;
+    const { user } = ctx.auth;
+    const { transaction } = ctx;
+
+    const template = await DatabaseRowTemplate.findOne({
+      where: { id, teamId: user.teamId },
+      rejectOnEmpty: true,
+      lock: { level: transaction.LOCK.UPDATE, of: DatabaseRowTemplate },
+      transaction,
+    });
+    const collection = await Collection.findByPkWithCtx(
+      ctx,
+      template.collectionId
+    );
+    authorize(user, "update", collection);
+    await lockDatabase(collection.id, transaction);
+
+    if (values) {
+      await validateTemplateValues(ctx, collection.id, values);
+    }
+    if (templateId && templateId !== template.templateId) {
+      await findLinkedTemplate(ctx, templateId);
+    }
+
+    if (isDefault) {
+      await DatabaseRowTemplate.update(
+        { isDefault: false },
+        {
+          where: {
+            collectionId: collection.id,
+            id: { [Op.ne]: template.id },
+          },
+          transaction,
+        }
+      );
+    }
+
+    await template.updateWithCtx(ctx, {
+      name,
+      title,
+      icon,
+      values,
+      templateId,
+      isDefault,
+      index,
+    });
+
+    ctx.body = {
+      data: presentDatabaseRowTemplate(template),
+    };
+  }
+);
+
+router.post(
+  "databaseRowTemplates.delete",
+  auth(),
+  validate(T.DatabaseRowTemplatesDeleteSchema),
+  transaction(),
+  async (ctx: Context<T.DatabaseRowTemplatesDeleteReq>) => {
+    const { id } = ctx.input.body;
+    const { user } = ctx.auth;
+    const { transaction } = ctx;
+
+    const template = await DatabaseRowTemplate.findOne({
+      where: { id, teamId: user.teamId },
+      rejectOnEmpty: true,
+      lock: { level: transaction.LOCK.UPDATE, of: DatabaseRowTemplate },
+      transaction,
+    });
+    const collection = await Collection.findByPkWithCtx(
+      ctx,
+      template.collectionId
+    );
+    authorize(user, "update", collection);
+
+    await template.destroyWithCtx(ctx, { data: { name: template.name } });
+
+    ctx.body = {
+      success: true,
+    };
+  }
+);
+
+/**
  * Computes one calculation over the values of a property for documents.
  *
  * @param documentIds the documents to calculate over.
@@ -496,7 +709,8 @@ async function calculateColumn(
   const holdsIds =
     type === DatabasePropertyType.MultiSelect ||
     type === DatabasePropertyType.Person ||
-    type === DatabasePropertyType.Relation;
+    type === DatabasePropertyType.Relation ||
+    type === DatabasePropertyType.File;
   // Types whose distinct values are compared by the ids they hold.
   const comparesIds =
     holdsIds ||
@@ -900,7 +1114,7 @@ router.post(
   validate(T.DatabaseRowsCreateSchema),
   transaction(),
   async (ctx: Context<T.DatabaseRowsCreateReq>) => {
-    const { collectionId, title, parentDocumentId, values } = ctx.input.body;
+    const { collectionId, parentDocumentId, rowTemplateId } = ctx.input.body;
     const { user } = ctx.auth;
 
     const { collection } = await authorizeDocumentCreate(ctx, {
@@ -911,42 +1125,57 @@ router.post(
       throw ValidationError("parentDocumentId must be in the collection");
     }
 
-    // Rows are published immediately so that they are visible to everyone
-    // viewing the database, a draft would only be visible to its author.
-    const document = await documentCreator(ctx, {
-      title: title ?? "",
-      text: "",
-      publish: true,
-      collectionId: collection.id,
-      parentDocumentId,
-    });
-    document.collection = collection;
+    let title = ctx.input.body.title;
+    let values = ctx.input.body.values;
+    let icon: string | null | undefined;
+    let template: Template | null = null;
 
-    const stored = await propertyValuesWriter(ctx, {
-      document,
-      values: values ?? {},
-    });
+    if (rowTemplateId) {
+      const rowTemplate = await DatabaseRowTemplate.findOne({
+        where: {
+          id: rowTemplateId,
+          collectionId: collection.id,
+          teamId: user.teamId,
+        },
+        transaction: ctx.transaction,
+      });
+      if (!rowTemplate) {
+        throw NotFoundError("Row template not found");
+      }
 
-    // The new row gets the next number of the unique id property.
-    const idProperties = await DatabaseProperty.findAll({
-      where: {
-        collectionId: collection.id,
-        type: DatabasePropertyType.UniqueId,
-      },
-      transaction: ctx.transaction,
-    });
-    if (idProperties.length) {
-      await assignUniqueIds(collection.id, idProperties, ctx.transaction);
-      stored.push(
-        ...(await DocumentPropertyValue.findAll({
-          where: {
-            documentId: document.id,
-            propertyId: idProperties.map((property) => property.id),
-          },
-          transaction: ctx.transaction,
-        }))
-      );
+      // Values of properties that were deleted or cannot be templated are
+      // skipped, and the values of the request win over the template.
+      values = {
+        ...(await applicableTemplateValues(
+          ctx,
+          collection.id,
+          rowTemplate.values ?? {}
+        )),
+        ...values,
+      };
+      title = title?.trim() ? title : (rowTemplate.title ?? undefined);
+      icon = rowTemplate.icon;
+
+      // The body is left empty when the document template was deleted or can
+      // no longer be read by the user.
+      if (rowTemplate.templateId) {
+        const linked = await Template.findByPkWithCtx(
+          ctx,
+          rowTemplate.templateId,
+          { where: { teamId: user.teamId } }
+        );
+        template = linked && can(user, "read", linked) ? linked : null;
+      }
     }
+
+    const { document, values: stored } = await rowCreator(ctx, {
+      collection,
+      title,
+      icon,
+      parentDocumentId,
+      values,
+      template,
+    });
 
     ctx.body = {
       data: {
@@ -954,6 +1183,250 @@ router.post(
         values: stored.map(presentDocumentPropertyValue),
       },
       policies: presentPolicies(user, [document]),
+    };
+  }
+);
+
+/**
+ * Makes a collection name safe to use as the name of a file.
+ *
+ * @param name the name of the collection.
+ * @returns the file name, with unsafe characters replaced by an underscore.
+ */
+function csvFileName(name: string): string {
+  const safe = name.replace(/[\\/:*?"<>|\p{Cc}]/gu, "_").trim();
+  return `${safe || "database"}.csv`;
+}
+
+/**
+ * Loads the names that ids in the exported values stand for.
+ *
+ * @param ctx the context with the acting user, whose access limits the documents.
+ * @param collectionId the collection that relations must refer to documents of.
+ * @param teamId the team the users must belong to.
+ * @param userIds the ids of the users to look up.
+ * @param documentIds the ids of the documents to look up.
+ * @returns the lookups to write the values with.
+ */
+async function loadCsvLookups(
+  ctx: Context,
+  collectionId: string,
+  teamId: string,
+  userIds: Set<string>,
+  documentIds: Set<string>
+): Promise<DatabaseCsvLookups> {
+  const [users, documents] = await Promise.all([
+    userIds.size
+      ? User.findAll({
+          attributes: ["id", "name", "email"],
+          where: { id: [...userIds], teamId },
+        })
+      : [],
+    // Only documents the user can read are named, other relations are left
+    // empty as they are in the table.
+    documentIds.size
+      ? Document.findAllWithCtx(ctx, {
+          includeDrafts: true,
+          includeViews: false,
+          attributes: ["id", "title"],
+          where: { id: [...documentIds], collectionId },
+        })
+      : [],
+  ]);
+  return {
+    users: Object.fromEntries(
+      users.map((u) => [u.id, { name: u.name, email: u.email }])
+    ),
+    documents: Object.fromEntries(documents.map((d) => [d.id, d.title])),
+  };
+}
+
+router.post(
+  "databaseRows.export",
+  rateLimiter(RateLimiterStrategy.TwentyFivePerMinute),
+  auth(),
+  validate(T.DatabaseRowsExportSchema),
+  async (ctx: Context<T.DatabaseRowsExportReq>) => {
+    const { collectionId, propertyIds } = ctx.input.body;
+    const { user } = ctx.auth;
+
+    const collection = await Collection.findByPkWithCtx(ctx, collectionId);
+    authorize(user, "readDocument", collection);
+
+    const context = await loadRowsContext(collection);
+    const { properties, propertiesById } = context;
+
+    const columns = propertyIds
+      ? propertyIds.map((id) => {
+          const property = propertiesById.get(id);
+          if (!property) {
+            throw ValidationError(`Property ${id} does not exist`);
+          }
+          return property;
+        })
+      : properties;
+
+    const where = buildRowsWhere(collection, ctx.input.body, context);
+    const order = buildOrder(ctx.input.body.sorts ?? [], propertiesById);
+    const found = await Document.findAllWithCtx(ctx, {
+      includeDrafts: true,
+      includeViews: false,
+      where,
+      order,
+      limit: DatabaseValidation.maxExportRows + 1,
+    });
+    const truncated = found.length > DatabaseValidation.maxExportRows;
+    const documents = found.slice(0, DatabaseValidation.maxExportRows);
+
+    const stored = documents.length
+      ? await DocumentPropertyValue.findAll({
+          where: {
+            documentId: documents.map((document) => document.id),
+            propertyId: columns.map((property) => property.id),
+          },
+        })
+      : [];
+    const valuesByDocument = new Map<string, Map<string, unknown>>();
+    const userIds = new Set<string>();
+    const documentIds = new Set<string>();
+    for (const item of stored) {
+      const type = propertiesById.get(item.propertyId)?.type;
+      if (type === DatabasePropertyType.Person) {
+        (item.valueIds ?? []).forEach((id) => userIds.add(id));
+      } else if (type === DatabasePropertyType.Relation) {
+        (item.valueIds ?? []).forEach((id) => documentIds.add(id));
+      }
+      const values = valuesByDocument.get(item.documentId) ?? new Map();
+      values.set(item.propertyId, item.value);
+      valuesByDocument.set(item.documentId, values);
+    }
+    for (const document of documents) {
+      userIds.add(document.createdById);
+      if (document.lastModifiedById) {
+        userIds.add(document.lastModifiedById);
+      }
+    }
+    const lookups = await loadCsvLookups(
+      ctx,
+      collection.id,
+      user.teamId,
+      userIds,
+      documentIds
+    );
+
+    // The value of a computed property comes from the document itself.
+    const computedValue = (document: Document, type: DatabasePropertyType) => {
+      switch (type) {
+        case DatabasePropertyType.CreatedTime:
+          return document.createdAt.toISOString();
+        case DatabasePropertyType.UpdatedTime:
+          return document.updatedAt.toISOString();
+        case DatabasePropertyType.CreatedBy:
+          return document.createdById;
+        case DatabasePropertyType.UpdatedBy:
+          return document.lastModifiedById;
+        default:
+          return undefined;
+      }
+    };
+    // Numbers are left as they are, a leading minus is not a formula there.
+    const isNumeric = (type: DatabasePropertyType) =>
+      type === DatabasePropertyType.Number ||
+      type === DatabasePropertyType.UniqueId;
+
+    const rows: string[][] = [
+      ["Name", ...columns.map((property) => escapeFormula(property.name))],
+    ];
+    for (const document of documents) {
+      rows.push([
+        escapeFormula(document.title),
+        ...columns.map((property) => {
+          const value =
+            computedValue(document, property.type) ??
+            valuesByDocument.get(document.id)?.get(property.id);
+          const text = formatCsvValue(property, value, lookups);
+          return isNumeric(property.type) ? text : escapeFormula(text);
+        }),
+      ]);
+    }
+
+    ctx.body = {
+      data: {
+        fileName: csvFileName(collection.name),
+        csv: toCsv(rows),
+        rowCount: documents.length,
+        truncated,
+      },
+    };
+  }
+);
+
+router.post(
+  "databaseRows.import",
+  rateLimiter(RateLimiterStrategy.TwentyFivePerMinute),
+  auth(),
+  validate(T.DatabaseRowsImportSchema),
+  transaction(),
+  async (ctx: Context<T.DatabaseRowsImportReq>) => {
+    const { collectionId, rows } = ctx.input.body;
+    const { transaction } = ctx;
+
+    const { collection } = await authorizeDocumentCreate(ctx, {
+      collectionId,
+    });
+    if (!collection || collection.id !== collectionId) {
+      throw ValidationError("collectionId must refer to a collection");
+    }
+
+    const properties = await DatabaseProperty.findAll({
+      where: { collectionId: collection.id },
+      transaction,
+    });
+    const propertiesById = new Map(properties.map((p) => [p.id, p]));
+
+    // Values of relation, file and computed properties are not imported.
+    const isImportable = (type: DatabasePropertyType) =>
+      !DatabasePropertyHelper.isComputed(type) &&
+      type !== DatabasePropertyType.Relation &&
+      type !== DatabasePropertyType.File;
+
+    for (const [position, row] of rows.entries()) {
+      const number = position + 1;
+      const values: Record<string, unknown> = {};
+
+      for (const [propertyId, value] of Object.entries(row.values)) {
+        const property = propertiesById.get(propertyId);
+        if (!property) {
+          throw ValidationError(
+            `Row ${number}: Property ${propertyId} does not exist`
+          );
+        }
+        if (isImportable(property.type)) {
+          values[propertyId] = value;
+        }
+      }
+
+      try {
+        await rowCreator(ctx, {
+          collection,
+          title: row.title,
+          values,
+          assignNumbers: false,
+        });
+      } catch (err) {
+        if ((err as { status?: number }).status === 400) {
+          throw ValidationError(
+            `Row ${number}: ${err instanceof Error ? err.message : "Invalid value"}`
+          );
+        }
+        throw err;
+      }
+    }
+
+    await assignRowNumbers(ctx, collection);
+
+    ctx.body = {
+      data: { created: rows.length },
     };
   }
 );

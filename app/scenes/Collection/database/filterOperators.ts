@@ -47,6 +47,8 @@ export const operatorsFor = (
     case DatabasePropertyType.CreatedBy:
     case DatabasePropertyType.UpdatedBy:
       return [O.Is, O.IsNot];
+    case DatabasePropertyType.File:
+      return [O.IsEmpty, O.IsNotEmpty];
     case DatabasePropertyType.Select:
     case DatabasePropertyType.Status:
     case DatabasePropertyType.MultiSelect:

@@ -1,4 +1,5 @@
 import {
+  AttachmentIcon,
   BulletedListIcon,
   CalendarIcon,
   CheckboxIcon,
@@ -62,6 +63,7 @@ export const propertyTypeLabels = (
   [DatabasePropertyType.UpdatedTime]: t("Last edited time"),
   [DatabasePropertyType.UpdatedBy]: t("Last edited by"),
   [DatabasePropertyType.UniqueId]: t("ID"),
+  [DatabasePropertyType.File]: t("Files & media"),
 });
 
 const icons: Record<DatabasePropertyType, ReactElement> = {
@@ -82,6 +84,7 @@ const icons: Record<DatabasePropertyType, ReactElement> = {
   [DatabasePropertyType.UpdatedTime]: <HistoryIcon size={20} />,
   [DatabasePropertyType.UpdatedBy]: <EditIcon size={20} />,
   [DatabasePropertyType.UniqueId]: <HashtagIcon size={20} />,
+  [DatabasePropertyType.File]: <AttachmentIcon size={20} />,
 };
 
 /**

@@ -1,4 +1,4 @@
-import { CSVHelper } from "./csv";
+import { CSVHelper, escapeFormula, parseCsv, toCsv } from "./csv";
 
 describe("CSVHelper", () => {
   describe("sanitizeValue", () => {
@@ -162,5 +162,100 @@ describe("CSVHelper", () => {
 
       expect(result).toBe("id,name,email\n1,'=John,'+john@example.com");
     });
+  });
+});
+
+describe("parseCsv", () => {
+  it("should parse rows separated by LF or CRLF", () => {
+    expect(parseCsv("a,b\n1,2\r\n3,4")).toEqual([
+      ["a", "b"],
+      ["1", "2"],
+      ["3", "4"],
+    ]);
+  });
+
+  it("should parse quoted fields", () => {
+    expect(parseCsv('a,b\n"x, y","line 1\nline 2"\n"say ""hi""",z')).toEqual([
+      ["a", "b"],
+      ["x, y", "line 1\nline 2"],
+      ['say "hi"', "z"],
+    ]);
+  });
+
+  it("should remove a leading byte order mark", () => {
+    expect(parseCsv("\uFEFFName,Age\nAnn,3")).toEqual([
+      ["Name", "Age"],
+      ["Ann", "3"],
+    ]);
+  });
+
+  it("should detect semicolon and tab delimiters", () => {
+    expect(parseCsv("a;b;c\n1;2,5;3")).toEqual([
+      ["a", "b", "c"],
+      ["1", "2,5", "3"],
+    ]);
+    expect(parseCsv("a\tb\n1\t2")).toEqual([
+      ["a", "b"],
+      ["1", "2"],
+    ]);
+  });
+
+  it("should ignore delimiters inside quotes when detecting", () => {
+    expect(parseCsv('"a;b;c",d\n1,2')).toEqual([
+      ["a;b;c", "d"],
+      ["1", "2"],
+    ]);
+  });
+
+  it("should keep empty fields and skip blank lines", () => {
+    expect(parseCsv("a,b,c\n,,\n\n1,,3\n")).toEqual([
+      ["a", "b", "c"],
+      ["", "", ""],
+      ["1", "", "3"],
+    ]);
+  });
+
+  it("should return no rows for empty text", () => {
+    expect(parseCsv("")).toEqual([]);
+  });
+});
+
+describe("toCsv", () => {
+  it("should start with a byte order mark and end lines with CRLF", () => {
+    expect(
+      toCsv([
+        ["a", "b"],
+        ["1", "2"],
+      ])
+    ).toBe("\uFEFFa,b\r\n1,2\r\n");
+  });
+
+  it("should quote only the fields that need it", () => {
+    expect(toCsv([["x, y", 'say "hi"', "line 1\nline 2", "plain"]])).toBe(
+      '\uFEFF"x, y","say ""hi""","line 1\nline 2",plain\r\n'
+    );
+  });
+
+  it("should round trip through parseCsv", () => {
+    const rows = [
+      ["Name", "Notes"],
+      ["A, B", 'a "quoted" word\nand a second line'],
+      ["", "x"],
+    ];
+    expect(parseCsv(toCsv(rows))).toEqual(rows);
+  });
+});
+
+describe("escapeFormula", () => {
+  it("should prefix values that start a formula", () => {
+    for (const text of ["=1+1", "+1", "-1", "@SUM(A1)", "\tx", "\rx"]) {
+      expect(escapeFormula(text)).toBe(`'${text}`);
+    }
+  });
+
+  it("should leave other values unchanged", () => {
+    for (const text of ["", "hello", "a=b", "1-2"]) {
+      expect(escapeFormula(text)).toBe(text);
+    }
   });
 });

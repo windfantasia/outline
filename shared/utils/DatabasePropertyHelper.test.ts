@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   DatabaseCalculation,
   DatabaseFilterOperator,
@@ -513,6 +514,87 @@ describe("DatabasePropertyHelper", () => {
           DatabasePropertyHelper.normalizeOptions(type, { prefix: "x" })
         ).toEqual({});
       }
+    });
+  });
+
+  describe("file properties", () => {
+    const fileId = "9d5bf435-dc00-4475-8241-b7139b3cd8d6";
+    const file = {
+      id: fileId,
+      name: "report.pdf",
+      contentType: "application/pdf",
+      size: 1024,
+    };
+
+    it("should limit calculations to counts of values", () => {
+      expect(
+        DatabasePropertyHelper.calculationsFor(DatabasePropertyType.File)
+      ).toEqual([
+        DatabaseCalculation.CountAll,
+        DatabaseCalculation.CountValues,
+        DatabaseCalculation.CountEmpty,
+        DatabaseCalculation.CountNotEmpty,
+        DatabaseCalculation.PercentEmpty,
+        DatabaseCalculation.PercentNotEmpty,
+      ]);
+    });
+
+    it("should store the files with their ids and names", () => {
+      const result = DatabasePropertyHelper.normalize(
+        DatabasePropertyType.File,
+        {},
+        [
+          file,
+          {
+            ...file,
+            id: "7d9e2f1a-5b3c-4e8d-a1f2-6c5b4a3d2e10",
+            name: "b.png",
+          },
+        ]
+      );
+      expect(result?.valueIds).toEqual([
+        fileId,
+        "7d9e2f1a-5b3c-4e8d-a1f2-6c5b4a3d2e10",
+      ]);
+      expect(result?.valueText).toEqual("report.pdf b.png");
+      expect(result?.value).toHaveLength(2);
+    });
+
+    it("should clear the property for an empty list", () => {
+      expect(
+        DatabasePropertyHelper.normalize(DatabasePropertyType.File, {}, [])
+      ).toBeNull();
+    });
+
+    it("should reject values that are not lists of files", () => {
+      for (const raw of [
+        "report.pdf",
+        [fileId],
+        [{ ...file, id: "not-a-uuid" }],
+        [{ ...file, size: -1 }],
+        [{ ...file, name: 5 }],
+        [file, file],
+      ]) {
+        expect(() =>
+          DatabasePropertyHelper.normalize(DatabasePropertyType.File, {}, raw)
+        ).toThrow();
+      }
+    });
+
+    it("should reject more than the maximum number of files", () => {
+      const files = Array.from(
+        { length: DatabaseValidation.maxFiles + 1 },
+        () => ({ ...file, id: randomUUID() })
+      );
+      expect(() =>
+        DatabasePropertyHelper.normalize(DatabasePropertyType.File, {}, files)
+      ).toThrow("more than");
+    });
+
+    it("should not be computed", () => {
+      expect(DatabasePropertyHelper.isComputed(DatabasePropertyType.File)).toBe(
+        false
+      );
     });
   });
 });

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useHistory } from "react-router-dom";
 import styled from "styled-components";
-import { MenuIcon, PlusIcon, SortAscendingIcon } from "outline-icons";
+import { MenuIcon, SortAscendingIcon } from "outline-icons";
 import { breakpoints, s } from "@shared/styles";
 import {
   DatabasePropertyType,
@@ -14,7 +14,6 @@ import {
 } from "@shared/types";
 import { DatabasePropertyHelper } from "@shared/utils/DatabasePropertyHelper";
 import type Collection from "~/models/Collection";
-import Button from "~/components/Button";
 import useMobile from "~/hooks/useMobile";
 import usePolicy from "~/hooks/usePolicy";
 import useStores from "~/hooks/useStores";
@@ -29,6 +28,7 @@ import { FilterBar } from "./FilterBar";
 import GalleryView from "./GalleryView";
 import ListView from "./ListView";
 import { newFilterFor } from "./filterOperators";
+import { NewRowMenu } from "./NewRowMenu";
 import {
   addFilter,
   canAddCondition,
@@ -103,6 +103,7 @@ const Database = observer(function Database_({ collection }: Props) {
       .fetchSchema(collectionId)
       .catch(showError)
       .finally(() => setLoaded(true));
+    void database.fetchRowTemplates(collectionId).catch(() => undefined);
     void users.fetchPage({ limit: 100 }).catch(() => undefined);
   }, [database, users, collectionId]);
 
@@ -191,9 +192,12 @@ const Database = observer(function Database_({ collection }: Props) {
     return {};
   };
 
-  const handleNew = async () => {
+  const handleNew = async (rowTemplateId?: string | null) => {
     try {
-      await database.createRow(collectionId, { values: newRowValues() });
+      await database.createRow(collectionId, {
+        values: newRowValues(),
+        rowTemplateId,
+      });
       setRowsVersion((version) => version + 1);
     } catch (err) {
       showError(err);
@@ -290,23 +294,24 @@ const Database = observer(function Database_({ collection }: Props) {
                 onChange={(ids) => saveConfig({ visiblePropertyIds: ids })}
               />
             )}
-            {view && can.update && (
+            {view && (
               <ViewOptions
                 view={view}
                 properties={properties}
                 readOnly={!can.update}
+                filters={completeFilters}
+                filterOperator={filterOperator}
+                sorts={sorts}
                 onChange={saveConfig}
+                onImported={() => setRowsVersion((version) => version + 1)}
               />
             )}
             {can.createDocument && (
-              <Button
-                type="button"
-                aria-label={t("New")}
-                icon={isMobile ? <PlusIcon size={20} /> : undefined}
-                onClick={() => void handleNew()}
-              >
-                {isMobile ? undefined : t("New")}
-              </Button>
+              <NewRowMenu
+                collectionId={collectionId}
+                canEdit={can.update}
+                onCreate={(rowTemplateId) => void handleNew(rowTemplateId)}
+              />
             )}
           </Controls>
         </Toolbar>

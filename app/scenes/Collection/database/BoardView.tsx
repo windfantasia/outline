@@ -225,6 +225,7 @@ const Card = observer(function Card_({
               documentId={id}
               value={value}
               readOnly
+              compact
               onChange={() => undefined}
             />
           </CardValue>
