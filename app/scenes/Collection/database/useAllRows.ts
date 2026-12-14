@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { DatabaseFilterItem, DatabaseSort } from "@shared/types";
 import useStores from "~/hooks/useStores";
 import { showError } from "./common";
+import useStructureKey from "./useStructureKey";
 
 type Query = {
   filters: DatabaseFilterItem[];
@@ -41,6 +42,9 @@ export default function useAllRows(
   const key = JSON.stringify(query);
   // Results of formulas are calculated again when a formula changes.
   const formulaRevision = database.formulaRevision;
+  // Rows are loaded again when documents are added to or removed from the
+  // collection, also by someone else.
+  const structure = useStructureKey(collectionId);
 
   useEffect(() => {
     if (!enabled) {
@@ -73,7 +77,15 @@ export default function useAllRows(
     }
 
     void load();
-  }, [database, collectionId, key, enabled, version, formulaRevision]);
+  }, [
+    database,
+    collectionId,
+    key,
+    enabled,
+    version,
+    formulaRevision,
+    structure,
+  ]);
 
   const addRow = useCallback(
     (id: string) => setRowIds((ids) => (ids.includes(id) ? ids : [...ids, id])),

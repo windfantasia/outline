@@ -161,6 +161,7 @@ const TimelineView = observer(function TimelineView_({
       : undefined,
     collapsed,
     editable: can.createDocument,
+    hideEmpty: filters.length > 0,
   });
   const linesHeight = Math.max(lines.length, 1) * rowHeight;
 

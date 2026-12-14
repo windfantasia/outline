@@ -67,6 +67,7 @@ import {
 } from "./tableColumns";
 import { TableGroupHeader } from "./TableGroupHeader";
 import { groupRowValues, groupRows, isGroupable } from "./tableGroups";
+import useStructureKey from "./useStructureKey";
 import { flattenTree, type TreeEntry } from "./tableTree";
 import useAllRows, { maxRows } from "./useAllRows";
 import type { ViewProps } from "./common";
@@ -146,6 +147,9 @@ const TableView = observer(function TableView_({
   const queryKey = JSON.stringify([filters, filterOperator, sorts]);
   // Results of formulas are calculated again when a formula changes.
   const formulaRevision = database.formulaRevision;
+  // Rows are loaded again when documents are added to or removed from the
+  // collection, also by someone else.
+  const structure = useStructureKey(collectionId);
 
   const fetchRows = useCallback(
     async (offset: number) => {
@@ -170,7 +174,7 @@ const TableView = observer(function TableView_({
     },
     // The query key stands in for the filters and sorts it is built from.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
-    [database, collectionId, queryKey, formulaRevision]
+    [database, collectionId, queryKey, formulaRevision, structure]
   );
 
   useEffect(() => {
@@ -196,11 +200,12 @@ const TableView = observer(function TableView_({
           collapsed
         )
       : rowsIds.map((id) => ({ id, depth: 0, hasChildren: false }));
+  // A filter leaves groups without rows, which are then not shown.
   const groups = groupBy
     ? groupRows(
         ids.map((id) => ({ id, value: database.getValue(id, groupBy.id) })),
         groupBy
-      )
+      ).filter((group) => filters.length === 0 || group.rowIds.length > 0)
     : undefined;
   // The rows in the order they are shown, for the peek to move between.
   const flatIds = (

@@ -22,6 +22,8 @@ export type SectionInput = {
   collapsed: ReadonlySet<string>;
   /** Whether a line to create a row in is added. */
   editable: boolean;
+  /** Whether sections without rows are left out, as when rows are filtered. */
+  hideEmpty?: boolean;
 };
 
 /** One line of the timeline, as tall as a row. */
@@ -99,6 +101,9 @@ export function layoutTimeline(input: SectionInput): TimelineLayout {
   }
 
   for (const section of sections) {
+    if (input.hideEmpty && section.rows.length === 0) {
+      continue;
+    }
     const collapsed = input.collapsed.has(section.key);
     lines.push({
       kind: "header",
