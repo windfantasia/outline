@@ -144,8 +144,10 @@ function propertyCondition(
         operator === Operator.Is ? "=" : "!="
       } ${escape(value)}`;
     }
-    // A rollup is calculated when it is read, so it has nothing to filter by.
+    // A rollup or formula is calculated when it is read, so it has nothing to
+    // filter by.
     case DatabasePropertyType.Rollup:
+    case DatabasePropertyType.Formula:
       throw unsupported(operator, property.type);
     default:
   }

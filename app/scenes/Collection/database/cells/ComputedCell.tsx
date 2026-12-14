@@ -5,6 +5,7 @@ import useStores from "~/hooks/useStores";
 import { CellButton, Chip, Chips } from "./cellStyles";
 import type { CellProps } from "./CellProps";
 import { defaultChoiceColor } from "./choices";
+import { FormulaCell } from "./FormulaCell";
 import { RollupCell } from "./RollupCell";
 
 /**
@@ -62,6 +63,9 @@ export const ComputedCell = observer(function ComputedCell_({
 
     case DatabasePropertyType.Rollup:
       return <RollupCell property={property} documentId={documentId} />;
+
+    case DatabasePropertyType.Formula:
+      return <FormulaCell property={property} documentId={documentId} />;
 
     default:
       return <CellButton $editable={false} />;

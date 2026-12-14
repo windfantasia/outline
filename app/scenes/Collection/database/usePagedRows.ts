@@ -27,6 +27,8 @@ export default function usePagedRows(collectionId: string, query: Query) {
   const [hasMore, setHasMore] = useState(false);
   const request = useRef(0);
   const key = JSON.stringify(query);
+  // Results of formulas are calculated again when a formula changes.
+  const formulaRevision = database.formulaRevision;
 
   const fetchPage = useCallback(
     async (offset: number) => {
@@ -67,7 +69,7 @@ export default function usePagedRows(collectionId: string, query: Query) {
         return undefined;
       })
       .catch(showError);
-  }, [database, collectionId, key]);
+  }, [database, collectionId, key, formulaRevision]);
 
   const loadMore = useCallback(
     () => fetchPage(rowIds.length),

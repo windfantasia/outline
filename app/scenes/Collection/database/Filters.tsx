@@ -156,7 +156,11 @@ export function FilterCondition({
   const propertyOptions: Option[] = [
     { type: "item", label: t("Title"), value: DatabaseRowField.Title },
     ...properties
-      .filter((item) => item.type !== DatabasePropertyType.Rollup)
+      .filter(
+        (item) =>
+          item.type !== DatabasePropertyType.Rollup &&
+          item.type !== DatabasePropertyType.Formula
+      )
       .map((item): Option => ({
         type: "item",
         label: item.name,

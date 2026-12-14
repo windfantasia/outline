@@ -42,6 +42,20 @@ export const RowValues = observer(function RowValues_({
             </Value>
           );
         }
+        if (property.type === DatabasePropertyType.Formula) {
+          return database.getFormula(documentId, property.id) ? (
+            <Value key={property.id} title={property.name}>
+              <PropertyValue
+                property={property}
+                documentId={documentId}
+                value={undefined}
+                readOnly
+                compact
+                onChange={() => undefined}
+              />
+            </Value>
+          ) : null;
+        }
         const value = database.getValue(documentId, property.id);
         const empty =
           value === undefined ||

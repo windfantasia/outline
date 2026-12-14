@@ -47,6 +47,12 @@ export const DatabaseValidation = {
   maxExportRows: 10000,
   /** The maximum number of row templates on a collection. */
   maxRowTemplates: 50,
+  /** The maximum length of the formula of a formula property. */
+  maxFormulaLength: 2000,
+  /** The maximum nesting depth of a formula expression. */
+  maxFormulaDepth: 50,
+  /** The maximum depth of formulas that reference other formulas. */
+  maxFormulaReferences: 10,
 };
 
 /** The indexed columns a value is stored in, alongside the raw value. */
@@ -145,6 +151,7 @@ export class DatabasePropertyHelper {
       case DatabasePropertyType.CreatedBy:
       case DatabasePropertyType.UpdatedBy:
       case DatabasePropertyType.Rollup:
+      case DatabasePropertyType.Formula:
         return [CountAll];
       case DatabasePropertyType.CreatedTime:
       case DatabasePropertyType.UpdatedTime:
@@ -221,7 +228,8 @@ export class DatabasePropertyHelper {
       type === DatabasePropertyType.UpdatedTime ||
       type === DatabasePropertyType.UpdatedBy ||
       type === DatabasePropertyType.UniqueId ||
-      type === DatabasePropertyType.Rollup
+      type === DatabasePropertyType.Rollup ||
+      type === DatabasePropertyType.Formula
     );
   }
 
@@ -559,6 +567,22 @@ export class DatabasePropertyHelper {
           ...(rollupRelationPropertyId ? { rollupRelationPropertyId } : {}),
           ...(rollupTargetPropertyId ? { rollupTargetPropertyId } : {}),
           ...(rollupCalculation ? { rollupCalculation } : {}),
+        };
+      }
+
+      case DatabasePropertyType.Formula: {
+        const { formula } = input;
+        if (formula !== undefined && typeof formula !== "string") {
+          throw new Error("Formula must be a string");
+        }
+        if (formula && formula.length > DatabaseValidation.maxFormulaLength) {
+          throw new Error(
+            `Formula must be ${DatabaseValidation.maxFormulaLength} characters or less`
+          );
+        }
+        return {
+          ...(formula ? { formula } : {}),
+          numberFormat: input.numberFormat ?? "plain",
         };
       }
 

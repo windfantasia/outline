@@ -21,6 +21,7 @@ import {
   DatabaseValidation,
 } from "@shared/utils/DatabasePropertyHelper";
 import { DatabaseRollupHelper } from "@shared/utils/DatabaseRollupHelper";
+import { formatFormulaValue } from "@shared/utils/formula";
 import { authorizeDocumentCreate } from "@server/commands/documentCreator";
 import { NotFoundError, ValidationError } from "@server/errors";
 import auth from "@server/middlewares/authentication";
@@ -60,6 +61,12 @@ import {
   validateTemplateValues,
 } from "../commands/rowTemplateValues";
 import { assignUniqueIds } from "../commands/uniqueIdAssigner";
+import { assertFormulaOptions } from "../helpers/formulaOptions";
+import {
+  applyFormulaValues,
+  loadFormulaValues,
+  planFormulas,
+} from "../helpers/formulaValues";
 import { loadRelatedDocuments } from "../helpers/relatedDocuments";
 import { assertRollupOptions } from "../helpers/rollupOptions";
 import { loadRollupValues } from "../helpers/rollupValues";
@@ -347,6 +354,15 @@ router.post(
       );
     }
 
+    if (type === DatabasePropertyType.Formula) {
+      await assertFormulaOptions(
+        collection.id,
+        collection.teamId,
+        { id: propertyId, name, options: normalizedOptions },
+        transaction
+      );
+    }
+
     const property = await DatabaseProperty.createWithCtx(ctx, {
       id: propertyId,
       name,
@@ -447,6 +463,18 @@ router.post(
           ctx,
           collection,
           normalizedOptions,
+          transaction
+        );
+      }
+      if (property.type === DatabasePropertyType.Formula) {
+        await assertFormulaOptions(
+          collection.id,
+          collection.teamId,
+          {
+            id: property.id,
+            name: name ?? property.name,
+            options: normalizedOptions,
+          },
           transaction
         );
       }
@@ -1250,12 +1278,24 @@ router.post(
     );
     // Rollups are not stored, they are computed from the related rows.
     const rollups = await loadRollupValues(ctx, properties, documents, values);
+    // Formulas are calculated from the stored values and the rollups.
+    const formulas = await loadFormulaValues(
+      ctx,
+      properties,
+      documents,
+      [...values, ...rollups],
+      related
+    );
 
     ctx.body = {
       pagination,
       data: {
         documents: await presentDocuments(ctx, documents),
-        values: [...values.map(presentDocumentPropertyValue), ...rollups],
+        values: [
+          ...values.map(presentDocumentPropertyValue),
+          ...rollups,
+          ...formulas,
+        ],
         related,
       },
       policies: presentPolicies(user, documents),
@@ -1480,13 +1520,19 @@ router.post(
     const truncated = found.length > DatabaseValidation.maxExportRows;
     const documents = found.slice(0, DatabaseValidation.maxExportRows);
 
+    // A formula can read any property, and so any rollup and its relation.
+    const hasFormulas = columns.some(
+      (property) => property.type === DatabasePropertyType.Formula
+    );
     const stored = documents.length
       ? await DocumentPropertyValue.findAll({
           where: {
             documentId: documents.map((document) => document.id),
             propertyId: [
               ...new Set([
-                ...columns.map((property) => property.id),
+                ...(hasFormulas ? properties : columns).map(
+                  (property) => property.id
+                ),
                 // Rollups are computed from the values of their relations.
                 ...columns.flatMap((property) =>
                   property.type === DatabasePropertyType.Rollup &&
@@ -1500,11 +1546,11 @@ router.post(
           },
         })
       : [];
-    const rollups = columns.some(
-      (property) => property.type === DatabasePropertyType.Rollup
-    )
-      ? await loadRollupValues(ctx, properties, documents, stored)
-      : [];
+    const rollups =
+      hasFormulas ||
+      columns.some((property) => property.type === DatabasePropertyType.Rollup)
+        ? await loadRollupValues(ctx, properties, documents, stored)
+        : [];
     const rollupTexts = new Map(
       rollups.map((rollup) => [
         `${rollup.documentId}:${rollup.propertyId}`,
@@ -1536,11 +1582,36 @@ router.post(
       userIds,
       documentIds,
       new Set(
-        columns
+        (hasFormulas ? properties : columns)
           .filter((property) => property.type === DatabasePropertyType.Relation)
           .map((property) => DatabasePropertyHelper.relationTarget(property))
       )
     );
+
+    // Formulas are written as the text they are shown as.
+    const formulaTexts = new Map<string, { text: string; numeric: boolean }>();
+    if (hasFormulas) {
+      const formulaProperties = new Map(
+        columns.map((property) => [property.id, property])
+      );
+      const plan = planFormulas(properties);
+      const formulas = applyFormulaValues(
+        plan,
+        documents,
+        [...stored, ...rollups],
+        lookups,
+        { date: new Date(), timeZone: user.timezone ?? undefined }
+      );
+      for (const formula of formulas) {
+        formulaTexts.set(`${formula.documentId}:${formula.propertyId}`, {
+          text: formatFormulaValue(
+            formula.value,
+            formulaProperties.get(formula.propertyId)
+          ),
+          numeric: formula.value?.kind === "number",
+        });
+      }
+    }
 
     // The value of a computed property comes from the document itself.
     const computedValue = (document: Document, type: DatabasePropertyType) => {
@@ -1573,6 +1644,12 @@ router.post(
             return escapeFormula(
               rollupTexts.get(`${document.id}:${property.id}`) ?? ""
             );
+          }
+          if (property.type === DatabasePropertyType.Formula) {
+            const formula = formulaTexts.get(`${document.id}:${property.id}`);
+            return formula?.numeric
+              ? formula.text
+              : escapeFormula(formula?.text ?? "");
           }
           const value =
             computedValue(document, property.type) ??
@@ -1719,9 +1796,21 @@ router.post(
 
     // Rollups are not stored, they are computed from the related rows.
     const rollups = await loadRollupValues(ctx, properties, [document], values);
+    // Formulas are calculated from the stored values and the rollups.
+    const formulas = await loadFormulaValues(
+      ctx,
+      properties,
+      [document],
+      [...values, ...rollups],
+      related
+    );
 
     ctx.body = {
-      data: [...values.map(presentDocumentPropertyValue), ...rollups],
+      data: [
+        ...values.map(presentDocumentPropertyValue),
+        ...rollups,
+        ...formulas,
+      ],
       related,
     };
   }

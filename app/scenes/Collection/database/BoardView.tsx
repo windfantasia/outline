@@ -222,7 +222,9 @@ const Card = observer(function Card_({
         const empty =
           property.type === DatabasePropertyType.Rollup
             ? isRollupEmpty(database.getRollup(id, property.id))
-            : value === undefined || value === false;
+            : property.type === DatabasePropertyType.Formula
+              ? !database.getFormula(id, property.id)
+              : value === undefined || value === false;
         return empty ? null : (
           <CardValue key={property.id} title={property.name}>
             <PropertyValue

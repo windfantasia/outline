@@ -41,11 +41,12 @@ describe("relation helpers", () => {
 });
 
 describe("rollupTargetProperties", () => {
-  it("leaves out rollups and relations", () => {
+  it("leaves out rollups, formulas and relations", () => {
     const list = [
       property("a", DatabasePropertyType.Relation),
       property("b", DatabasePropertyType.Rollup),
       property("c", DatabasePropertyType.Number),
+      property("d", DatabasePropertyType.Formula),
     ];
     expect(rollupTargetProperties(list).map((p) => p.id)).toEqual(["c"]);
   });

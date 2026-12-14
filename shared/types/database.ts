@@ -24,6 +24,7 @@ export enum DatabasePropertyType {
   UniqueId = "unique_id",
   File = "file",
   Rollup = "rollup",
+  Formula = "formula",
 }
 
 /** The layout a database view displays its rows in. */
@@ -82,6 +83,12 @@ export type DatabasePropertyOptions = {
   rollupTargetPropertyId?: string;
   /** The calculation a rollup property applies to the values it reads. */
   rollupCalculation?: DatabaseRollupCalculation;
+  /**
+   * The formula of a formula property, as text. Properties are referenced by
+   * id, as in prop("<property id>"), and the title as prop("title"). The
+   * display of a number result is set by numberFormat.
+   */
+  formula?: string;
 };
 
 /** The value of a date property. */
@@ -209,6 +216,21 @@ export type DatabaseRollupValue =
   | { kind: "number"; value: number }
   | { kind: "percent"; value: number }
   | { kind: "date"; value: DatabaseDateValue };
+
+/**
+ * The result of a formula, in a shape that can be displayed as it is. Null is
+ * used instead of a result when the formula gives no value.
+ */
+export type DatabaseFormulaValue =
+  | { kind: "number"; value: number }
+  | { kind: "text"; value: string }
+  | { kind: "boolean"; value: boolean }
+  | { kind: "date"; value: DatabaseDateValue }
+  | {
+      /** A calculation failed, for example by a division by zero. */
+      kind: "error";
+      message: string;
+    };
 
 /** A document a relation value refers to, as needed to display it. */
 export type DatabaseRelatedDocument = {

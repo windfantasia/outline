@@ -3304,3 +3304,350 @@ describe("rollups", () => {
     expect(line?.[3].split(", ").sort()).toEqual(["First", "Second"]);
   });
 });
+
+describe("formulas", () => {
+  /**
+   * Creates a database with a number, a checkbox, a text and a date property
+   * and a row that holds 4, true, "Ann" and 5 March.
+   */
+  async function buildFormulas() {
+    const { admin, collection } = await buildDatabase();
+    const create = (
+      name: string,
+      type: DatabasePropertyType,
+      options?: Record<string, unknown>
+    ) =>
+      createProperty(admin, {
+        collectionId: collection.id,
+        name,
+        type,
+        options,
+      });
+    const [amount, done, owner, due] = [
+      await create("Amount", DatabasePropertyType.Number),
+      await create("Done", DatabasePropertyType.Checkbox),
+      await create("Owner", DatabasePropertyType.Text),
+      await create("Due", DatabasePropertyType.Date),
+    ];
+    const row = await buildDocument({
+      title: "Row",
+      teamId: admin.teamId,
+      userId: admin.id,
+      collectionId: collection.id,
+    });
+    await updateValues(admin, row.id, {
+      [amount.id]: 4,
+      [done.id]: true,
+      [owner.id]: "Ann",
+      [due.id]: { start: "2026-03-05" },
+    });
+
+    return {
+      admin,
+      collection,
+      amount,
+      done,
+      owner,
+      due,
+      row,
+      createFormula: (name: string, formula: string, user: User = admin) =>
+        server.post("/api/databaseProperties.create", user, {
+          body: {
+            collectionId: collection.id,
+            name,
+            type: DatabasePropertyType.Formula,
+            options: { formula },
+          },
+        }),
+    };
+  }
+
+  /** Reads the value of a formula of a row through the rows query. */
+  async function formulaOf(
+    user: User,
+    collectionId: string,
+    documentId: string,
+    propertyId: string
+  ) {
+    const res = await server.post("/api/databaseRows.query", user, {
+      body: { collectionId },
+    });
+    expect(res.status).toEqual(200);
+    const { values } = (await res.json()).data;
+    return values.find(
+      (value: { documentId: string; propertyId: string }) =>
+        value.documentId === documentId && value.propertyId === propertyId
+    )?.value;
+  }
+
+  it("should reject a formula that is not valid", async () => {
+    const { createFormula } = await buildFormulas();
+
+    const res = await createFormula("Broken", "1 +");
+    expect(res.status).toEqual(400);
+    expect((await res.json()).message).toContain("position");
+  });
+
+  it("should reject a formula that reads an unknown property", async () => {
+    const { createFormula } = await buildFormulas();
+
+    const res = await createFormula("Unknown", `prop("${randomUUID()}")`);
+    expect(res.status).toEqual(400);
+  });
+
+  it("should accept an empty formula and give it no value", async () => {
+    const { admin, collection, row, createFormula } = await buildFormulas();
+
+    const res = await createFormula("Empty", "");
+    expect(res.status).toEqual(200);
+    const { id } = (await res.json()).data;
+    expect(await formulaOf(admin, collection.id, row.id, id)).toBeNull();
+  });
+
+  it("should reject a formula that reads itself", async () => {
+    const { admin, amount, createFormula } = await buildFormulas();
+    const first = (
+      await (await createFormula("First", `prop("${amount.id}")`)).json()
+    ).data;
+    const second = (
+      await (await createFormula("Second", `prop("${first.id}") + 1`)).json()
+    ).data;
+
+    const res = await server.post("/api/databaseProperties.update", admin, {
+      body: { id: first.id, options: { formula: `prop("${second.id}")` } },
+    });
+    expect(res.status).toEqual(400);
+  });
+
+  it("should reject formulas that read formulas too deep", async () => {
+    const { amount, createFormula } = await buildFormulas();
+    let formula = `prop("${amount.id}")`;
+    let status = 200;
+    for (let i = 0; i <= DatabaseValidation.maxFormulaReferences + 1; i++) {
+      const res = await createFormula(`Level ${i}`, formula);
+      status = res.status;
+      if (status !== 200) {
+        break;
+      }
+      formula = `prop("${(await res.json()).data.id}")`;
+    }
+    expect(status).toEqual(400);
+  });
+
+  it("should calculate from number, checkbox, text and date properties", async () => {
+    const { admin, collection, amount, done, owner, due, row, createFormula } =
+      await buildFormulas();
+    const create = async (name: string, formula: string) =>
+      (await (await createFormula(name, formula)).json()).data;
+    const number = await create("Double", `prop("${amount.id}") * 2`);
+    const text = await create(
+      "Label",
+      `prop("${owner.id}") + " has " + prop("${amount.id}")`
+    );
+    const checkbox = await create("Big", `prop("${amount.id}") > 3`);
+    const flag = await create("Flag", `if(prop("${done.id}"), "done", "open")`);
+    const date = await create("Later", `dateAdd(prop("${due.id}"), 1, "days")`);
+    const title = await create("Title", `upper(prop("title"))`);
+
+    expect(await formulaOf(admin, collection.id, row.id, number.id)).toEqual({
+      kind: "number",
+      value: 8,
+    });
+    expect(await formulaOf(admin, collection.id, row.id, text.id)).toEqual({
+      kind: "text",
+      value: "Ann has 4",
+    });
+    expect(await formulaOf(admin, collection.id, row.id, checkbox.id)).toEqual({
+      kind: "boolean",
+      value: true,
+    });
+    expect(await formulaOf(admin, collection.id, row.id, flag.id)).toEqual({
+      kind: "text",
+      value: "done",
+    });
+    const later = await formulaOf(admin, collection.id, row.id, date.id);
+    expect(later.kind).toEqual("date");
+    expect(later.value.start).toContain("2026-03-06");
+    expect(await formulaOf(admin, collection.id, row.id, title.id)).toEqual({
+      kind: "text",
+      value: "ROW",
+    });
+  });
+
+  it("should list the formulas of a document", async () => {
+    const { admin, amount, row, createFormula } = await buildFormulas();
+    const double = (
+      await (await createFormula("Double", `prop("${amount.id}") * 2`)).json()
+    ).data;
+
+    const res = await server.post("/api/documentProperties.list", admin, {
+      body: { documentId: row.id },
+    });
+    expect(res.status).toEqual(200);
+    const found = (await res.json()).data.find(
+      (value: { propertyId: string }) => value.propertyId === double.id
+    );
+    expect(found.value).toEqual({ kind: "number", value: 8 });
+  });
+
+  it("should calculate a formula that reads a formula", async () => {
+    const { admin, collection, amount, row, createFormula } =
+      await buildFormulas();
+    const first = (
+      await (await createFormula("First", `prop("${amount.id}") + 1`)).json()
+    ).data;
+    const second = (
+      await (await createFormula("Second", `prop("${first.id}") * 10`)).json()
+    ).data;
+
+    expect(await formulaOf(admin, collection.id, row.id, second.id)).toEqual({
+      kind: "number",
+      value: 50,
+    });
+  });
+
+  it("should calculate a formula that reads a rollup", async () => {
+    const { admin, collection } = await buildDatabase();
+    const other = await buildCollection({
+      teamId: admin.teamId,
+      userId: admin.id,
+    });
+    const relation = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Tasks",
+      type: DatabasePropertyType.Relation,
+      options: { relationCollectionId: other.id },
+    });
+    const points = await createProperty(admin, {
+      collectionId: other.id,
+      name: "Points",
+      type: DatabasePropertyType.Number,
+    });
+    const rollup = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Total",
+      type: DatabasePropertyType.Rollup,
+      options: {
+        rollupRelationPropertyId: relation.id,
+        rollupTargetPropertyId: points.id,
+        rollupCalculation: "sum",
+      },
+    });
+    const build = (title: string, collectionId: string) =>
+      buildDocument({
+        title,
+        teamId: admin.teamId,
+        userId: admin.id,
+        collectionId,
+      });
+    const row = await build("Row", collection.id);
+    const task = await build("Task", other.id);
+    await updateValues(admin, task.id, { [points.id]: 6 });
+    await updateValues(admin, row.id, { [relation.id]: [task.id] });
+
+    const res = await server.post("/api/databaseProperties.create", admin, {
+      body: {
+        collectionId: collection.id,
+        name: "Plus one",
+        type: DatabasePropertyType.Formula,
+        options: { formula: `prop("${rollup.id}") + 1` },
+      },
+    });
+    expect(res.status).toEqual(200);
+    const formula = (await res.json()).data;
+
+    expect(await formulaOf(admin, collection.id, row.id, formula.id)).toEqual({
+      kind: "number",
+      value: 7,
+    });
+  });
+
+  it("should give an error value once a property it reads is deleted", async () => {
+    const { admin, collection, amount, row, createFormula } =
+      await buildFormulas();
+    const double = (
+      await (await createFormula("Double", `prop("${amount.id}") * 2`)).json()
+    ).data;
+
+    const deleted = await server.post("/api/databaseProperties.delete", admin, {
+      body: { id: amount.id },
+    });
+    expect(deleted.status).toEqual(200);
+
+    expect(await formulaOf(admin, collection.id, row.id, double.id)).toEqual({
+      kind: "error",
+      message: "Property not found",
+    });
+  });
+
+  it("should not allow values, sorts, filters or rollups on a formula", async () => {
+    const { admin, collection, amount, row, createFormula } =
+      await buildFormulas();
+    const double = (
+      await (await createFormula("Double", `prop("${amount.id}") * 2`)).json()
+    ).data;
+
+    expect(
+      (await updateValues(admin, row.id, { [double.id]: 1 })).status
+    ).toEqual(400);
+    const sorted = await server.post("/api/databaseRows.query", admin, {
+      body: {
+        collectionId: collection.id,
+        sorts: [{ propertyId: double.id, direction: "asc" }],
+      },
+    });
+    expect(sorted.status).toEqual(400);
+    const filtered = await server.post("/api/databaseRows.query", admin, {
+      body: {
+        collectionId: collection.id,
+        filters: [{ propertyId: double.id, operator: "is", value: 8 }],
+      },
+    });
+    expect(filtered.status).toEqual(400);
+
+    const relation = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Self",
+      type: DatabasePropertyType.Relation,
+      options: { relationCollectionId: collection.id },
+    });
+    const rollup = await server.post("/api/databaseProperties.create", admin, {
+      body: {
+        collectionId: collection.id,
+        name: "Rolled",
+        type: DatabasePropertyType.Rollup,
+        options: {
+          rollupRelationPropertyId: relation.id,
+          rollupTargetPropertyId: double.id,
+          rollupCalculation: "count_all",
+        },
+      },
+    });
+    expect(rollup.status).toEqual(400);
+  });
+
+  it("should write formulas as text in an export", async () => {
+    const { admin, collection, amount, done, createFormula } =
+      await buildFormulas();
+    const double = (
+      await (await createFormula("Double", `prop("${amount.id}") * 2`)).json()
+    ).data;
+    const flag = (
+      await (await createFormula("Flag", `prop("${done.id}")`)).json()
+    ).data;
+    const broken = (
+      await (await createFormula("Broken", `prop("${amount.id}") / 0`)).json()
+    ).data;
+
+    const res = await server.post("/api/databaseRows.export", admin, {
+      body: {
+        collectionId: collection.id,
+        propertyIds: [double.id, flag.id, broken.id],
+      },
+    });
+    expect(res.status).toEqual(200);
+    const rows = parseCsv((await res.json()).data.csv);
+    const line = rows.find((r) => r[0] === "Row");
+    expect(line?.slice(1, 4)).toEqual(["8", "true", ""]);
+  });
+});

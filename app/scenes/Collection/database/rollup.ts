@@ -63,7 +63,7 @@ export function selfRelationProperties(
 
 /**
  * Returns the properties of the related collection a rollup can read. The
- * server refuses rollups and relations as targets.
+ * server refuses rollups, formulas and relations as targets.
  *
  * @param properties the properties of the related collection.
  * @returns the properties that can be the target of a rollup.
@@ -74,6 +74,7 @@ export function rollupTargetProperties(
   return properties.filter(
     (property) =>
       property.type !== DatabasePropertyType.Rollup &&
+      property.type !== DatabasePropertyType.Formula &&
       property.type !== DatabasePropertyType.Relation
   );
 }

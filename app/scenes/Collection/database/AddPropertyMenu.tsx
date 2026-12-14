@@ -17,6 +17,7 @@ import {
   uniqueName,
   usePropertyTypes,
 } from "./propertyTypes";
+import { FormulaEditor } from "./FormulaEditor";
 import { RelationSetup } from "./RelationSetup";
 import { RollupSetup } from "./RollupSetup";
 
@@ -75,6 +76,16 @@ export function AddPropertyMenu({
         options: defaultOptionsFor(type, t),
       });
       onCreated?.(id);
+      // A formula is worth nothing until it is written, so the editor opens.
+      const created = database
+        .propertiesFor(collectionId)
+        .find((property) => property.id === id);
+      if (created && type === DatabasePropertyType.Formula) {
+        dialogs.openModal({
+          title: created.name,
+          content: <FormulaEditor property={created} />,
+        });
+      }
     } catch (err) {
       showError(err);
     }

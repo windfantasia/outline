@@ -34,7 +34,8 @@ import Switch from "~/components/Switch";
 import useStores from "~/hooks/useStores";
 import type { DatabaseProperty } from "~/stores/DatabaseStore";
 import { choiceColors, createChoice, statusGroups } from "./cells/choices";
-import { Select, TextButton, showError } from "./common";
+import { TextButton, showError } from "./common";
+import { NumberFormatSelect } from "./NumberFormatSelect";
 import { propertyTypeLabels } from "./propertyTypes";
 import { RollupFields, type RollupConfig } from "./RollupFields";
 
@@ -127,20 +128,10 @@ export function PropertyEditor({ property, onBack }: Props) {
       {property.type === DatabasePropertyType.Number && (
         <Field>
           <Label>{t("Number format")}</Label>
-          <Select
-            value={options.numberFormat ?? "plain"}
-            aria-label={t("Number format")}
-            onChange={(ev) =>
-              void save({
-                ...options,
-                numberFormat: ev.target.value as "plain" | "comma" | "percent",
-              })
-            }
-          >
-            <option value="plain">{t("Number")}</option>
-            <option value="comma">{t("Number with commas")}</option>
-            <option value="percent">{t("Percent")}</option>
-          </Select>
+          <NumberFormatSelect
+            value={options.numberFormat}
+            onChange={(numberFormat) => void save({ ...options, numberFormat })}
+          />
         </Field>
       )}
 

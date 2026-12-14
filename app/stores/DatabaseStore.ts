@@ -1,11 +1,12 @@
 import { action, makeObservable, observable, runInAction } from "mobx";
 import {
   DatabaseFilterOperator,
+  DatabasePropertyType,
   DatabaseRowField,
   type DatabaseCalculation,
   type DatabaseFilterItem,
+  type DatabaseFormulaValue,
   type DatabasePropertyOptions,
-  type DatabasePropertyType,
   type DatabasePropertyValue,
   type DatabaseRelatedDocument,
   type DatabaseRollupValue,
@@ -42,7 +43,11 @@ export type DatabaseView = {
 type PresentedValue = {
   documentId: string;
   propertyId: string;
-  value: DatabasePropertyValue | DatabaseRollupValue | null;
+  value:
+    | DatabasePropertyValue
+    | DatabaseRollupValue
+    | DatabaseFormulaValue
+    | null;
 };
 
 /** The payload of a value change, from the API or a websocket message. */
@@ -76,11 +81,14 @@ type RowTemplateAttrs = {
   templateId?: string | null;
 };
 
-/** Tells a rollup result from a stored value, which never has a kind. */
-const isRollupValue = (
-  value: DatabasePropertyValue | DatabaseRollupValue
-): value is DatabaseRollupValue =>
-  typeof value === "object" && !Array.isArray(value) && "kind" in value;
+/** Tells a computed result from a stored value, which never has a kind. */
+const isComputedValue = (
+  value: PresentedValue["value"]
+): value is DatabaseRollupValue | DatabaseFormulaValue =>
+  typeof value === "object" &&
+  value !== null &&
+  !Array.isArray(value) &&
+  "kind" in value;
 
 const valueKey = (documentId: string, propertyId: string) =>
   `${documentId}:${propertyId}`;
@@ -116,6 +124,17 @@ export default class DatabaseStore {
   /** Rollup results keyed by document and property id. */
   @observable.shallow
   rollups = new Map<string, DatabaseRollupValue>();
+
+  /** Formula results keyed by document and property id. */
+  @observable.shallow
+  formulas = new Map<string, DatabaseFormulaValue>();
+
+  /**
+   * Counts the changes of a formula, which make the results of the rows that
+   * are shown out of date. Lists of rows load again when it changes.
+   */
+  @observable
+  formulaRevision = 0;
 
   /** The documents that relation values refer to, by document id. */
   @observable.shallow
@@ -194,6 +213,20 @@ export default class DatabaseStore {
     propertyId: string
   ): DatabaseRollupValue | undefined {
     return this.rollups.get(valueKey(documentId, propertyId));
+  }
+
+  /**
+   * Returns the result of a formula property of a document.
+   *
+   * @param documentId the document.
+   * @param propertyId the formula property.
+   * @returns the result, or undefined if there is none to show.
+   */
+  getFormula(
+    documentId: string,
+    propertyId: string
+  ): DatabaseFormulaValue | undefined {
+    return this.formulas.get(valueKey(documentId, propertyId));
   }
 
   /**
@@ -471,6 +504,16 @@ export default class DatabaseStore {
       ...attrs,
     });
     this.addProperty(res.data);
+    // The results are calculated by the server, so they come again.
+    if (
+      property.type === DatabasePropertyType.Formula &&
+      attrs.options &&
+      attrs.options.formula !== property.options.formula
+    ) {
+      runInAction(() => {
+        this.formulaRevision++;
+      });
+    }
   }
 
   /**
@@ -691,13 +734,33 @@ export default class DatabaseStore {
 
   @action
   private addValues(values: PresentedValue[]) {
+    const types = new Map<string, DatabasePropertyType>();
+    for (const list of this.properties.values()) {
+      for (const property of list) {
+        types.set(property.id, property.type);
+      }
+    }
     for (const item of values) {
       const key = valueKey(item.documentId, item.propertyId);
       if (item.value === null) {
         this.values.delete(key);
         this.rollups.delete(key);
-      } else if (isRollupValue(item.value)) {
-        this.rollups.set(key, item.value);
+        this.formulas.delete(key);
+      } else if (isComputedValue(item.value)) {
+        // Both kinds of result have a kind, the type of the property tells
+        // them apart. Without the property only a formula can give these.
+        const type = types.get(item.propertyId);
+        const isFormula =
+          type === undefined
+            ? item.value.kind === "text" ||
+              item.value.kind === "boolean" ||
+              item.value.kind === "error"
+            : type === DatabasePropertyType.Formula;
+        if (isFormula) {
+          this.formulas.set(key, item.value as DatabaseFormulaValue);
+        } else {
+          this.rollups.set(key, item.value as DatabaseRollupValue);
+        }
       } else {
         this.values.set(key, item.value);
       }

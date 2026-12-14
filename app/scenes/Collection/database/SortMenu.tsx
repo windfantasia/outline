@@ -43,6 +43,7 @@ const unsortableTypes = new Set<DatabasePropertyType>([
   DatabasePropertyType.UpdatedBy,
   DatabasePropertyType.File,
   DatabasePropertyType.Rollup,
+  DatabasePropertyType.Formula,
 ]);
 
 /**

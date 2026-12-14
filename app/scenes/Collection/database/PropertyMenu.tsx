@@ -28,6 +28,7 @@ import {
 import useStores from "~/hooks/useStores";
 import type { DatabaseProperty } from "~/stores/DatabaseStore";
 import { showError } from "./common";
+import { FormulaEditor } from "./FormulaEditor";
 import { PropertyEditor } from "./PropertyEditor";
 
 /** The types of property that rows cannot be sorted by. */
@@ -39,6 +40,7 @@ const unsortableTypes = new Set<DatabasePropertyType>([
   DatabasePropertyType.UpdatedBy,
   DatabasePropertyType.File,
   DatabasePropertyType.Rollup,
+  DatabasePropertyType.Formula,
 ]);
 
 type Props = {
@@ -97,6 +99,18 @@ export function PropertyMenu({
   };
 
   const close = () => onOpenChange(false);
+
+  const handleEdit = () => {
+    if (property.type === DatabasePropertyType.Formula) {
+      close();
+      dialogs.openModal({
+        title: property.name,
+        content: <FormulaEditor property={property} />,
+      });
+      return;
+    }
+    setEditing(true);
+  };
 
   const handleDelete = () => {
     close();
@@ -158,9 +172,7 @@ export function PropertyMenu({
                 }
               }}
             />
-            {item(t("Edit property"), <EditIcon size={20} />, () =>
-              setEditing(true)
-            )}
+            {item(t("Edit property"), <EditIcon size={20} />, handleEdit)}
             {!unsortableTypes.has(property.type) && (
               <>
                 {item(
@@ -182,6 +194,7 @@ export function PropertyMenu({
               </>
             )}
             {property.type !== DatabasePropertyType.Rollup &&
+              property.type !== DatabasePropertyType.Formula &&
               item(t("Filter"), <SearchIcon size={20} />, () => {
                 onFilter();
                 close();

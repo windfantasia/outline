@@ -52,6 +52,7 @@ type RollupConfig = {
 const unreadableTypes = new Set<DatabasePropertyType>([
   DatabasePropertyType.Rollup,
   DatabasePropertyType.Relation,
+  DatabasePropertyType.Formula,
 ]);
 
 /** The fields of a document that computed properties are read from. */

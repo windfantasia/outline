@@ -39,6 +39,8 @@ export default function useAllRows(
   const [version, setVersion] = useState(0);
   const request = useRef(0);
   const key = JSON.stringify(query);
+  // Results of formulas are calculated again when a formula changes.
+  const formulaRevision = database.formulaRevision;
 
   useEffect(() => {
     if (!enabled) {
@@ -71,7 +73,7 @@ export default function useAllRows(
     }
 
     void load();
-  }, [database, collectionId, key, enabled, version]);
+  }, [database, collectionId, key, enabled, version, formulaRevision]);
 
   const addRow = useCallback(
     (id: string) => setRowIds((ids) => (ids.includes(id) ? ids : [...ids, id])),

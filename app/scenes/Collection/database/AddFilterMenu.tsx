@@ -95,6 +95,7 @@ export function AddFilterMenu({
           .filter(
             (property) =>
               property.type !== DatabasePropertyType.Rollup &&
+              property.type !== DatabasePropertyType.Formula &&
               matches(property.name)
           )
           .map((property) => (

@@ -692,3 +692,52 @@ describe("DatabasePropertyHelper", () => {
     });
   });
 });
+
+describe("formula property", () => {
+  it("should be computed and read only", () => {
+    expect(
+      DatabasePropertyHelper.isComputed(DatabasePropertyType.Formula)
+    ).toBe(true);
+    expect(() =>
+      DatabasePropertyHelper.normalize(DatabasePropertyType.Formula, {}, "x")
+    ).toThrow("read only");
+  });
+
+  it("should only count rows of a formula column", () => {
+    expect(
+      DatabasePropertyHelper.calculationsFor(DatabasePropertyType.Formula)
+    ).toEqual([DatabaseCalculation.CountAll]);
+  });
+
+  it("should keep the formula and the number format", () => {
+    expect(
+      DatabasePropertyHelper.normalizeOptions(DatabasePropertyType.Formula, {
+        formula: 'prop("title")',
+        numberFormat: "comma",
+        includeTime: true,
+      })
+    ).toEqual({ formula: 'prop("title")', numberFormat: "comma" });
+    expect(
+      DatabasePropertyHelper.normalizeOptions(DatabasePropertyType.Formula, {})
+    ).toEqual({ numberFormat: "plain" });
+  });
+
+  it("should reject a formula that is too long or not a string", () => {
+    expect(() =>
+      DatabasePropertyHelper.normalizeOptions(DatabasePropertyType.Formula, {
+        formula: "1".repeat(DatabaseValidation.maxFormulaLength + 1),
+      })
+    ).toThrow("characters or less");
+    expect(() =>
+      DatabasePropertyHelper.normalizeOptions(DatabasePropertyType.Formula, {
+        formula: 1 as unknown as string,
+      })
+    ).toThrow("string");
+  });
+
+  it("should limit formulas", () => {
+    expect(DatabaseValidation.maxFormulaLength).toBe(2000);
+    expect(DatabaseValidation.maxFormulaDepth).toBe(50);
+    expect(DatabaseValidation.maxFormulaReferences).toBe(10);
+  });
+});

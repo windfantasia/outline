@@ -144,6 +144,8 @@ const TableView = observer(function TableView_({
   );
 
   const queryKey = JSON.stringify([filters, filterOperator, sorts]);
+  // Results of formulas are calculated again when a formula changes.
+  const formulaRevision = database.formulaRevision;
 
   const fetchRows = useCallback(
     async (offset: number) => {
@@ -168,7 +170,7 @@ const TableView = observer(function TableView_({
     },
     // The query key stands in for the filters and sorts it is built from.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
-    [database, collectionId, queryKey]
+    [database, collectionId, queryKey, formulaRevision]
   );
 
   useEffect(() => {

@@ -38,6 +38,7 @@ const PropertyOptionsSchema = z.object({
   relatedPropertyId: z.uuid().optional(),
   rollupRelationPropertyId: z.uuid().optional(),
   rollupTargetPropertyId: z.union([z.literal("title"), z.uuid()]).optional(),
+  formula: z.string().max(DatabaseValidation.maxFormulaLength).optional(),
   rollupCalculation: z
     .union([z.literal("show_original"), z.enum(DatabaseCalculation)])
     .optional(),
