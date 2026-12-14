@@ -2371,5 +2371,7 @@
   "Reads a text as a date": "글을 날짜로 읽습니다",
   "Copy link to view": "보기 링크 복사",
   "Link copied": "링크가 복사되었습니다",
-  "You do not have access to this database": "이 데이터베이스에 접근할 수 없습니다"
+  "You do not have access to this database": "이 데이터베이스에 접근할 수 없습니다",
+  "1 file": "파일 1개",
+  "1 rule": "규칙 1개"
 }

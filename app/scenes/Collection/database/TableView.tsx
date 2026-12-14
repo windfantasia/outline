@@ -886,6 +886,7 @@ const Scroll = styled.div`
 `;
 
 const Table = styled.table`
+  --database-number-align: right;
   border-collapse: collapse;
   min-width: 100%;
   table-layout: fixed;

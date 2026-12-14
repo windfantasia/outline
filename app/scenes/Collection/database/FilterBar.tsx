@@ -118,7 +118,11 @@ export function FilterBar({
       <PopoverTrigger>
         <Chip type="button">
           <span>
-            {t("{{count}} rules", { count: countConditions(group.filters) })}
+            {countConditions(group.filters) === 1
+              ? t("1 rule")
+              : t("{{count}} rules", {
+                  count: countConditions(group.filters),
+                })}
           </span>
           <CaretDownIcon size={16} />
         </Chip>

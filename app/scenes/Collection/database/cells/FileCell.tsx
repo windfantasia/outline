@@ -64,7 +64,9 @@ export const FileCell = observer(function FileCell_({
   if (compact) {
     return files.length === 0 ? null : (
       <CellButton $editable={false}>
-        {t("{{count}} files", { count: files.length })}
+        {files.length === 1
+          ? t("1 file")
+          : t("{{count}} files", { count: files.length })}
       </CellButton>
     );
   }
@@ -115,7 +117,9 @@ export const FileCell = observer(function FileCell_({
             id: attachment.id,
             name: attachment.name,
             contentType: attachment.contentType,
-            size: attachment.size,
+            // The size of an attachment is a big integer, which the API
+            // returns as a string.
+            size: Number(attachment.size),
           },
         ]);
       } catch (err) {

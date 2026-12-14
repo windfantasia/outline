@@ -121,7 +121,7 @@ export const RowPeek = observer(function RowPeek_({
         {document ? (
           <>
             <PeekTitle
-              key={document.id}
+              key={`title:${document.id}`}
               id={document.id}
               title={document.title}
               readOnly={!canUpdate}
@@ -130,7 +130,7 @@ export const RowPeek = observer(function RowPeek_({
             <DocumentProperties document={document} />
             {loadedId === rowId && document.data && (
               <Editor
-                key={document.id}
+                key={`editor:${document.id}`}
                 id={document.id}
                 value={document.data}
                 defaultValue={document.data}

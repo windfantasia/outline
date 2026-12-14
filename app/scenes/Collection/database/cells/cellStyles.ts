@@ -1,7 +1,11 @@
 import styled from "styled-components";
 import { s } from "@shared/styles";
 
-/** The clickable area of a value that is displayed, and edited when clicked. */
+/**
+ * The clickable area of a value that is displayed, and edited when clicked. A
+ * number is aligned to the right only in a table, which sets
+ * `--database-number-align`, and to the left in a list of properties.
+ */
 export const CellButton = styled.div<{
   $number?: boolean;
   $editable: boolean;
@@ -13,7 +17,8 @@ export const CellButton = styled.div<{
   font-size: 14px;
   line-height: 20px;
   color: ${s("text")};
-  text-align: ${(props) => (props.$number ? "right" : "left")};
+  text-align: ${(props) =>
+    props.$number ? "var(--database-number-align, left)" : "left"};
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -42,7 +47,8 @@ export const CellInput = styled.input<{ $number?: boolean }>`
   background: ${s("backgroundSecondary")};
   color: ${s("text")};
   font-size: 14px;
-  text-align: ${(props) => (props.$number ? "right" : "left")};
+  text-align: ${(props) =>
+    props.$number ? "var(--database-number-align, left)" : "left"};
 `;
 
 export const Chips = styled.div`
