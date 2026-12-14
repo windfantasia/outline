@@ -23,8 +23,9 @@ export const maxRows = 1000;
  * @param collectionId the collection to load rows of.
  * @param query the filters, sorts and period rows must match.
  * @param enabled whether to load, false while the view is not ready.
- * @returns the ids of the rows in order, whether the limit was reached, and
- * a function to add a row that was just created.
+ * @returns the ids of the rows in order, whether the limit was reached, a
+ * function to add a row that was just created, one to drop a row that was
+ * deleted, and one to load the rows again.
  */
 export default function useAllRows(
   collectionId: string,
@@ -34,6 +35,7 @@ export default function useAllRows(
   const { database } = useStores();
   const [rowIds, setRowIds] = useState<string[]>([]);
   const [truncated, setTruncated] = useState(false);
+  const [version, setVersion] = useState(0);
   const request = useRef(0);
   const key = JSON.stringify(query);
 
@@ -68,12 +70,19 @@ export default function useAllRows(
     }
 
     void load();
-  }, [database, collectionId, key, enabled]);
+  }, [database, collectionId, key, enabled, version]);
 
   const addRow = useCallback(
     (id: string) => setRowIds((ids) => (ids.includes(id) ? ids : [...ids, id])),
     []
   );
 
-  return { rowIds, truncated, addRow };
+  const removeRow = useCallback(
+    (id: string) => setRowIds((ids) => ids.filter((other) => other !== id)),
+    []
+  );
+
+  const reload = useCallback(() => setVersion((value) => value + 1), []);
+
+  return { rowIds, truncated, addRow, removeRow, reload };
 }

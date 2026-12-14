@@ -7,6 +7,7 @@ import {
   DatabasePropertyType,
   DatabaseRowField,
   type DatabaseFilter,
+  type DatabaseFilterGroup,
   type DatabaseFilterItem,
   type DatabaseSort,
 } from "@shared/types";
@@ -346,16 +347,38 @@ export function skipMissingProperties(
   items: DatabaseFilterItem[],
   properties: Properties
 ): DatabaseFilterItem[] {
-  const exists = (filter: DatabaseFilter) =>
-    !filter.propertyId || properties.has(filter.propertyId);
-
   return items.flatMap<DatabaseFilterItem>((item) => {
     if (!DatabasePropertyHelper.isFilterGroup(item)) {
-      return exists(item) ? [item] : [];
+      return !item.propertyId || properties.has(item.propertyId) ? [item] : [];
     }
-    const filters = item.filters.filter(exists);
+    const filters = skipMissingProperties(item.filters, properties);
     return filters.length ? [{ ...item, filters }] : [];
   });
+}
+
+/**
+ * Builds the parenthesized condition of a group, whose filters can be groups
+ * themselves.
+ *
+ * @param group the group of filters.
+ * @param properties the properties of the collection, by id.
+ * @returns the SQL condition, or undefined if the group has no conditions.
+ * @throws ValidationError if a filter is not valid for its property.
+ */
+function groupCondition(
+  group: DatabaseFilterGroup,
+  properties: Properties
+): string | undefined {
+  const parts = group.filters.flatMap((item) => {
+    if (!DatabasePropertyHelper.isFilterGroup(item)) {
+      return [filterCondition(item, properties)];
+    }
+    const condition = groupCondition(item, properties);
+    return condition ? [condition] : [];
+  });
+  return parts.length
+    ? `(${parts.join(group.operator === "or" ? " OR " : " AND ")})`
+    : undefined;
 }
 
 /**
@@ -364,7 +387,8 @@ export function skipMissingProperties(
  * combined with AND.
  *
  * A group becomes a single parenthesized condition that joins its filters
- * with the operator of the group, and empty groups are skipped. When the top
+ * with the operator of the group, nested groups are handled the same way, and
+ * empty groups are skipped. When the top
  * level operator is "or", all conditions are joined into one condition.
  *
  * @param filters the filters and groups of filters to apply.
@@ -382,13 +406,8 @@ export function buildFilterConditions(
     if (!DatabasePropertyHelper.isFilterGroup(item)) {
       return [filterCondition(item, properties)];
     }
-    if (!item.filters.length) {
-      return [];
-    }
-    const parts = item.filters.map((filter) =>
-      filterCondition(filter, properties)
-    );
-    return [`(${parts.join(item.operator === "or" ? " OR " : " AND ")})`];
+    const condition = groupCondition(item, properties);
+    return condition ? [condition] : [];
   });
 
   if (!conditions.length) {

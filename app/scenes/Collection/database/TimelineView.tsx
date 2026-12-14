@@ -15,13 +15,7 @@ import { DatabasePropertyHelper } from "@shared/utils/DatabasePropertyHelper";
 import usePolicy from "~/hooks/usePolicy";
 import useStores from "~/hooks/useStores";
 import { daysOf, shiftDays, toDay } from "./calendarDates";
-import {
-  Message,
-  Select,
-  TextButton,
-  showError,
-  type ViewProps,
-} from "./common";
+import { Message, TextButton, showError, type ViewProps } from "./common";
 import {
   dateToX,
   dayWidths,
@@ -79,8 +73,7 @@ const TimelineView = observer(function TimelineView_({
     x: number;
     y: number;
   }>();
-  const [chosenZoom, setChosenZoom] = useState<Zoom | undefined>();
-  const zoom = chosenZoom ?? view.config.timeline?.zoom ?? "week";
+  const zoom = view.config.timeline?.zoom ?? "week";
 
   const dates = properties.filter(
     (property) => property.type === DatabasePropertyType.Date
@@ -191,20 +184,6 @@ const TimelineView = observer(function TimelineView_({
       </Message>
     );
   }
-
-  const handleZoom = (next: Zoom) => {
-    setChosenZoom(next);
-    if (can.update) {
-      database
-        .updateView(view, {
-          config: {
-            ...view.config,
-            timeline: { ...view.config.timeline, zoom: next },
-          },
-        })
-        .catch(showError);
-    }
-  };
 
   const predecessorsOf = (id: string): string[] => {
     const value = dependencyProperty
@@ -426,29 +405,9 @@ const TimelineView = observer(function TimelineView_({
       ?.color;
   };
 
-  const zoomLabels: Record<Zoom, string> = {
-    day: t("Day"),
-    week: t("Week"),
-    month: t("Month"),
-    quarter: t("Quarter"),
-  };
-
   return (
     <>
       <Bar>
-        <label>
-          {t("Zoom")}{" "}
-          <Select
-            value={zoom}
-            onChange={(ev) => handleZoom(ev.target.value as Zoom)}
-          >
-            {(Object.keys(zoomLabels) as Zoom[]).map((value) => (
-              <option key={value} value={value}>
-                {zoomLabels[value]}
-              </option>
-            ))}
-          </Select>
-        </label>
         <TextButton type="button" onClick={scrollToToday}>
           {t("Today")}
         </TextButton>

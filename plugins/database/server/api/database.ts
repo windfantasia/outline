@@ -1,7 +1,8 @@
 import Router from "@koa/router";
 import fractionalIndex from "fractional-index";
 import type { Transaction, WhereOptions } from "sequelize";
-import { Op, Sequelize } from "sequelize";
+import { Op, QueryTypes, Sequelize } from "sequelize";
+import type { Fn, Literal } from "sequelize/types/utils";
 import {
   DatabaseCalculation,
   DatabasePropertyType,
@@ -486,23 +487,68 @@ async function calculateColumn(
     return total;
   }
 
+  const { type } = property;
+  const isTime =
+    type === DatabasePropertyType.CreatedTime ||
+    type === DatabasePropertyType.UpdatedTime;
+  const isDate = type === DatabasePropertyType.Date;
+  // Types whose value is a list of ids, a count of values counts each id.
+  const holdsIds =
+    type === DatabasePropertyType.MultiSelect ||
+    type === DatabasePropertyType.Person ||
+    type === DatabasePropertyType.Relation;
+  // Types whose distinct values are compared by the ids they hold.
+  const comparesIds =
+    holdsIds ||
+    type === DatabasePropertyType.Select ||
+    type === DatabasePropertyType.Status;
+
   const where = { documentId: documentIds, propertyId: property.id };
-  const aggregate = async (
-    fn: "SUM" | "AVG" | "MIN" | "MAX",
-    column: string
-  ) => {
+  const percent = (part: number) =>
+    total ? Math.round((part / total) * 1000) / 10 : null;
+  const aggregate = async (expression: Literal | Fn) => {
     if (!total) {
       return null;
     }
     const row = await DocumentPropertyValue.findOne({
-      attributes: [[Sequelize.fn(fn, Sequelize.col(column)), "result"]],
+      attributes: [[expression, "result"]],
       where,
       raw: true,
     });
     const result = (row as { result?: unknown } | null)?.result;
     return result === null || result === undefined ? null : result;
   };
-  const countValues = async () =>
+  const fnOf = (fn: "SUM" | "AVG" | "MIN" | "MAX", column: string) =>
+    Sequelize.fn(fn, Sequelize.col(column));
+  // The earliest and latest moments of the documents, for computed times.
+  const documentTimes = async () => {
+    const column =
+      type === DatabasePropertyType.CreatedTime ? "createdAt" : "updatedAt";
+    // The ids were already filtered by the rows query, so the default scope
+    // and its joins are not needed and would make the column ambiguous.
+    const qualified = `document.${column}`;
+    const row = await Document.unscoped().findOne({
+      attributes: [
+        [Sequelize.fn("MIN", Sequelize.col(qualified)), "min"],
+        [Sequelize.fn("MAX", Sequelize.col(qualified)), "max"],
+      ],
+      where: { id: documentIds },
+      raw: true,
+    });
+    const { min, max } = (row ?? {}) as {
+      min?: Date | null;
+      max?: Date | null;
+    };
+    return {
+      min: min ? new Date(min) : null,
+      max: max ? new Date(max) : null,
+    };
+  };
+  const daysBetween = (start: Date | null, end: Date | null) =>
+    start && end
+      ? Math.round((end.getTime() - start.getTime()) / 86_400_000)
+      : null;
+  const countWithValue = async () =>
     total
       ? DocumentPropertyValue.count({
           where,
@@ -510,44 +556,134 @@ async function calculateColumn(
           col: "documentId",
         })
       : 0;
+  const countChecked = async () =>
+    total
+      ? DocumentPropertyValue.count({
+          where: { ...where, valueBoolean: true },
+          distinct: true,
+          col: "documentId",
+        })
+      : 0;
 
   switch (calculation) {
-    case DatabaseCalculation.CountValues:
-      return countValues();
+    case DatabaseCalculation.CountValues: {
+      if (!holdsIds) {
+        return countWithValue();
+      }
+      const sum = await aggregate(
+        Sequelize.literal('SUM(COALESCE(cardinality("valueIds"), 0))')
+      );
+      return sum === null ? 0 : Number(sum);
+    }
+    case DatabaseCalculation.CountUnique: {
+      if (!total) {
+        return 0;
+      }
+      if (comparesIds) {
+        const [row] = await sequelize.query<{ count: string }>(
+          `SELECT COUNT(DISTINCT "id") AS "count" FROM (
+            SELECT unnest("valueIds") AS "id" FROM "${DocumentPropertyValue.tableName}"
+            WHERE "propertyId" = :propertyId AND "documentId" IN (:documentIds)
+          ) AS "ids"`,
+          {
+            replacements: { propertyId: property.id, documentIds },
+            type: QueryTypes.SELECT,
+          }
+        );
+        return Number(row?.count ?? 0);
+      }
+      if (isDate) {
+        const result = await aggregate(
+          Sequelize.literal(
+            'COUNT(DISTINCT ("valueDateStart", "valueDateEnd"))'
+          )
+        );
+        return Number(result ?? 0);
+      }
+      const column =
+        type === DatabasePropertyType.Number ||
+        type === DatabasePropertyType.UniqueId
+          ? "valueNumber"
+          : "valueText";
+      return DocumentPropertyValue.count({
+        where,
+        distinct: true,
+        col: column,
+      });
+    }
     case DatabaseCalculation.CountEmpty:
-      return total - (await countValues());
+      return total - (await countWithValue());
+    case DatabaseCalculation.CountNotEmpty:
+      return countWithValue();
+    case DatabaseCalculation.PercentEmpty:
+      return percent(total - (await countWithValue()));
+    case DatabaseCalculation.PercentNotEmpty:
+      return percent(await countWithValue());
     case DatabaseCalculation.Sum:
     case DatabaseCalculation.Average: {
       const result = await aggregate(
-        calculation === DatabaseCalculation.Sum ? "SUM" : "AVG",
-        "valueNumber"
+        fnOf(
+          calculation === DatabaseCalculation.Sum ? "SUM" : "AVG",
+          "valueNumber"
+        )
+      );
+      return result === null ? null : Number(result);
+    }
+    case DatabaseCalculation.Median: {
+      const result = await aggregate(
+        Sequelize.literal(
+          'percentile_cont(0.5) WITHIN GROUP (ORDER BY "valueNumber")'
+        )
       );
       return result === null ? null : Number(result);
     }
     case DatabaseCalculation.Min:
     case DatabaseCalculation.Max: {
       const isMin = calculation === DatabaseCalculation.Min;
-      if (property.type === DatabasePropertyType.Date) {
+      if (isTime) {
+        const times = await documentTimes();
+        const time = isMin ? times.min : times.max;
+        return time ? time.toISOString() : null;
+      }
+      if (isDate) {
         const result = await aggregate(
-          isMin ? "MIN" : "MAX",
-          isMin ? "valueDateStart" : "valueDateEnd"
+          fnOf(isMin ? "MIN" : "MAX", isMin ? "valueDateStart" : "valueDateEnd")
         );
         return result === null ? null : new Date(result as Date).toISOString();
       }
-      const result = await aggregate(isMin ? "MIN" : "MAX", "valueNumber");
+      const result = await aggregate(
+        fnOf(isMin ? "MIN" : "MAX", "valueNumber")
+      );
       return result === null ? null : Number(result);
     }
-    case DatabaseCalculation.PercentChecked: {
-      if (!total) {
-        return null;
+    case DatabaseCalculation.Range: {
+      if (isTime) {
+        const times = await documentTimes();
+        return daysBetween(times.min, times.max);
       }
-      const checked = await DocumentPropertyValue.count({
-        where: { ...where, valueBoolean: true },
-        distinct: true,
-        col: "documentId",
-      });
-      return Math.round((checked / total) * 1000) / 10;
+      if (isDate) {
+        const [start, end] = await Promise.all([
+          aggregate(fnOf("MIN", "valueDateStart")),
+          aggregate(fnOf("MAX", "valueDateEnd")),
+        ]);
+        return daysBetween(
+          start === null ? null : new Date(start as Date),
+          end === null ? null : new Date(end as Date)
+        );
+      }
+      const result = await aggregate(
+        Sequelize.literal('MAX("valueNumber") - MIN("valueNumber")')
+      );
+      return result === null ? null : Number(result);
     }
+    case DatabaseCalculation.Checked:
+      return countChecked();
+    case DatabaseCalculation.Unchecked:
+      return total - (await countChecked());
+    case DatabaseCalculation.PercentChecked:
+      return percent(await countChecked());
+    case DatabaseCalculation.PercentUnchecked:
+      return percent(total - (await countChecked()));
     default:
       return null;
   }

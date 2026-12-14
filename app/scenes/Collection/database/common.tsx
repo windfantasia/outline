@@ -73,3 +73,25 @@ export const Message = styled.p`
   color: ${s("textTertiary")};
   font-size: 14px;
 `;
+
+/** A button of the toolbar of a database, highlighted while it has an effect. */
+export const ToolbarButton = styled.button<{ $active?: boolean }>`
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: ${(props) =>
+    props.$active ? s("backgroundSecondary") : "transparent"};
+  color: ${(props) => (props.$active ? s("accent") : s("textTertiary"))};
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: var(--pointer);
+
+  &:hover,
+  &[data-state="open"] {
+    color: ${(props) => (props.$active ? s("accent") : s("text"))};
+    background: ${s("backgroundSecondary")};
+  }
+`;

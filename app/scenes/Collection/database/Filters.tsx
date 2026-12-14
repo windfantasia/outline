@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import styled from "styled-components";
 import { s } from "@shared/styles";
@@ -6,243 +7,27 @@ import {
   DatabasePropertyType,
   DatabaseRowField,
   type DatabaseFilter,
-  type DatabaseFilterItem,
-  type DatabaseViewConfig,
 } from "@shared/types";
-import { DatabasePropertyHelper } from "@shared/utils/DatabasePropertyHelper";
-import type { DatabaseProperty } from "~/stores/DatabaseStore";
+import { InputSelect, type Option } from "~/components/InputSelect";
 import useStores from "~/hooks/useStores";
-import { HeaderButton, Select, TextButton } from "./common";
-import {
-  addFilter,
-  addGroup,
-  newFilter,
-  removeFilter,
-  removeGroup,
-  setGroupOperator,
-  updateFilter,
-  type FilterJoin,
-} from "./filterTree";
+import type { DatabaseProperty } from "~/stores/DatabaseStore";
+import { needsValue, newFilterFor, operatorsFor } from "./filterOperators";
 
-/** The operators offered for each type of property. */
-const operatorsFor = (type: DatabasePropertyType | "title") => {
-  const O = DatabaseFilterOperator;
-  switch (type) {
-    case "title":
-      return [O.Contains, O.Is, O.IsNot];
-    case DatabasePropertyType.Number:
-      return [
-        O.Is,
-        O.IsNot,
-        O.GreaterThan,
-        O.LessThan,
-        O.IsEmpty,
-        O.IsNotEmpty,
-      ];
-    case DatabasePropertyType.Checkbox:
-      return [O.Is];
-    case DatabasePropertyType.UniqueId:
-      return [
-        O.Is,
-        O.IsNot,
-        O.GreaterThan,
-        O.LessThan,
-        O.IsEmpty,
-        O.IsNotEmpty,
-      ];
-    case DatabasePropertyType.Date:
-      return [O.Is, O.Before, O.After, O.IsEmpty, O.IsNotEmpty];
-    case DatabasePropertyType.CreatedTime:
-    case DatabasePropertyType.UpdatedTime:
-      return [O.Is, O.Before, O.After];
-    case DatabasePropertyType.CreatedBy:
-    case DatabasePropertyType.UpdatedBy:
-      return [O.Is, O.IsNot];
-    case DatabasePropertyType.Select:
-    case DatabasePropertyType.Status:
-    case DatabasePropertyType.MultiSelect:
-    case DatabasePropertyType.Person:
-    case DatabasePropertyType.Relation:
-      return [O.Is, O.IsNot, O.IsEmpty, O.IsNotEmpty];
-    default:
-      return [O.Contains, O.Is, O.IsNot, O.IsEmpty, O.IsNotEmpty];
-  }
-};
+/** The types of property whose value is picked from a list of choices. */
+const choiceTypes = new Set<DatabasePropertyType>([
+  DatabasePropertyType.Select,
+  DatabasePropertyType.MultiSelect,
+  DatabasePropertyType.Status,
+  DatabasePropertyType.Person,
+  DatabasePropertyType.CreatedBy,
+  DatabasePropertyType.UpdatedBy,
+  DatabasePropertyType.Relation,
+]);
 
-type FiltersProps = {
-  /** The filters and groups of the view. */
-  filters: DatabaseFilterItem[];
-  /** How the top level filters are combined, "and" when unset. */
-  filterOperator?: FilterJoin;
-  /** The properties of the collection. */
-  properties: DatabaseProperty[];
-  /** Whether the user may only look at the filters. */
-  readOnly: boolean;
-  /** Called with the part of the view configuration that changed. */
-  onChange: (config: DatabaseViewConfig) => void;
-};
-
-/** Edits the filters of a view: conditions, and groups of conditions. */
-export function Filters({
-  filters,
-  filterOperator,
-  properties,
-  readOnly,
-  onChange,
-}: FiltersProps) {
+/** @returns the text of each filter operator. */
+export function useOperatorLabels(): Record<DatabaseFilterOperator, string> {
   const { t } = useTranslation();
-
-  if (filters.length === 0) {
-    return null;
-  }
-
-  const row = (filter: DatabaseFilter, index: number, groupIndex?: number) => (
-    <FilterRow
-      key={index}
-      filter={filter}
-      properties={properties}
-      readOnly={readOnly}
-      onChange={(next) =>
-        onChange({ filters: updateFilter(filters, index, next, groupIndex) })
-      }
-      onRemove={() =>
-        onChange({ filters: removeFilter(filters, index, groupIndex) })
-      }
-    />
-  );
-
-  return (
-    <FilterList>
-      {filters.length > 1 && (
-        <JoinSelect
-          value={filterOperator ?? "and"}
-          readOnly={readOnly}
-          onChange={(next) => onChange({ filterOperator: next })}
-        />
-      )}
-      {filters.map((item, index) => {
-        if (!DatabasePropertyHelper.isFilterGroup(item)) {
-          return row(item, index);
-        }
-        return (
-          <GroupBox key={index}>
-            <FilterLine>
-              <JoinSelect
-                value={item.operator}
-                readOnly={readOnly}
-                onChange={(next) =>
-                  onChange({ filters: setGroupOperator(filters, index, next) })
-                }
-              />
-              {!readOnly && (
-                <HeaderButton
-                  type="button"
-                  aria-label={t("Remove")}
-                  onClick={() =>
-                    onChange({ filters: removeGroup(filters, index) })
-                  }
-                >
-                  ×
-                </HeaderButton>
-              )}
-            </FilterLine>
-            {item.filters.map((filter, i) => row(filter, i, index))}
-            {!readOnly && (
-              <div>
-                <TextButton
-                  type="button"
-                  onClick={() =>
-                    onChange({
-                      filters: addFilter(filters, newFilter(), index),
-                    })
-                  }
-                >
-                  + {t("Filter")}
-                </TextButton>
-              </div>
-            )}
-          </GroupBox>
-        );
-      })}
-    </FilterList>
-  );
-}
-
-type AddFilterButtonsProps = {
-  /** The filters and groups of the view. */
-  filters: DatabaseFilterItem[];
-  /** Called with the part of the view configuration that changed. */
-  onChange: (config: DatabaseViewConfig) => void;
-};
-
-/** Buttons that add a condition, or a group of conditions, to the view. */
-export function AddFilterButtons({ filters, onChange }: AddFilterButtonsProps) {
-  const { t } = useTranslation();
-  return (
-    <>
-      <TextButton
-        type="button"
-        onClick={() => onChange({ filters: addFilter(filters, newFilter()) })}
-      >
-        + {t("Filter")}
-      </TextButton>
-      <TextButton
-        type="button"
-        onClick={() => onChange({ filters: addGroup(filters) })}
-      >
-        {t("+ Filter group")}
-      </TextButton>
-    </>
-  );
-}
-
-type JoinSelectProps = {
-  value: FilterJoin;
-  readOnly: boolean;
-  onChange: (value: FilterJoin) => void;
-};
-
-/** Chooses whether all, or any, of a set of conditions must match. */
-function JoinSelect({ value, readOnly, onChange }: JoinSelectProps) {
-  const { t } = useTranslation();
-  return (
-    <Select
-      value={value}
-      disabled={readOnly}
-      onChange={(ev) => onChange(ev.target.value as FilterJoin)}
-    >
-      <option value="and">{t("All conditions")}</option>
-      <option value="or">{t("Any condition")}</option>
-    </Select>
-  );
-}
-
-type FilterRowProps = {
-  filter: DatabaseFilter;
-  properties: DatabaseProperty[];
-  readOnly: boolean;
-  onChange: (filter: DatabaseFilter) => void;
-  onRemove: () => void;
-};
-
-/** Edits one filter: what it applies to, the comparison and the value. */
-function FilterRow({
-  filter,
-  properties,
-  readOnly,
-  onChange,
-  onRemove,
-}: FilterRowProps) {
-  const { t } = useTranslation();
-  const { users, documents } = useStores();
-  const property = properties.find((item) => item.id === filter.propertyId);
-  const type = property?.type ?? "title";
-  const operators = operatorsFor(type);
-  const needsValue =
-    filter.operator !== DatabaseFilterOperator.IsEmpty &&
-    filter.operator !== DatabaseFilterOperator.IsNotEmpty;
-
-  const operatorLabels: Record<DatabaseFilterOperator, string> = {
+  return {
     [DatabaseFilterOperator.Is]: t("is"),
     [DatabaseFilterOperator.IsNot]: t("is not"),
     [DatabaseFilterOperator.Contains]: t("contains"),
@@ -254,182 +39,319 @@ function FilterRow({
     [DatabaseFilterOperator.After]: t("is after"),
     [DatabaseFilterOperator.Within]: t("is within"),
   };
+}
 
-  const choices =
-    type === DatabasePropertyType.Relation && property
-      ? documents.inCollection(property.collectionId).map((document) => ({
-          id: document.id,
-          name: document.title || t("Untitled"),
-        }))
-      : type === DatabasePropertyType.Person
-        ? users.orderedData.map((user) => ({ id: user.id, name: user.name }))
-        : type === DatabasePropertyType.CreatedBy ||
-            type === DatabasePropertyType.UpdatedBy
-          ? users.orderedData.map((user) => ({ id: user.id, name: user.name }))
-          : (property?.options.choices ?? []);
+/**
+ * Finds what a filter on a property can be set to, for the properties whose
+ * value is picked from a list.
+ *
+ * @returns a function that returns the choices for a property.
+ */
+function useChoices() {
+  const { t } = useTranslation();
+  const { users, documents } = useStores();
+
+  return (property: DatabaseProperty | undefined) => {
+    if (!property) {
+      return [];
+    }
+    if (property.type === DatabasePropertyType.Relation) {
+      return documents.inCollection(property.collectionId).map((document) => ({
+        id: document.id,
+        name: document.title || t("Untitled"),
+      }));
+    }
+    if (
+      property.type === DatabasePropertyType.Person ||
+      property.type === DatabasePropertyType.CreatedBy ||
+      property.type === DatabasePropertyType.UpdatedBy
+    ) {
+      return users.orderedData.map((user) => ({
+        id: user.id,
+        name: user.name,
+      }));
+    }
+    return property.options.choices ?? [];
+  };
+}
+
+/**
+ * Describes filters in a few words, for the chips of the filter bar.
+ *
+ * @param properties the properties of the collection.
+ * @returns a function that returns the name of the property of a filter and
+ * a summary of what it compares with.
+ */
+export function useFilterSummary(properties: DatabaseProperty[]) {
+  const { t } = useTranslation();
+  const labels = useOperatorLabels();
+  const choicesOf = useChoices();
+
+  return (filter: DatabaseFilter): { name: string; summary: string } => {
+    const property = properties.find((item) => item.id === filter.propertyId);
+    const name = property?.name ?? t("Title");
+    const parts: string[] = [];
+    if (
+      filter.operator !== DatabaseFilterOperator.Is &&
+      filter.operator !== DatabaseFilterOperator.Contains
+    ) {
+      parts.push(labels[filter.operator]);
+    }
+    if (needsValue(filter.operator) && filter.value !== undefined) {
+      if (property?.type === DatabasePropertyType.Checkbox) {
+        parts.push(filter.value === false ? t("Unchecked") : t("Checked"));
+      } else if (typeof filter.value === "string" && property) {
+        parts.push(
+          choicesOf(property).find((choice) => choice.id === filter.value)
+            ?.name ?? filter.value
+        );
+      } else if (
+        typeof filter.value === "string" ||
+        typeof filter.value === "number"
+      ) {
+        parts.push(String(filter.value));
+      }
+    }
+    return { name, summary: parts.join(" ") };
+  };
+}
+
+type FilterConditionProps = {
+  /** The condition to edit. */
+  filter: DatabaseFilter;
+  /** The properties of the collection. */
+  properties: DatabaseProperty[];
+  /** Whether the user may only look at the condition. */
+  readOnly: boolean;
+  /** Whether to offer a choice of the property, otherwise it is fixed. */
+  pickProperty?: boolean;
+  /** Called with the changed condition. */
+  onChange: (filter: DatabaseFilter) => void;
+};
+
+/**
+ * Edits one condition: what it applies to, the comparison and the value.
+ * Selects are single valued, also for properties that hold several values.
+ */
+export function FilterCondition({
+  filter,
+  properties,
+  readOnly,
+  pickProperty = true,
+  onChange,
+}: FilterConditionProps) {
+  const { t } = useTranslation();
+  const labels = useOperatorLabels();
+  const choicesOf = useChoices();
+  const property = properties.find((item) => item.id === filter.propertyId);
+  const type = property?.type ?? "title";
+  const choices = choicesOf(property);
 
   const setValue = (value: DatabaseFilter["value"]) =>
     onChange({ ...filter, value });
 
+  const propertyOptions: Option[] = [
+    { type: "item", label: t("Title"), value: DatabaseRowField.Title },
+    ...properties.map((item): Option => ({
+      type: "item",
+      label: item.name,
+      value: item.id,
+    })),
+  ];
+
+  const operatorOptions: Option[] = operatorsFor(type).map(
+    (operator): Option => ({
+      type: "item",
+      label: labels[operator],
+      value: operator,
+    })
+  );
+
   let valueInput = null;
-  if (needsValue) {
-    if (
-      type === DatabasePropertyType.Select ||
-      type === DatabasePropertyType.MultiSelect ||
-      type === DatabasePropertyType.Status ||
-      type === DatabasePropertyType.Person ||
-      type === DatabasePropertyType.CreatedBy ||
-      type === DatabasePropertyType.UpdatedBy ||
-      type === DatabasePropertyType.Relation
-    ) {
+  if (needsValue(filter.operator)) {
+    if (choiceTypes.has(type as DatabasePropertyType)) {
       valueInput = (
-        <Select
-          value={typeof filter.value === "string" ? filter.value : ""}
-          disabled={readOnly}
-          onChange={(ev) => setValue(ev.target.value || undefined)}
-        >
-          <option value="">—</option>
-          {choices.map((choice) => (
-            <option key={choice.id} value={choice.id}>
-              {choice.name}
-            </option>
-          ))}
-        </Select>
+        <Cell>
+          <InputSelect
+            label={t("Value")}
+            labelHidden
+            disabled={readOnly}
+            value={typeof filter.value === "string" ? filter.value : undefined}
+            options={choices.map((choice): Option => ({
+              type: "item",
+              label: choice.name,
+              value: choice.id,
+            }))}
+            onChange={(value) => setValue(value)}
+          />
+        </Cell>
       );
     } else if (type === DatabasePropertyType.Checkbox) {
       valueInput = (
-        <Select
-          value={filter.value === false ? "false" : "true"}
-          disabled={readOnly}
-          onChange={(ev) => setValue(ev.target.value === "true")}
-        >
-          <option value="true">{t("Checked")}</option>
-          <option value="false">{t("Unchecked")}</option>
-        </Select>
+        <Cell>
+          <InputSelect
+            label={t("Value")}
+            labelHidden
+            disabled={readOnly}
+            value={filter.value === false ? "false" : "true"}
+            options={[
+              { type: "item", label: t("Checked"), value: "true" },
+              { type: "item", label: t("Unchecked"), value: "false" },
+            ]}
+            onChange={(value) => setValue(value === "true")}
+          />
+        </Cell>
       );
     } else {
+      const numeric =
+        type === DatabasePropertyType.Number ||
+        type === DatabasePropertyType.UniqueId;
       valueInput = (
-        <FilterInput
-          key={`${filter.propertyId ?? filter.field}-${type}`}
-          type={
-            type === DatabasePropertyType.Date ||
-            type === DatabasePropertyType.CreatedTime ||
-            type === DatabasePropertyType.UpdatedTime
-              ? "date"
-              : type === DatabasePropertyType.Number ||
-                  type === DatabasePropertyType.UniqueId
-                ? "number"
-                : "text"
-          }
-          defaultValue={
-            typeof filter.value === "string" || typeof filter.value === "number"
-              ? String(filter.value)
-              : ""
-          }
-          disabled={readOnly}
-          onBlur={(ev) => {
-            const text = ev.target.value;
-            setValue(
-              text === ""
-                ? undefined
-                : type === DatabasePropertyType.Number ||
-                    type === DatabasePropertyType.UniqueId
-                  ? Number(text)
-                  : text
-            );
-          }}
-          onKeyDown={(ev) => {
-            if (ev.key === "Enter") {
-              ev.currentTarget.blur();
+        <Cell>
+          <ValueInput
+            key={`${filter.propertyId ?? filter.field}-${type}`}
+            inputType={
+              type === DatabasePropertyType.Date ||
+              type === DatabasePropertyType.CreatedTime ||
+              type === DatabasePropertyType.UpdatedTime
+                ? "date"
+                : numeric
+                  ? "number"
+                  : "text"
             }
-          }}
-        />
+            value={
+              typeof filter.value === "string" ||
+              typeof filter.value === "number"
+                ? String(filter.value)
+                : ""
+            }
+            readOnly={readOnly}
+            placeholder={t("Value")}
+            onCommit={(text) =>
+              setValue(text === "" ? undefined : numeric ? Number(text) : text)
+            }
+          />
+        </Cell>
       );
     }
   }
 
   return (
-    <FilterLine>
-      <Select
-        value={filter.propertyId ?? DatabaseRowField.Title}
-        disabled={readOnly}
-        onChange={(ev) => {
-          const target = ev.target.value;
-          const next = properties.find((item) => item.id === target);
-          const nextOperators = operatorsFor(next?.type ?? "title");
-          // The value and operator of another type do not carry over.
-          onChange({
-            ...(next
-              ? { propertyId: next.id }
-              : { field: DatabaseRowField.Title }),
-            operator: nextOperators[0],
-            value:
-              next?.type === DatabasePropertyType.Checkbox ? true : undefined,
-          });
-        }}
-      >
-        <option value={DatabaseRowField.Title}>{t("Title")}</option>
-        {properties.map((item) => (
-          <option key={item.id} value={item.id}>
-            {item.name}
-          </option>
-        ))}
-      </Select>
-      <Select
-        value={filter.operator}
-        disabled={readOnly}
-        onChange={(ev) =>
-          onChange({
-            ...filter,
-            operator: ev.target.value as DatabaseFilterOperator,
-          })
-        }
-      >
-        {operators.map((operator) => (
-          <option key={operator} value={operator}>
-            {operatorLabels[operator]}
-          </option>
-        ))}
-      </Select>
-      {valueInput}
-      {!readOnly && (
-        <HeaderButton type="button" aria-label={t("Remove")} onClick={onRemove}>
-          ×
-        </HeaderButton>
+    <>
+      {pickProperty && (
+        <Cell>
+          <InputSelect
+            label={t("Property")}
+            labelHidden
+            disabled={readOnly}
+            value={filter.propertyId ?? DatabaseRowField.Title}
+            options={propertyOptions}
+            onChange={(target) => {
+              if (target !== (filter.propertyId ?? DatabaseRowField.Title)) {
+                // The value and operator of another type do not carry over.
+                onChange(
+                  newFilterFor(properties.find((item) => item.id === target))
+                );
+              }
+            }}
+          />
+        </Cell>
       )}
-    </FilterLine>
+      <Cell>
+        <InputSelect
+          label={t("Operator")}
+          labelHidden
+          disabled={readOnly}
+          value={filter.operator}
+          options={operatorOptions}
+          onChange={(operator) =>
+            onChange({
+              ...filter,
+              operator: operator as DatabaseFilterOperator,
+            })
+          }
+        />
+      </Cell>
+      {valueInput}
+    </>
   );
 }
 
-const GroupBox = styled.div`
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px;
-  border: 1px solid ${s("divider")};
-  border-radius: 6px;
-`;
+type ValueInputProps = {
+  value: string;
+  inputType: "text" | "number" | "date";
+  readOnly: boolean;
+  placeholder: string;
+  onCommit: (text: string) => void;
+};
 
-const FilterList = styled.div`
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-bottom: 8px;
-`;
+/**
+ * A text, number or date field that saves what was typed when it loses focus,
+ * on Enter, and when the popover it is in closes.
+ */
+function ValueInput({
+  value,
+  inputType,
+  readOnly,
+  placeholder,
+  onCommit,
+}: ValueInputProps) {
+  const [text, setText] = useState(value);
+  const latest = useRef({ text, value, onCommit });
+  useEffect(() => {
+    latest.current = { text, value, onCommit };
+  });
 
-const FilterLine = styled.div`
-  display: flex;
-  align-items: center;
-  gap: 6px;
+  const commit = () => {
+    if (latest.current.text !== latest.current.value) {
+      latest.current.onCommit(latest.current.text);
+    }
+  };
+
+  // Closing the popover removes the field without a blur event.
+  // oxlint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => commit, []);
+
+  return (
+    <FilterInput
+      type={inputType}
+      value={text}
+      disabled={readOnly}
+      placeholder={placeholder}
+      aria-label={placeholder}
+      onChange={(ev) => setText(ev.target.value)}
+      onBlur={commit}
+      onKeyDown={(ev) => {
+        if (ev.key === "Enter") {
+          commit();
+        }
+      }}
+    />
+  );
+}
+
+const Cell = styled.div`
+  flex: 1 1 0;
+  min-width: 90px;
 `;
 
 const FilterInput = styled.input`
+  width: 100%;
+  height: 32px;
   border: 1px solid ${s("inputBorder")};
   border-radius: 4px;
   background: ${s("background")};
   color: ${s("text")};
-  font-size: 13px;
-  padding: 3px 6px;
-  width: 160px;
+  font-size: 14px;
+  padding: 0 8px;
   color-scheme: light dark;
+
+  &:focus {
+    outline: none;
+    border-color: ${s("inputBorderFocused")};
+  }
+
+  &:disabled {
+    color: ${s("placeholder")};
+  }
 `;

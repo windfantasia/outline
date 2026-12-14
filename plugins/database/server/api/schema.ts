@@ -72,23 +72,53 @@ const SortSchema = z
   })
   .refine(hasOneTarget, targetError);
 
-const FilterGroupSchema = z.object({
-  operator: z.enum(["and", "or"]),
-  filters: z.array(FilterSchema).max(DatabaseValidation.maxConditions),
-});
+type FilterItem = z.infer<typeof FilterSchema> | FilterGroup;
+
+type FilterGroup = {
+  operator: "and" | "or";
+  filters: FilterItem[];
+};
+
+/** A group of conditions, which can contain groups itself. */
+const FilterGroupSchema: z.ZodType<FilterGroup> = z.lazy(() =>
+  z.object({
+    operator: z.enum(["and", "or"]),
+    filters: z
+      .array(z.union([FilterSchema, FilterGroupSchema]))
+      .max(DatabaseValidation.maxConditions),
+  })
+);
 
 const filterOperator = z.enum(["and", "or"]);
 
-/** Conditions and groups of conditions, counting every condition in a group. */
+/** The number of conditions of a list, counting those of nested groups. */
+const countConditions = (items: FilterItem[]): number =>
+  items.reduce(
+    (count, item) =>
+      count + ("filters" in item ? countConditions(item.filters) : 1),
+    0
+  );
+
+/**
+ * The depth of a list of filters, where the list itself is the first level and
+ * each level of groups inside it adds one.
+ */
+const filterDepth = (items: FilterItem[]): number =>
+  1 +
+  Math.max(
+    0,
+    ...items.map((item) => ("filters" in item ? filterDepth(item.filters) : 0))
+  );
+
+/** Conditions and groups of conditions, counting every nested condition. */
 const filters = z
   .array(z.union([FilterSchema, FilterGroupSchema]))
   .max(DatabaseValidation.maxConditions)
+  .refine((items) => filterDepth(items) <= DatabaseValidation.maxFilterDepth, {
+    error: `Filters can be nested no deeper than ${DatabaseValidation.maxFilterDepth} levels`,
+  })
   .refine(
-    (items) =>
-      items.reduce(
-        (count, item) => count + ("filters" in item ? item.filters.length : 1),
-        0
-      ) <= DatabaseValidation.maxConditions,
+    (items) => countConditions(items) <= DatabaseValidation.maxConditions,
     {
       error: `No more than ${DatabaseValidation.maxConditions} conditions can be used`,
     }

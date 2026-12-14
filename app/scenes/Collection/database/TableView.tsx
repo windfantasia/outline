@@ -1,30 +1,72 @@
+import type { DragEndEvent } from "@dnd-kit/core";
+import {
+  DndContext,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
+import { restrictToHorizontalAxis } from "@dnd-kit/modifiers";
+import {
+  SortableContext,
+  arrayMove,
+  horizontalListSortingStrategy,
+  useSortable,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
 import { observer } from "mobx-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ExpandedIcon, PlusIcon } from "outline-icons";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
+import { toast } from "sonner";
 import styled from "styled-components";
 import { s } from "@shared/styles";
 import {
-  DatabaseCalculation,
+  type DatabaseCalculation,
+  DatabaseFilterOperator,
   DatabasePropertyType,
+  type DatabasePropertyValue,
+  type DatabaseSort,
   type DatabaseViewConfig,
 } from "@shared/types";
+import { dateLocale } from "@shared/utils/date";
 import { DatabasePropertyHelper } from "@shared/utils/DatabasePropertyHelper";
 import type { DatabaseProperty, DatabaseView } from "~/stores/DatabaseStore";
 import Button from "~/components/Button";
+import NudeButton from "~/components/NudeButton";
 import usePolicy from "~/hooks/usePolicy";
 import useStores from "~/hooks/useStores";
+import useUserLocale from "~/hooks/useUserLocale";
 import { client } from "~/utils/ApiClient";
-import { HeaderButton, Select, TextButton, showError } from "./common";
-import PropertyForm from "./PropertyForm";
-import PropertyValue, { formatNumber } from "./PropertyValue";
+import { AddPropertyMenu } from "./AddPropertyMenu";
+import { CalculationMenu } from "./CalculationMenu";
+import {
+  calculationShortLabel,
+  formatCalculation,
+  type ColumnType,
+} from "./calculations";
+import { TextButton, showError } from "./common";
+import { addFilter } from "./filterTree";
+import { PropertyMenu } from "./PropertyMenu";
+import PropertyValue from "./PropertyValue";
+import { RowMenu } from "./RowMenu";
 import {
   clampColumnWidth,
   columnWidthOf,
   setPropertyVisible,
   visibleProperties,
 } from "./tableColumns";
-import { flattenTree } from "./tableTree";
+import { TableGroupHeader } from "./TableGroupHeader";
+import { groupRowValues, groupRows, isGroupable } from "./tableGroups";
+import { flattenTree, type TreeEntry } from "./tableTree";
 import useAllRows, { maxRows } from "./useAllRows";
 import type { ViewProps } from "./common";
 
@@ -33,6 +75,11 @@ type Props = Omit<ViewProps, "view"> & {
   view?: DatabaseView;
   /** Saves a change of the configuration of the view. */
   onSaveConfig: (config: DatabaseViewConfig) => void;
+  /**
+   * Adds a condition on a property to the filters and opens it for editing.
+   * An empty condition is added to the saved filters when unset.
+   */
+  onAddFilter?: (property: DatabaseProperty) => void;
 };
 
 type Results = Record<string, number | string | null>;
@@ -60,6 +107,7 @@ const TableView = observer(function TableView_({
   filterOperator,
   sorts,
   onSaveConfig,
+  onAddFilter,
 }: Props) {
   const { t } = useTranslation();
   const { database, documents, policies } = useStores();
@@ -67,11 +115,21 @@ const TableView = observer(function TableView_({
   const collectionId = collection.id;
   const config = view?.config;
   const subItems = config?.subItems === true;
+  const locale = dateLocale(useUserLocale());
+  const groupBy = properties.find(
+    (property) =>
+      property.id === config?.groupByPropertyId && isGroupable(property.type)
+  );
+  // Sub-items and groups lay rows out by their values, so every row is loaded.
+  const allRows = subItems || !!groupBy;
 
   const [rowIds, setRowIds] = useState<string[]>([]);
   const [hasMore, setHasMore] = useState(false);
-  const [addingProperty, setAddingProperty] = useState(false);
+  const [menuPropertyId, setMenuPropertyId] = useState<string>();
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
+    () => new Set()
+  );
   const [refresh, setRefresh] = useState(0);
   const [results, setResults] = useState<Results>({});
   const [resizing, setResizing] = useState<{ key: string; width: number }>();
@@ -112,27 +170,34 @@ const TableView = observer(function TableView_({
   );
 
   useEffect(() => {
-    if (!subItems) {
+    if (!allRows) {
       void fetchRows(0);
     }
-  }, [subItems, fetchRows]);
+  }, [allRows, fetchRows]);
 
   const all = useAllRows(
     collectionId,
     { filters, filterOperator, sorts },
-    subItems
+    allRows
   );
 
-  const ids = subItems ? all.rowIds : rowIds;
-  const entries = subItems
-    ? flattenTree(
-        ids.map((id) => ({
-          id,
-          parentId: documents.get(id)?.parentDocumentId,
-        })),
-        collapsed
+  const ids = (allRows ? all.rowIds : rowIds).filter((id) => documents.get(id));
+  const entriesOf = (rowsIds: string[]): TreeEntry[] =>
+    subItems
+      ? flattenTree(
+          rowsIds.map((id) => ({
+            id,
+            parentId: documents.get(id)?.parentDocumentId,
+          })),
+          collapsed
+        )
+      : rowsIds.map((id) => ({ id, depth: 0, hasChildren: false }));
+  const groups = groupBy
+    ? groupRows(
+        ids.map((id) => ({ id, value: database.getValue(id, groupBy.id) })),
+        groupBy
       )
-    : ids.map((id) => ({ id, depth: 0, hasChildren: false }));
+    : undefined;
 
   const calculations = config?.calculations;
   const activeCalculations = useMemo(() => {
@@ -197,13 +262,16 @@ const TableView = observer(function TableView_({
 
   const recalculate = () => setRefresh((value) => value + 1);
 
-  const handleAddRow = async (parentDocumentId?: string) => {
+  const handleAddRow = async (
+    parentDocumentId?: string,
+    values?: Record<string, DatabasePropertyValue>
+  ) => {
     try {
-      const id = await database.createRow(
-        collectionId,
-        parentDocumentId ? { parentDocumentId } : {}
-      );
-      if (subItems) {
+      const id = await database.createRow(collectionId, {
+        ...(parentDocumentId ? { parentDocumentId } : {}),
+        ...(values ? { values } : {}),
+      });
+      if (allRows) {
         all.addRow(id);
         if (parentDocumentId) {
           setCollapsed((previous) => {
@@ -221,16 +289,111 @@ const TableView = observer(function TableView_({
     }
   };
 
-  const handleDeleteProperty = (property: DatabaseProperty) => {
-    if (
-      window.confirm(
-        t("Delete the property “{{ name }}” and its values?", {
-          name: property.name,
-        })
-      )
-    ) {
-      database.deleteProperty(property).catch(showError);
+  /** Loads the rows again, for changes that are not in the lists. */
+  const reloadRows = () => {
+    if (allRows) {
+      all.reload();
+    } else {
+      void fetchRows(0);
     }
+  };
+
+  const handleDeleteRow = async (id: string) => {
+    const document = documents.get(id);
+    if (!document) {
+      return;
+    }
+    try {
+      await document.delete();
+    } catch (err) {
+      showError(err);
+      return;
+    }
+    // Sub-items go to the trash with their parent, so the list is loaded again.
+    setRowIds((current) => current.filter((other) => other !== id));
+    all.removeRow(id);
+    if (allRows) {
+      all.reload();
+    }
+    recalculate();
+    toast(t("Row moved to trash"), {
+      duration: 5000,
+      action: {
+        label: t("Undo"),
+        onClick: async () => {
+          try {
+            await document.restore();
+            reloadRows();
+            recalculate();
+          } catch (err) {
+            showError(err);
+          }
+        },
+      },
+    });
+  };
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 8 } })
+  );
+
+  const handleColumnDragEnd = ({ active, over }: DragEndEvent) => {
+    if (!over || active.id === over.id) {
+      return;
+    }
+    const ids = columns.map((column) => column.id);
+    const from = ids.indexOf(String(active.id));
+    const to = ids.indexOf(String(over.id));
+    if (from >= 0 && to >= 0) {
+      onSaveConfig({ visiblePropertyIds: arrayMove(ids, from, to) });
+    }
+  };
+
+  const handleSort = (
+    property: DatabaseProperty,
+    direction: DatabaseSort["direction"]
+  ) => onSaveConfig({ sorts: [{ propertyId: property.id, direction }] });
+
+  const handleFilter = (property: DatabaseProperty) =>
+    onAddFilter
+      ? onAddFilter(property)
+      : onSaveConfig({
+          filters: addFilter(config?.filters ?? [], {
+            propertyId: property.id,
+            operator: [
+              DatabasePropertyType.Text,
+              DatabasePropertyType.Url,
+              DatabasePropertyType.Email,
+              DatabasePropertyType.Phone,
+            ].includes(property.type)
+              ? DatabaseFilterOperator.Contains
+              : DatabaseFilterOperator.Is,
+          }),
+        });
+
+  const handleHide = (property: DatabaseProperty) =>
+    onSaveConfig({
+      visiblePropertyIds: setPropertyVisible(
+        properties,
+        config?.visiblePropertyIds,
+        property.id,
+        false
+      ),
+    });
+
+  const handlePropertyCreated = (id: string) => {
+    // A view with a list of columns shows the new one as well.
+    if (view && config?.visiblePropertyIds) {
+      onSaveConfig({
+        visiblePropertyIds: setPropertyVisible(
+          properties,
+          config.visiblePropertyIds,
+          id,
+          true
+        ),
+      });
+    }
+    setMenuPropertyId(id);
   };
 
   const toggleCollapsed = (id: string) =>
@@ -290,21 +453,13 @@ const TableView = observer(function TableView_({
   const resizeHandle = (key: string) =>
     can.update && <ResizeHandle aria-hidden="true" {...resizeProps(key)} />;
 
-  const calculationLabels: Record<DatabaseCalculation, string> = {
-    [DatabaseCalculation.CountAll]: t("Count all"),
-    [DatabaseCalculation.CountValues]: t("Count values"),
-    [DatabaseCalculation.CountEmpty]: t("Count empty"),
-    [DatabaseCalculation.Sum]: t("Sum"),
-    [DatabaseCalculation.Average]: t("Average"),
-    [DatabaseCalculation.Min]: t("Min"),
-    [DatabaseCalculation.Max]: t("Max"),
-    [DatabaseCalculation.PercentChecked]: t("Percent checked"),
-  };
-
-  const setCalculation = (key: string, value: string) => {
+  const setCalculation = (
+    key: string,
+    value: DatabaseCalculation | undefined
+  ) => {
     const next = { ...calculations };
     if (value) {
-      next[key] = value as DatabaseCalculation;
+      next[key] = value;
     } else {
       delete next[key];
     }
@@ -312,34 +467,130 @@ const TableView = observer(function TableView_({
   };
 
   const footerCell = (key: string, property?: DatabaseProperty) => {
-    const calculation = calculations?.[key];
-    const options = DatabasePropertyHelper.calculationsFor(
-      property?.type ?? "title"
-    );
+    const type: ColumnType = property?.type ?? "title";
+    const calculation = activeCalculations[key];
+    const content = calculation ? (
+      <>
+        <CalculationLabel>
+          {calculationShortLabel(calculation, type, t)}
+        </CalculationLabel>
+        {key in results && (
+          <Result>
+            {formatCalculation(calculation, results[key], property, locale, t)}
+          </Result>
+        )}
+      </>
+    ) : null;
     return (
       <FootCell key={key}>
         {can.update ? (
-          <Select
-            value={calculation ?? ""}
-            aria-label={t("Calculate")}
-            onChange={(ev) => setCalculation(key, ev.target.value)}
+          <CalculationMenu
+            type={type}
+            value={calculation}
+            onChange={(next) => setCalculation(key, next)}
           >
-            <option value="">—</option>
-            {options.map((option) => (
-              <option key={option} value={option}>
-                {calculationLabels[option]}
-              </option>
-            ))}
-          </Select>
+            <CalculationButton
+              type="button"
+              $empty={!calculation}
+              aria-label={t("Calculate")}
+            >
+              {content ?? (
+                <>
+                  {t("Calculate")} <ExpandedIcon size={16} />
+                </>
+              )}
+            </CalculationButton>
+          </CalculationMenu>
         ) : (
-          calculation && <span>{calculationLabels[calculation]}</span>
-        )}
-        {calculation && key in results && (
-          <Result>
-            {formatCalculation(calculation, results[key], property)}
-          </Result>
+          content
         )}
       </FootCell>
+    );
+  };
+
+  const toggleGroup = (key: string) =>
+    setCollapsedGroups((previous) => {
+      const next = new Set(previous);
+      if (!next.delete(key)) {
+        next.add(key);
+      }
+      return next;
+    });
+
+  const columnCount = columns.length + 1 + (can.update ? 1 : 0);
+
+  const renderRow = (
+    { id, depth, hasChildren }: TreeEntry,
+    groupValues?: Record<string, DatabasePropertyValue>
+  ) => {
+    const document = documents.get(id);
+    if (!document) {
+      return null;
+    }
+    const abilities = policies.abilities(id);
+    const canUpdate = !!abilities.update;
+    return (
+      <tr key={id}>
+        <Td>
+          <TitleCell style={{ paddingLeft: depth * indentWidth }}>
+            {abilities.delete && (
+              <RowMenu
+                path={document.path}
+                onDelete={() => handleDeleteRow(id)}
+              />
+            )}
+            {subItems &&
+              (hasChildren ? (
+                <ToggleButton
+                  type="button"
+                  aria-label={collapsed.has(id) ? t("Expand") : t("Collapse")}
+                  aria-expanded={!collapsed.has(id)}
+                  onClick={() => toggleCollapsed(id)}
+                >
+                  {collapsed.has(id) ? "▸" : "▾"}
+                </ToggleButton>
+              ) : (
+                <ToggleSpacer />
+              ))}
+            <TitleInput
+              document={document}
+              readOnly={!canUpdate}
+              placeholder={t("Untitled")}
+              onSaved={recalculate}
+            />
+            {subItems && can.createDocument && (
+              <AddSubItem
+                type="button"
+                title={t("Add sub-item")}
+                aria-label={t("Add sub-item")}
+                onClick={() => handleAddRow(id, groupValues)}
+              >
+                +
+              </AddSubItem>
+            )}
+            <OpenLink to={document.path}>{t("Open")}</OpenLink>
+          </TitleCell>
+        </Td>
+        {columns.map((property) => (
+          <Td key={property.id}>
+            <PropertyValue
+              property={property}
+              documentId={id}
+              value={database.getValue(id, property.id)}
+              readOnly={
+                !canUpdate || DatabasePropertyHelper.isComputed(property.type)
+              }
+              onChange={(value) =>
+                database
+                  .setValue(id, property.id, value)
+                  .then(recalculate)
+                  .catch(showError)
+              }
+            />
+          </Td>
+        ))}
+        {can.update && <Td />}
+      </tr>
     );
   };
 
@@ -352,147 +603,131 @@ const TableView = observer(function TableView_({
   return (
     <>
       <Scroll>
-        <Table style={{ width: totalWidth }}>
-          <colgroup>
-            <col style={{ width: widthOf("title") }} />
-            {columns.map((column) => (
-              <col key={column.id} style={{ width: widthOf(column.id) }} />
-            ))}
-            {can.update && <col style={{ width: addColumnWidth }} />}
-          </colgroup>
-          <thead>
-            <tr>
-              <Th>
-                <HeaderCell>
-                  <span>{t("Title")}</span>
-                </HeaderCell>
-                {resizeHandle("title")}
-              </Th>
-              {columns.map((property) => (
-                <Th key={property.id}>
-                  <HeaderCell>
-                    <span>{property.name}</span>
-                    {can.update && (
-                      <HeaderButton
-                        type="button"
-                        aria-label={t("Delete")}
-                        title={t("Delete")}
-                        onClick={() => handleDeleteProperty(property)}
-                      >
-                        ×
-                      </HeaderButton>
-                    )}
-                  </HeaderCell>
-                  {resizeHandle(property.id)}
-                </Th>
+        <DndContext
+          sensors={sensors}
+          modifiers={[restrictToHorizontalAxis]}
+          collisionDetection={closestCenter}
+          onDragEnd={handleColumnDragEnd}
+        >
+          <Table style={{ width: totalWidth }}>
+            <colgroup>
+              <col style={{ width: widthOf("title") }} />
+              {columns.map((column) => (
+                <col key={column.id} style={{ width: widthOf(column.id) }} />
               ))}
-              {can.update && (
-                <Th>
-                  <TextButton
-                    type="button"
-                    onClick={() => setAddingProperty((value) => !value)}
-                  >
-                    + {t("Property")}
-                  </TextButton>
-                </Th>
-              )}
-            </tr>
-          </thead>
-          <tbody>
-            {entries.map(({ id, depth, hasChildren }) => {
-              const document = documents.get(id);
-              if (!document) {
-                return null;
-              }
-              const canUpdate = !!policies.abilities(id).update;
-              return (
-                <tr key={id}>
-                  <Td>
-                    <TitleCell style={{ paddingLeft: depth * indentWidth }}>
-                      {subItems &&
-                        (hasChildren ? (
-                          <ToggleButton
-                            type="button"
-                            aria-label={
-                              collapsed.has(id) ? t("Expand") : t("Collapse")
-                            }
-                            aria-expanded={!collapsed.has(id)}
-                            onClick={() => toggleCollapsed(id)}
-                          >
-                            {collapsed.has(id) ? "▸" : "▾"}
-                          </ToggleButton>
-                        ) : (
-                          <ToggleSpacer />
-                        ))}
-                      <TitleInput
-                        document={document}
-                        readOnly={!canUpdate}
-                        placeholder={t("Untitled")}
-                        onSaved={recalculate}
-                      />
-                      {subItems && can.createDocument && (
-                        <AddSubItem
-                          type="button"
-                          title={t("Add sub-item")}
-                          aria-label={t("Add sub-item")}
-                          onClick={() => handleAddRow(id)}
-                        >
-                          +
-                        </AddSubItem>
-                      )}
-                      <OpenLink to={document.path}>{t("Open")}</OpenLink>
-                    </TitleCell>
-                  </Td>
-                  {columns.map((property) => (
-                    <Td key={property.id}>
-                      <PropertyValue
-                        property={property}
-                        documentId={id}
-                        value={database.getValue(id, property.id)}
-                        readOnly={
-                          !canUpdate ||
-                          DatabasePropertyHelper.isComputed(property.type)
-                        }
-                        onChange={(value) =>
-                          database
-                            .setValue(id, property.id, value)
-                            .then(recalculate)
-                            .catch(showError)
-                        }
-                      />
-                    </Td>
-                  ))}
-                  {can.update && <Td />}
-                </tr>
-              );
-            })}
-          </tbody>
-          {showFooter && (
-            <tfoot>
+              {can.update && <col style={{ width: addColumnWidth }} />}
+            </colgroup>
+            <thead>
               <tr>
-                {footerCell("title")}
-                {columns.map((property) => footerCell(property.id, property))}
-                {can.update && <FootCell />}
+                <Th>
+                  <HeaderCell>
+                    <span>{t("Title")}</span>
+                  </HeaderCell>
+                  {resizeHandle("title")}
+                </Th>
+                <SortableContext
+                  items={columns.map((column) => column.id)}
+                  strategy={horizontalListSortingStrategy}
+                >
+                  {columns.map((property) => (
+                    <SortableHeader
+                      key={property.id}
+                      property={property}
+                      canUpdate={!!can.update}
+                      open={menuPropertyId === property.id}
+                      onOpenChange={(open) =>
+                        setMenuPropertyId(open ? property.id : undefined)
+                      }
+                      onSort={(direction) => handleSort(property, direction)}
+                      onFilter={() => handleFilter(property)}
+                      onHide={() => handleHide(property)}
+                    >
+                      {resizeHandle(property.id)}
+                    </SortableHeader>
+                  ))}
+                </SortableContext>
+                {can.update && (
+                  <Th>
+                    <AddPropertyMenu
+                      collectionId={collectionId}
+                      properties={properties}
+                      onCreated={handlePropertyCreated}
+                    >
+                      <NudeButton size={24} aria-label={t("Add property")}>
+                        <PlusIcon size={20} />
+                      </NudeButton>
+                    </AddPropertyMenu>
+                  </Th>
+                )}
               </tr>
-            </tfoot>
-          )}
-        </Table>
+            </thead>
+            <tbody>
+              {groups && groupBy
+                ? groups.map((group) => {
+                    const collapsedGroup = collapsedGroups.has(group.key);
+                    return (
+                      <Fragment key={group.key}>
+                        <TableGroupHeader
+                          group={group}
+                          property={groupBy}
+                          count={group.rowIds.length}
+                          collapsed={collapsedGroup}
+                          onToggle={() => toggleGroup(group.key)}
+                          colSpan={columnCount}
+                        />
+                        {!collapsedGroup &&
+                          entriesOf(group.rowIds).map((entry) =>
+                            renderRow(entry, groupRowValues(groupBy, group))
+                          )}
+                        {can.createDocument && (
+                          <tr>
+                            <NewCell colSpan={columnCount}>
+                              <TextButton
+                                type="button"
+                                onClick={() =>
+                                  handleAddRow(
+                                    undefined,
+                                    groupRowValues(groupBy, group)
+                                  )
+                                }
+                              >
+                                {t("+ New")}
+                              </TextButton>
+                            </NewCell>
+                          </tr>
+                        )}
+                      </Fragment>
+                    );
+                  })
+                : entriesOf(ids).map((entry) => renderRow(entry))}
+            </tbody>
+            {showFooter && (
+              <tfoot>
+                <tr>
+                  {footerCell("title")}
+                  {columns.map((property) => footerCell(property.id, property))}
+                  {can.update && <FootCell />}
+                </tr>
+              </tfoot>
+            )}
+          </Table>
+        </DndContext>
       </Scroll>
 
-      {entries.length === 0 && <NoRows>{t("No rows match this view.")}</NoRows>}
+      {ids.length === 0 && <NoRows>{t("No rows match this view.")}</NoRows>}
 
       <Footer>
-        {can.createDocument && (
+        {can.createDocument && !groupBy && (
           <TextButton type="button" onClick={() => handleAddRow()}>
-            + {t("New row")}
+            {t("+ New")}
           </TextButton>
         )}
-        {!subItems && hasMore && (
+        {!allRows && hasMore && (
           <Button neutral onClick={() => fetchRows(rowIds.length)}>
             {t("Load more")}
           </Button>
         )}
-        {subItems && all.truncated && (
+        {allRows && all.truncated && (
           <NoRows>
             {t("Only the first {{ count }} rows are shown.", {
               count: maxRows,
@@ -500,70 +735,69 @@ const TableView = observer(function TableView_({
           </NoRows>
         )}
       </Footer>
-
-      {addingProperty && (
-        <FormPanel>
-          <PropertyForm
-            onCancel={() => setAddingProperty(false)}
-            onSubmit={async (attrs) => {
-              try {
-                const id = await database.createProperty(collectionId, attrs);
-                // A view with a list of columns shows the new one as well.
-                if (view && config?.visiblePropertyIds) {
-                  onSaveConfig({
-                    visiblePropertyIds: setPropertyVisible(
-                      properties,
-                      config.visiblePropertyIds,
-                      id,
-                      true
-                    ),
-                  });
-                }
-                setAddingProperty(false);
-              } catch (err) {
-                showError(err);
-              }
-            }}
-          />
-        </FormPanel>
-      )}
     </>
   );
 });
 
+type SortableHeaderProps = {
+  property: DatabaseProperty;
+  canUpdate: boolean;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onSort: (direction: DatabaseSort["direction"]) => void;
+  onFilter: () => void;
+  onHide: () => void;
+  /** The handle to resize the column. */
+  children?: React.ReactNode;
+};
+
 /**
- * Formats the result of a calculation for the footer of a column.
- *
- * @param calculation the calculation the result is of.
- * @param value the result from the server.
- * @param property the property of the column, none for the title.
- * @returns the text to display.
+ * The header of a property column. Clicking it opens the menu of the property
+ * and dragging it sideways moves the column, both for users who may edit.
  */
-function formatCalculation(
-  calculation: DatabaseCalculation,
-  value: number | string | null | undefined,
-  property?: DatabaseProperty
-) {
-  if (value === null || value === undefined) {
-    return "—";
-  }
-  switch (calculation) {
-    case DatabaseCalculation.PercentChecked:
-      return `${value}%`;
-    case DatabaseCalculation.Average:
-      return property
-        ? formatNumber(property, String(Math.round(Number(value) * 100) / 100))
-        : String(value);
-    case DatabaseCalculation.Sum:
-    case DatabaseCalculation.Min:
-    case DatabaseCalculation.Max:
-      if (property?.type === DatabasePropertyType.Date) {
-        return String(value).slice(0, 10);
-      }
-      return property ? formatNumber(property, String(value)) : String(value);
-    default:
-      return String(value);
-  }
+function SortableHeader({
+  property,
+  canUpdate,
+  open,
+  onOpenChange,
+  onSort,
+  onFilter,
+  onHide,
+  children,
+}: SortableHeaderProps) {
+  const { listeners, setNodeRef, transform, transition, isDragging } =
+    useSortable({ id: property.id, disabled: !canUpdate });
+
+  const label = <span>{property.name}</span>;
+
+  return (
+    <Th
+      ref={setNodeRef}
+      style={{
+        transform: CSS.Translate.toString(transform),
+        transition,
+        zIndex: isDragging ? 1 : undefined,
+      }}
+    >
+      {canUpdate ? (
+        <PropertyMenu
+          property={property}
+          open={open}
+          onOpenChange={onOpenChange}
+          onSort={onSort}
+          onFilter={onFilter}
+          onHide={onHide}
+        >
+          <HeaderButtonCell type="button" {...listeners}>
+            {label}
+          </HeaderButtonCell>
+        </PropertyMenu>
+      ) : (
+        <HeaderCell>{label}</HeaderCell>
+      )}
+      {children}
+    </Th>
+  );
 }
 
 type TitleInputProps = {
@@ -697,10 +931,51 @@ const FootCell = styled.td`
   }
 `;
 
-const Result = styled.div`
-  margin-top: 2px;
+const CalculationButton = styled.button<{ $empty: boolean }>`
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  width: 100%;
+  min-height: 24px;
+  margin: 0;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: var(--pointer);
+  opacity: ${(props) => (props.$empty ? 0 : 1)};
+
+  td:hover &,
+  &:focus-visible,
+  &[data-state="open"] {
+    opacity: 1;
+  }
+
+  &:hover {
+    background: ${s("divider")};
+  }
+`;
+
+const CalculationLabel = styled.span`
+  color: ${s("textTertiary")};
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+`;
+
+const Result = styled.span`
   color: ${s("text")};
   font-weight: 500;
+`;
+
+const NewCell = styled.td`
+  padding: 2px 8px;
+  border-bottom: 1px solid ${s("divider")};
 `;
 
 const HeaderCell = styled.div`
@@ -708,6 +983,26 @@ const HeaderCell = styled.div`
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+`;
+
+const HeaderButtonCell = styled.button`
+  display: flex;
+  align-items: center;
+  width: 100%;
+  margin: -2px -4px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: var(--pointer);
+  touch-action: none;
+
+  &:hover {
+    background: ${s("divider")};
+  }
 `;
 
 const TitleCell = styled.div`
@@ -787,13 +1082,6 @@ const Footer = styled.div`
   align-items: center;
   gap: 12px;
   margin: 8px 0 32px;
-`;
-
-const FormPanel = styled.div`
-  margin: 0 0 32px;
-  padding: 12px;
-  border: 1px solid ${s("divider")};
-  border-radius: 6px;
 `;
 
 export default TableView;

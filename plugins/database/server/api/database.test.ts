@@ -931,6 +931,214 @@ describe("#databaseRows.calculate", () => {
   });
 });
 
+describe("#databaseRows.query with nested groups", () => {
+  async function buildNested() {
+    const { admin, collection } = await buildDatabase();
+    const estimate = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Estimate",
+      type: DatabasePropertyType.Number,
+    });
+    for (const [title, value] of [
+      ["A", 1],
+      ["B", 5],
+      ["C", 9],
+    ] as const) {
+      const doc = await buildDocument({
+        title,
+        teamId: admin.teamId,
+        userId: admin.id,
+        collectionId: collection.id,
+      });
+      await updateValues(admin, doc.id, { [estimate.id]: value });
+    }
+    return { admin, collection, estimate };
+  }
+
+  it("should match filters of groups nested three levels deep", async () => {
+    const { admin, collection, estimate } = await buildNested();
+    const condition = (operator: string, value: number) => ({
+      propertyId: estimate.id,
+      operator,
+      value,
+    });
+
+    const res = await server.post("/api/databaseRows.query", admin, {
+      body: {
+        collectionId: collection.id,
+        filters: [
+          {
+            operator: "and",
+            filters: [
+              condition("gt", 0),
+              {
+                operator: "or",
+                filters: [condition("lt", 2), condition("gt", 8)],
+              },
+            ],
+          },
+        ],
+        sorts: [{ field: "title", direction: "asc" }],
+      },
+    });
+    const body = await res.json();
+
+    expect(res.status).toEqual(200);
+    expect(
+      body.data.documents.map((doc: { title: string }) => doc.title)
+    ).toEqual(["A", "C"]);
+  });
+
+  it("should reject groups nested four levels deep", async () => {
+    const { admin, collection, estimate } = await buildNested();
+    const condition = { propertyId: estimate.id, operator: "gt", value: 0 };
+
+    const res = await server.post("/api/databaseRows.query", admin, {
+      body: {
+        collectionId: collection.id,
+        filters: [
+          {
+            operator: "and",
+            filters: [
+              {
+                operator: "or",
+                filters: [{ operator: "and", filters: [condition] }],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(res.status).toEqual(400);
+  });
+});
+
+describe("#databaseRows.calculate with more calculations", () => {
+  async function buildMore() {
+    const { admin, collection } = await buildDatabase();
+    const create = (
+      name: string,
+      type: DatabasePropertyType,
+      options?: object
+    ) =>
+      createProperty(admin, {
+        collectionId: collection.id,
+        name,
+        type,
+        options,
+      });
+    const estimate = await create("Estimate", DatabasePropertyType.Number);
+    const approved = await create("Approved", DatabasePropertyType.Checkbox);
+    const due = await create("Due", DatabasePropertyType.Date);
+    const notes = await create("Notes", DatabasePropertyType.Text);
+    const created = await create("Created", DatabasePropertyType.CreatedTime);
+    const [x, y] = [randomUUID(), randomUUID()];
+    const tags = await create("Tags", DatabasePropertyType.MultiSelect, {
+      choices: [
+        { id: x, name: "X" },
+        { id: y, name: "Y" },
+      ],
+    });
+
+    const build = (title: string) =>
+      buildDocument({
+        title,
+        teamId: admin.teamId,
+        userId: admin.id,
+        collectionId: collection.id,
+      });
+    const [a, b, c] = [await build("A"), await build("B"), await build("C")];
+    // A fourth row that holds no values.
+    await build("D");
+    await updateValues(admin, a.id, {
+      [estimate.id]: 2,
+      [approved.id]: true,
+      [due.id]: { start: "2026-12-01", end: "2026-12-10" },
+      [notes.id]: "same",
+      [tags.id]: [x, y],
+    });
+    await updateValues(admin, b.id, {
+      [estimate.id]: 2,
+      [approved.id]: false,
+      [due.id]: { start: "2026-12-20" },
+      [notes.id]: "same",
+      [tags.id]: [x],
+    });
+    await updateValues(admin, c.id, { [estimate.id]: 8 });
+
+    return { admin, collection, estimate, approved, due, notes, created, tags };
+  }
+
+  const run = async (
+    admin: User,
+    collectionId: string,
+    id: string,
+    calculation: string
+  ) => {
+    const res = await server.post("/api/databaseRows.calculate", admin, {
+      body: { collectionId, calculations: { [id]: calculation } },
+    });
+    expect(res.status).toEqual(200);
+    return (await res.json()).data[id];
+  };
+
+  it("should count unique and non empty values", async () => {
+    const { admin, collection, estimate, notes, tags } = await buildMore();
+    const go = (id: string, calculation: string) =>
+      run(admin, collection.id, id, calculation);
+
+    expect(await go(estimate.id, "count_unique")).toEqual(2);
+    expect(await go(notes.id, "count_unique")).toEqual(1);
+    expect(await go(tags.id, "count_unique")).toEqual(2);
+    expect(await go(tags.id, "count_values")).toEqual(3);
+    expect(await go(estimate.id, "count_not_empty")).toEqual(3);
+    expect(await go(notes.id, "count_not_empty")).toEqual(2);
+  });
+
+  it("should compute the percentage of empty and not empty rows", async () => {
+    const { admin, collection, notes } = await buildMore();
+
+    expect(await run(admin, collection.id, notes.id, "percent_empty")).toEqual(
+      50
+    );
+    expect(
+      await run(admin, collection.id, notes.id, "percent_not_empty")
+    ).toEqual(50);
+  });
+
+  it("should compute the median and range of numbers", async () => {
+    const { admin, collection, estimate } = await buildMore();
+
+    expect(await run(admin, collection.id, estimate.id, "median")).toEqual(2);
+    expect(await run(admin, collection.id, estimate.id, "range")).toEqual(6);
+  });
+
+  it("should compute the range of dates in days", async () => {
+    const { admin, collection, due } = await buildMore();
+
+    expect(await run(admin, collection.id, due.id, "range")).toEqual(19);
+  });
+
+  it("should compute the period of created time", async () => {
+    const { admin, collection, created } = await buildMore();
+
+    expect(await run(admin, collection.id, created.id, "range")).toEqual(0);
+    expect(typeof (await run(admin, collection.id, created.id, "min"))).toEqual(
+      "string"
+    );
+  });
+
+  it("should count checked and unchecked rows", async () => {
+    const { admin, collection, approved } = await buildMore();
+    const go = (calculation: string) =>
+      run(admin, collection.id, approved.id, calculation);
+
+    expect(await go("checked")).toEqual(1);
+    expect(await go("unchecked")).toEqual(3);
+    expect(await go("percent_unchecked")).toEqual(75);
+  });
+});
+
 describe("#databaseRows.create", () => {
   it("should create a published document with values", async () => {
     const { admin, collection } = await buildDatabase();

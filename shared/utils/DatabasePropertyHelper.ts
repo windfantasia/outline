@@ -29,6 +29,8 @@ export const DatabaseValidation = {
   maxValuesPerUpdate: 50,
   /** The maximum number of filters or sorts on a view. */
   maxConditions: 20,
+  /** The maximum depth of nested filter groups, counting the top level. */
+  maxFilterDepth: 3,
   /** The maximum length of the prefix of a unique id property. */
   maxPrefixLength: 10,
   /** The maximum length of a phone value. */
@@ -102,30 +104,53 @@ export class DatabasePropertyHelper {
   static calculationsFor(
     type: DatabasePropertyType | "title"
   ): DatabaseCalculation[] {
-    const { CountAll, CountValues, CountEmpty, Min, Max } = DatabaseCalculation;
+    const {
+      CountAll,
+      CountValues,
+      CountUnique,
+      CountEmpty,
+      CountNotEmpty,
+      PercentEmpty,
+      PercentNotEmpty,
+      Sum,
+      Average,
+      Median,
+      Min,
+      Max,
+      Range,
+    } = DatabaseCalculation;
+    const counts = [
+      CountAll,
+      CountValues,
+      CountUnique,
+      CountEmpty,
+      CountNotEmpty,
+      PercentEmpty,
+      PercentNotEmpty,
+    ];
     switch (type) {
       case "title":
-      case DatabasePropertyType.CreatedTime:
       case DatabasePropertyType.CreatedBy:
-      case DatabasePropertyType.UpdatedTime:
       case DatabasePropertyType.UpdatedBy:
         return [CountAll];
+      case DatabasePropertyType.CreatedTime:
+      case DatabasePropertyType.UpdatedTime:
+        return [CountAll, Min, Max, Range];
       case DatabasePropertyType.Number:
+      case DatabasePropertyType.UniqueId:
+        return [...counts, Sum, Average, Median, Min, Max, Range];
+      case DatabasePropertyType.Date:
+        return [...counts, Min, Max, Range];
+      case DatabasePropertyType.Checkbox:
         return [
           CountAll,
-          CountValues,
-          CountEmpty,
-          DatabaseCalculation.Sum,
-          DatabaseCalculation.Average,
-          Min,
-          Max,
+          DatabaseCalculation.Checked,
+          DatabaseCalculation.Unchecked,
+          DatabaseCalculation.PercentChecked,
+          DatabaseCalculation.PercentUnchecked,
         ];
-      case DatabasePropertyType.Date:
-        return [CountAll, CountValues, CountEmpty, Min, Max];
-      case DatabasePropertyType.Checkbox:
-        return [CountAll, DatabaseCalculation.PercentChecked];
       default:
-        return [CountAll, CountValues, CountEmpty];
+        return counts;
     }
   }
 

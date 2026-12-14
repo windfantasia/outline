@@ -120,14 +120,15 @@ export type DatabaseFilter = {
 };
 
 /**
- * A group of conditions combined with one operator. Groups cannot be nested
- * inside other groups.
+ * A group of conditions combined with one operator. Groups can be nested
+ * inside other groups up to DatabaseValidation.maxFilterDepth levels,
+ * counting the top level list.
  */
 export type DatabaseFilterGroup = {
   /** How the conditions of the group are combined. */
   operator: "and" | "or";
-  /** The conditions of the group. */
-  filters: DatabaseFilter[];
+  /** The conditions and nested groups of the group. */
+  filters: DatabaseFilterItem[];
 };
 
 /** An entry of a list of filters, either a condition or a group of them. */
@@ -138,11 +139,20 @@ export enum DatabaseCalculation {
   CountAll = "count_all",
   CountValues = "count_values",
   CountEmpty = "count_empty",
+  CountUnique = "count_unique",
+  CountNotEmpty = "count_not_empty",
+  PercentEmpty = "percent_empty",
+  PercentNotEmpty = "percent_not_empty",
   Sum = "sum",
   Average = "average",
   Min = "min",
   Max = "max",
+  Median = "median",
+  Range = "range",
+  Checked = "checked",
+  Unchecked = "unchecked",
   PercentChecked = "percent_checked",
+  PercentUnchecked = "percent_unchecked",
 }
 
 /** A single sort applied to rows. */

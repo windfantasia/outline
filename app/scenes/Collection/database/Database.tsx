@@ -1,27 +1,42 @@
 import { observer } from "mobx-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import styled from "styled-components";
 import { s } from "@shared/styles";
 import {
   DatabasePropertyType,
-  DatabaseRowField,
   DatabaseViewType,
+  type DatabaseFilterItem,
+  type DatabasePropertyValue,
   type DatabaseViewConfig,
 } from "@shared/types";
 import { DatabasePropertyHelper } from "@shared/utils/DatabasePropertyHelper";
 import type Collection from "~/models/Collection";
+import Button from "~/components/Button";
 import usePolicy from "~/hooks/usePolicy";
 import useStores from "~/hooks/useStores";
+import type { DatabaseProperty } from "~/stores/DatabaseStore";
+import { AddFilterMenu } from "./AddFilterMenu";
+import { AddPropertyMenu } from "./AddPropertyMenu";
 import BoardView from "./BoardView";
 import CalendarView from "./CalendarView";
-import { HeaderButton, Select, showError } from "./common";
-import { AddFilterButtons, Filters } from "./Filters";
-import { completeFilters as completeFilterItems } from "./filterTree";
-import PropertyForm from "./PropertyForm";
+import { toDay } from "./calendarDates";
+import { TextButton, ToolbarButton, showError } from "./common";
+import { FilterBar } from "./FilterBar";
+import { newFilterFor } from "./filterOperators";
+import {
+  addFilter,
+  canAddCondition,
+  completeFilters as completeFilterItems,
+  newFilter,
+  normalizeTopLevel,
+} from "./filterTree";
 import { PropertiesPanel } from "./PropertiesPanel";
-import TimelineView from "./TimelineView";
+import { SortMenu } from "./SortMenu";
 import TableView from "./TableView";
+import TimelineView from "./TimelineView";
+import { ViewOptions } from "./ViewOptions";
+import { ViewTabs } from "./ViewTabs";
 
 type Props = {
   /** The collection to display as a database. */
@@ -31,6 +46,8 @@ type Props = {
 /**
  * Displays the documents of a collection as rows of a table, with a column
  * for each property defined on the collection. Values are edited in place.
+ * The toolbar above holds the tabs of the views and the filter, sort and
+ * layout options of the view that is shown.
  */
 const Database = observer(function Database_({ collection }: Props) {
   const { t } = useTranslation();
@@ -46,10 +63,22 @@ const Database = observer(function Database_({ collection }: Props) {
   const isTable = !view || view.type === DatabaseViewType.Table;
 
   const [loaded, setLoaded] = useState(false);
-  const filters = useMemo(() => view?.config.filters ?? [], [view]);
-  const sorts = useMemo(() => view?.config.sorts ?? [], [view]);
+  const [openFilter, setOpenFilter] = useState<number>();
+  // Changes when a row is added, to have the view load its rows again.
+  const [rowsVersion, setRowsVersion] = useState(0);
+  const converted = useRef(new Set<string>());
 
-  const filterOperator = view?.config.filterOperator;
+  // The top level of the filters is always combined with "and". A view saved
+  // with "or" is shown, and saved when it is edited, as one "or" group.
+  const { filters, filterOperator } = useMemo(
+    () =>
+      normalizeTopLevel(
+        view?.config.filters ?? [],
+        view?.config.filterOperator
+      ),
+    [view]
+  );
+  const sorts = useMemo(() => view?.config.sorts ?? [], [view]);
 
   // Filters that are still being filled in are not sent to the server.
   const completeFilters = useMemo(
@@ -73,30 +102,70 @@ const Database = observer(function Database_({ collection }: Props) {
     }
   };
 
-  const viewTypes = [
-    { type: DatabaseViewType.Table, name: t("Table") },
-    { type: DatabaseViewType.Board, name: t("Board") },
-    { type: DatabaseViewType.Calendar, name: t("Calendar") },
-    { type: DatabaseViewType.Timeline, name: t("Timeline") },
-  ];
-
-  const handleAddView = async (type: DatabaseViewType) => {
-    const name = viewTypes.find((item) => item.type === type)?.name ?? type;
-    try {
-      const created = await database.createView(collectionId, { name, type });
-      setViewId(created.id);
-    } catch (err) {
-      showError(err);
-    }
-  };
-
-  const handleDeleteView = () => {
+  useEffect(() => {
     if (
       view &&
-      window.confirm(t("Delete the view “{{ name }}”?", { name: view.name }))
+      can.update &&
+      view.config.filterOperator === "or" &&
+      filterOperator !== "or" &&
+      !converted.current.has(view.id)
     ) {
-      database.deleteView(view).catch(showError);
-      setViewId(undefined);
+      converted.current.add(view.id);
+      database
+        .updateView(view, {
+          config: { ...view.config, filters, filterOperator },
+        })
+        .catch(showError);
+    }
+  }, [database, view, can.update, filters, filterOperator]);
+
+  const saveFilters = (next: DatabaseFilterItem[]) =>
+    saveConfig({ filters: next, filterOperator });
+
+  const handleAddFilter = (property: DatabaseProperty | undefined) => {
+    saveFilters(addFilter(filters, newFilterFor(property)));
+    setOpenFilter(filters.length);
+  };
+
+  const handleAddAdvancedFilter = () => {
+    saveFilters([...filters, { operator: "and", filters: [newFilter()] }]);
+    setOpenFilter(filters.length);
+  };
+
+  /** The values a row added with the "New" button starts with. */
+  const newRowValues = (): Record<string, DatabasePropertyValue> => {
+    const config = view?.config;
+    if (
+      view?.type === DatabaseViewType.Calendar ||
+      view?.type === DatabaseViewType.Timeline
+    ) {
+      const date =
+        properties.find((item) => item.id === config?.datePropertyId) ??
+        properties.find((item) => item.type === DatabasePropertyType.Date);
+      const today = toDay(new Date());
+      return date
+        ? { [date.id]: { start: today, end: today, time: false } }
+        : {};
+    }
+    if (view?.type === DatabaseViewType.Board) {
+      const selects = properties.filter((item) =>
+        DatabasePropertyHelper.isSingleChoice(item.type)
+      );
+      const groupBy =
+        selects.find((item) => item.id === config?.groupByPropertyId) ??
+        selects[0];
+      const first = groupBy?.options.choices?.[0];
+      return groupBy && first ? { [groupBy.id]: first.id } : {};
+    }
+    return {};
+  };
+
+  const handleNew = async () => {
+    try {
+      await database.createRow(collectionId, { values: newRowValues() });
+      setRowsVersion((version) => version + 1);
+    } catch (err) {
+      showError(err);
     }
   };
 
@@ -113,15 +182,9 @@ const Database = observer(function Database_({ collection }: Props) {
           )}
         </p>
         {can.update ? (
-          <PropertyForm
-            onSubmit={async (attrs) => {
-              try {
-                await database.createProperty(collectionId, attrs);
-              } catch (err) {
-                showError(err);
-              }
-            }}
-          />
+          <AddPropertyMenu collectionId={collectionId} properties={properties}>
+            <TextButton type="button">+ {t("Property")}</TextButton>
+          </AddPropertyMenu>
         ) : (
           <p>{t("Only managers of the collection can add properties.")}</p>
         )}
@@ -129,245 +192,43 @@ const Database = observer(function Database_({ collection }: Props) {
     );
   }
 
-  const sort = sorts[0];
-  const sortTarget = sort?.propertyId ?? sort?.field ?? "";
-  const sortable = properties.filter(
-    (property) =>
-      property.type !== DatabasePropertyType.MultiSelect &&
-      property.type !== DatabasePropertyType.Person &&
-      property.type !== DatabasePropertyType.Relation &&
-      property.type !== DatabasePropertyType.CreatedBy &&
-      property.type !== DatabasePropertyType.UpdatedBy
-  );
+  const sortable = view?.type !== DatabaseViewType.Calendar;
+  const viewKey = `${view?.id}:${rowsVersion}`;
 
   return (
     <Wrapper>
       <Toolbar>
-        <ViewTabs>
-          {views.map((item) => (
-            <ViewTab
-              key={item.id}
-              type="button"
-              $active={item.id === view?.id}
-              onClick={() => setViewId(item.id)}
-            >
-              {item.name}
-            </ViewTab>
-          ))}
-          {can.update && view && views.length > 1 && (
-            <HeaderButton
-              type="button"
-              aria-label={t("Delete view")}
-              title={t("Delete view")}
-              onClick={handleDeleteView}
-            >
-              ×
-            </HeaderButton>
-          )}
-          {can.update && (
-            <Select
-              value=""
-              aria-label={t("Add view")}
-              onChange={(ev) => {
-                if (ev.target.value) {
-                  void handleAddView(ev.target.value as DatabaseViewType);
-                }
-              }}
-            >
-              <option value="">+ {t("View")}</option>
-              {viewTypes.map((item) => (
-                <option key={item.type} value={item.type}>
-                  {item.name}
-                </option>
-              ))}
-            </Select>
-          )}
-        </ViewTabs>
+        <ViewTabs
+          collectionId={collectionId}
+          views={views}
+          activeId={view?.id}
+          readOnly={!can.update}
+          onSelect={setViewId}
+        />
         <Controls>
-          {view?.type === DatabaseViewType.Board && (
-            <label>
-              {t("Group by")}{" "}
-              <Select
-                value={
-                  view.config.groupByPropertyId ??
-                  properties.find((item) =>
-                    DatabasePropertyHelper.isSingleChoice(item.type)
-                  )?.id ??
-                  ""
-                }
-                disabled={!can.update}
-                onChange={(ev) =>
-                  saveConfig({
-                    groupByPropertyId: ev.target.value || undefined,
-                  })
-                }
-              >
-                {properties
-                  .filter((item) =>
-                    DatabasePropertyHelper.isSingleChoice(item.type)
-                  )
-                  .map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.name}
-                    </option>
-                  ))}
-              </Select>
-            </label>
-          )}
-          {(view?.type === DatabaseViewType.Calendar ||
-            view?.type === DatabaseViewType.Timeline) && (
-            <label>
-              {t("Date")}{" "}
-              <Select
-                value={
-                  view.config.datePropertyId ??
-                  properties.find(
-                    (item) => item.type === DatabasePropertyType.Date
-                  )?.id ??
-                  ""
-                }
-                disabled={!can.update}
-                onChange={(ev) =>
-                  saveConfig({ datePropertyId: ev.target.value || undefined })
-                }
-              >
-                {properties
-                  .filter((item) => item.type === DatabasePropertyType.Date)
-                  .map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.name}
-                    </option>
-                  ))}
-              </Select>
-            </label>
-          )}
-          {view?.type === DatabaseViewType.Timeline && (
-            <label>
-              {t("Dependencies")}{" "}
-              <Select
-                value={view.config.timeline?.dependencyPropertyId ?? ""}
-                disabled={!can.update}
-                onChange={(ev) =>
-                  saveConfig({
-                    timeline: {
-                      ...view.config.timeline,
-                      dependencyPropertyId: ev.target.value || undefined,
-                    },
-                  })
-                }
-              >
-                <option value="">—</option>
-                {properties
-                  .filter((item) => item.type === DatabasePropertyType.Relation)
-                  .map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.name}
-                    </option>
-                  ))}
-              </Select>
-            </label>
-          )}
-          {view?.type === DatabaseViewType.Timeline &&
-            view.config.timeline?.dependencyPropertyId && (
-              <label>
-                <input
-                  type="checkbox"
-                  checked={view.config.timeline.autoShift === true}
-                  disabled={!can.update}
-                  onChange={(ev) =>
-                    saveConfig({
-                      timeline: {
-                        ...view.config.timeline,
-                        autoShift: ev.target.checked,
-                      },
-                    })
-                  }
-                />{" "}
-                {t("Auto shift")}
-              </label>
-            )}
-          {view?.type === DatabaseViewType.Timeline && (
-            <label>
-              {t("Color")}{" "}
-              <Select
-                value={view.config.groupByPropertyId ?? ""}
-                disabled={!can.update}
-                onChange={(ev) =>
-                  saveConfig({
-                    groupByPropertyId: ev.target.value || undefined,
-                  })
-                }
-              >
-                <option value="">—</option>
-                {properties
-                  .filter((item) =>
-                    DatabasePropertyHelper.isSingleChoice(item.type)
-                  )
-                  .map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.name}
-                    </option>
-                  ))}
-              </Select>
-            </label>
-          )}
-          <label hidden={view?.type === DatabaseViewType.Calendar}>
-            {t("Sort")}{" "}
-            <Select
-              value={sortTarget}
-              disabled={!can.update}
-              onChange={(ev) => {
-                const target = ev.target.value;
-                saveConfig({
-                  sorts: !target
-                    ? []
-                    : [
-                        {
-                          ...(target === DatabaseRowField.Title
-                            ? { field: DatabaseRowField.Title }
-                            : { propertyId: target }),
-                          direction: sort?.direction ?? "asc",
-                        },
-                      ],
-                });
-              }}
+          {can.update && (
+            <AddFilterMenu
+              properties={properties}
+              disabled={!canAddCondition(filters)}
+              onAdd={handleAddFilter}
+              onAddAdvanced={handleAddAdvancedFilter}
             >
-              <option value="">—</option>
-              <option value={DatabaseRowField.Title}>{t("Title")}</option>
-              {sortable.map((property) => (
-                <option key={property.id} value={property.id}>
-                  {property.name}
-                </option>
-              ))}
-            </Select>
-          </label>
-          {sort && view?.type !== DatabaseViewType.Calendar && (
-            <Select
-              value={sort.direction}
-              disabled={!can.update}
-              aria-label={t("Direction")}
-              onChange={(ev) =>
-                saveConfig({
-                  sorts: [
-                    { ...sort, direction: ev.target.value as "asc" | "desc" },
-                  ],
-                })
-              }
-            >
-              <option value="asc">{t("Ascending")}</option>
-              <option value="desc">{t("Descending")}</option>
-            </Select>
+              <ToolbarButton type="button" $active={filters.length > 0}>
+                {t("Filter")}
+              </ToolbarButton>
+            </AddFilterMenu>
           )}
-          {view?.type === DatabaseViewType.Table && (
-            <label>
-              <input
-                type="checkbox"
-                checked={view.config.subItems === true}
-                disabled={!can.update}
-                onChange={(ev) => saveConfig({ subItems: ev.target.checked })}
-              />{" "}
-              {t("Sub-items")}
-            </label>
+          {sortable && (can.update || sorts.length > 0) && (
+            <SortMenu
+              sorts={sorts}
+              properties={properties}
+              readOnly={!can.update}
+              onChange={(next) => saveConfig({ sorts: next })}
+            >
+              <ToolbarButton type="button" $active={sorts.length > 0}>
+                {t("Sort")}
+              </ToolbarButton>
+            </SortMenu>
           )}
           {view?.type === DatabaseViewType.Table && (
             <PropertiesPanel
@@ -377,22 +238,36 @@ const Database = observer(function Database_({ collection }: Props) {
               onChange={(ids) => saveConfig({ visiblePropertyIds: ids })}
             />
           )}
-          {can.update && (
-            <AddFilterButtons filters={filters} onChange={saveConfig} />
+          {view && can.update && (
+            <ViewOptions
+              view={view}
+              properties={properties}
+              readOnly={!can.update}
+              onChange={saveConfig}
+            />
+          )}
+          {can.createDocument && (
+            <Button type="button" onClick={() => void handleNew()}>
+              {t("New")}
+            </Button>
           )}
         </Controls>
       </Toolbar>
 
-      <Filters
+      <FilterBar
         filters={filters}
-        filterOperator={filterOperator}
         properties={properties}
         readOnly={!can.update}
-        onChange={saveConfig}
+        openIndex={openFilter}
+        onOpenIndexChange={setOpenFilter}
+        onChange={(config) => saveFilters(config.filters ?? filters)}
+        onAdd={handleAddFilter}
+        onAddAdvanced={handleAddAdvancedFilter}
       />
 
       {view && view.type === DatabaseViewType.Board && (
         <BoardView
+          key={viewKey}
           collection={collection}
           view={view}
           properties={properties}
@@ -403,6 +278,7 @@ const Database = observer(function Database_({ collection }: Props) {
       )}
       {view && view.type === DatabaseViewType.Calendar && (
         <CalendarView
+          key={viewKey}
           collection={collection}
           view={view}
           properties={properties}
@@ -413,6 +289,7 @@ const Database = observer(function Database_({ collection }: Props) {
       )}
       {view && view.type === DatabaseViewType.Timeline && (
         <TimelineView
+          key={viewKey}
           collection={collection}
           view={view}
           properties={properties}
@@ -423,6 +300,7 @@ const Database = observer(function Database_({ collection }: Props) {
       )}
       {isTable && (
         <TableView
+          key={viewKey}
           collection={collection}
           view={view}
           properties={properties}
@@ -430,6 +308,7 @@ const Database = observer(function Database_({ collection }: Props) {
           filterOperator={filterOperator}
           sorts={sorts}
           onSaveConfig={saveConfig}
+          onAddFilter={handleAddFilter}
         />
       )}
     </Wrapper>
@@ -454,32 +333,10 @@ const Toolbar = styled.div`
   margin-bottom: 8px;
 `;
 
-const ViewTabs = styled.div`
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-`;
-
-const ViewTab = styled.button<{ $active?: boolean }>`
-  border: 0;
-  padding: 4px 10px;
-  border-radius: 4px;
-  font-size: 14px;
-  cursor: var(--pointer);
-  color: ${(props) => (props.$active ? s("text") : s("textTertiary"))};
-  background: ${(props) =>
-    props.$active ? s("backgroundSecondary") : "transparent"};
-  font-weight: ${(props) => (props.$active ? 500 : 400)};
-
-  &:hover {
-    background: ${s("backgroundSecondary")};
-  }
-`;
-
 const Controls = styled.div`
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   font-size: 13px;
   color: ${s("textTertiary")};
 `;

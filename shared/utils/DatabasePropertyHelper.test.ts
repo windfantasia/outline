@@ -32,12 +32,20 @@ describe("DatabasePropertyHelper", () => {
   });
 
   describe("calculationsFor", () => {
-    it("should only count rows of the title and computed columns", () => {
+    const counts = [
+      DatabaseCalculation.CountAll,
+      DatabaseCalculation.CountValues,
+      DatabaseCalculation.CountUnique,
+      DatabaseCalculation.CountEmpty,
+      DatabaseCalculation.CountNotEmpty,
+      DatabaseCalculation.PercentEmpty,
+      DatabaseCalculation.PercentNotEmpty,
+    ];
+
+    it("should only count rows of the title and person columns", () => {
       for (const type of [
         "title",
-        DatabasePropertyType.CreatedTime,
         DatabasePropertyType.CreatedBy,
-        DatabasePropertyType.UpdatedTime,
         DatabasePropertyType.UpdatedBy,
       ] as const) {
         expect(DatabasePropertyHelper.calculationsFor(type)).toEqual([
@@ -46,49 +54,64 @@ describe("DatabasePropertyHelper", () => {
       }
     });
 
-    it("should offer aggregates for numbers", () => {
-      expect(
-        DatabasePropertyHelper.calculationsFor(DatabasePropertyType.Number)
-      ).toEqual([
-        DatabaseCalculation.CountAll,
-        DatabaseCalculation.CountValues,
-        DatabaseCalculation.CountEmpty,
-        DatabaseCalculation.Sum,
-        DatabaseCalculation.Average,
-        DatabaseCalculation.Min,
-        DatabaseCalculation.Max,
-      ]);
+    it("should offer the period for created and updated time", () => {
+      for (const type of [
+        DatabasePropertyType.CreatedTime,
+        DatabasePropertyType.UpdatedTime,
+      ] as const) {
+        expect(DatabasePropertyHelper.calculationsFor(type)).toEqual([
+          DatabaseCalculation.CountAll,
+          DatabaseCalculation.Min,
+          DatabaseCalculation.Max,
+          DatabaseCalculation.Range,
+        ]);
+      }
     });
 
-    it("should offer earliest and latest for dates", () => {
+    it("should offer aggregates for numbers and unique ids", () => {
+      for (const type of [
+        DatabasePropertyType.Number,
+        DatabasePropertyType.UniqueId,
+      ] as const) {
+        expect(DatabasePropertyHelper.calculationsFor(type)).toEqual([
+          ...counts,
+          DatabaseCalculation.Sum,
+          DatabaseCalculation.Average,
+          DatabaseCalculation.Median,
+          DatabaseCalculation.Min,
+          DatabaseCalculation.Max,
+          DatabaseCalculation.Range,
+        ]);
+      }
+    });
+
+    it("should offer earliest, latest and range for dates", () => {
       expect(
         DatabasePropertyHelper.calculationsFor(DatabasePropertyType.Date)
       ).toEqual([
-        DatabaseCalculation.CountAll,
-        DatabaseCalculation.CountValues,
-        DatabaseCalculation.CountEmpty,
+        ...counts,
         DatabaseCalculation.Min,
         DatabaseCalculation.Max,
+        DatabaseCalculation.Range,
       ]);
     });
 
-    it("should offer the percentage for checkboxes", () => {
+    it("should offer the checked counts for checkboxes", () => {
       expect(
         DatabasePropertyHelper.calculationsFor(DatabasePropertyType.Checkbox)
       ).toEqual([
         DatabaseCalculation.CountAll,
+        DatabaseCalculation.Checked,
+        DatabaseCalculation.Unchecked,
         DatabaseCalculation.PercentChecked,
+        DatabaseCalculation.PercentUnchecked,
       ]);
     });
 
     it("should offer counts for other types", () => {
       expect(
         DatabasePropertyHelper.calculationsFor(DatabasePropertyType.Text)
-      ).toEqual([
-        DatabaseCalculation.CountAll,
-        DatabaseCalculation.CountValues,
-        DatabaseCalculation.CountEmpty,
-      ]);
+      ).toEqual(counts);
     });
   });
 

@@ -284,11 +284,12 @@ export default class DatabaseStore {
    * first so that the view responds immediately.
    *
    * @param view the view to update.
-   * @param attrs the attributes to change.
+   * @param attrs the attributes to change, the index places the view among
+   * the others.
    */
   async updateView(
     view: DatabaseView,
-    attrs: { name?: string; config?: DatabaseViewConfig }
+    attrs: { name?: string; config?: DatabaseViewConfig; index?: string }
   ) {
     this.addView({ ...view, ...attrs });
     try {
