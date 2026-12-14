@@ -5,6 +5,8 @@ import "./attachment";
 import "./authenticationProvider";
 import "./collection";
 import "./comment";
+import "./databaseProperty";
+import "./databaseView";
 import "./document";
 import "./externalGroup";
 import "./fileOperation";

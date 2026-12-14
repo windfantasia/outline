@@ -9,6 +9,9 @@ import {
   GroupMembership,
   GroupUser,
   Pin,
+  DatabaseProperty,
+  DatabaseView,
+  DocumentPropertyValue,
   Share,
   Star,
   Team,
@@ -37,6 +40,11 @@ import {
   presentGroupUser,
   presentImport,
 } from "@server/presenters";
+import {
+  presentDatabaseProperty,
+  presentDatabaseView,
+  presentDocumentPropertyValue,
+} from "@server/presenters/database";
 import presentNotification from "@server/presenters/notification";
 import type { Event } from "../../types";
 
@@ -622,6 +630,64 @@ export default class WebsocketsProcessor {
         return socketio
           .to(`user-${event.actorId}`)
           .emit(event.name, presentImport(importModel));
+      }
+
+      case "database_properties.create":
+      case "database_properties.update": {
+        const property = await DatabaseProperty.findByPk(event.modelId);
+        if (!property) {
+          return;
+        }
+        return socketio
+          .to(`collection-${property.collectionId}`)
+          .emit(event.name, presentDatabaseProperty(property));
+      }
+
+      case "database_views.create":
+      case "database_views.update": {
+        const view = await DatabaseView.findByPk(event.modelId);
+        if (!view) {
+          return;
+        }
+        return socketio
+          .to(`collection-${view.collectionId}`)
+          .emit(event.name, presentDatabaseView(view));
+      }
+
+      case "database_properties.delete":
+      case "database_views.delete": {
+        return socketio
+          .to(`collection-${event.collectionId}`)
+          .emit(event.name, {
+            modelId: event.modelId,
+            collectionId: event.collectionId,
+          });
+      }
+
+      case "documents.properties_update": {
+        const document = await Document.findByPk(event.documentId, {
+          paranoid: false,
+        });
+        if (!document) {
+          return;
+        }
+        const propertyIds = event.data.propertyIds;
+        const [values, channels] = await Promise.all([
+          DocumentPropertyValue.findAll({
+            where: { documentId: document.id, propertyId: propertyIds },
+          }),
+          this.getDocumentEventChannels(event, document),
+        ]);
+        const storedIds = new Set(values.map((value) => value.propertyId));
+
+        // The values are sent rather than only their ids, so that clients can
+        // apply them without another request for every changed cell.
+        return socketio.to(channels).emit(event.name, {
+          documentId: document.id,
+          collectionId: document.collectionId,
+          values: values.map(presentDocumentPropertyValue),
+          clearedPropertyIds: propertyIds.filter((id) => !storedIds.has(id)),
+        });
       }
 
       case "pins.create":

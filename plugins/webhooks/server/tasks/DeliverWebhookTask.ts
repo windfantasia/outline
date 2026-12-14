@@ -329,6 +329,15 @@ export default class DeliverWebhookTask extends BaseTask<Props> {
       case "passkeys.delete":
         // Ignored
         return;
+      case "database_properties.create":
+      case "database_properties.update":
+      case "database_properties.delete":
+      case "database_views.create":
+      case "database_views.update":
+      case "database_views.delete":
+      case "documents.properties_update":
+        // Ignored
+        return;
       default:
         assertUnreachable(event);
     }

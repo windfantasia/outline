@@ -1,0 +1,6 @@
+{
+  "id": "database",
+  "name": "Database",
+  "priority": 0,
+  "description": "Adds properties and saved views to collections, so that their documents can be used as database rows."
+}

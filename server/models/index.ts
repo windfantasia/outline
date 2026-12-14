@@ -14,9 +14,15 @@ export { default as UserMembership } from "./UserMembership";
 
 export { default as Comment } from "./Comment";
 
+export { default as DatabaseProperty } from "./DatabaseProperty";
+
+export { default as DatabaseView } from "./DatabaseView";
+
 export { default as Document } from "./Document";
 
 export { default as DocumentInsight } from "./DocumentInsight";
+
+export { default as DocumentPropertyValue } from "./DocumentPropertyValue";
 
 export { default as Event } from "./Event";
 

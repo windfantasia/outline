@@ -31,6 +31,8 @@ import type {
   UserPasskey,
   WebhookSubscription,
   Pin,
+  DatabaseProperty,
+  DatabaseView,
   Star,
   Document,
   Collection,
@@ -428,6 +430,35 @@ export type TeamEvent = BaseEvent<Team> & {
   name: "teams.create" | "teams.update" | "teams.delete" | "teams.destroy";
 };
 
+export type DatabasePropertyEvent = BaseEvent<DatabaseProperty> & {
+  name:
+    | "database_properties.create"
+    | "database_properties.update"
+    | "database_properties.delete";
+  modelId: string;
+  collectionId: string;
+};
+
+export type DatabaseViewEvent = BaseEvent<DatabaseView> & {
+  name:
+    | "database_views.create"
+    | "database_views.update"
+    | "database_views.delete";
+  modelId: string;
+  collectionId: string;
+};
+
+export type DocumentPropertiesEvent = BaseEvent<Document> & {
+  name: "documents.properties_update";
+  modelId: string;
+  documentId: string;
+  collectionId: string;
+  data: {
+    /** The properties whose value was written or cleared. */
+    propertyIds: string[];
+  };
+};
+
 export type PinEvent = BaseEvent<Pin> & {
   name: "pins.create" | "pins.update" | "pins.delete";
   modelId: string;
@@ -569,6 +600,9 @@ export type Event =
   | DocumentMovedEvent
   | DocumentGroupEvent
   | PinEvent
+  | DatabasePropertyEvent
+  | DatabaseViewEvent
+  | DocumentPropertiesEvent
   | CommentEvent
   | StarEvent
   | CollectionEvent

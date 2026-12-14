@@ -1,0 +1,405 @@
+import { addDays } from "date-fns";
+import type { Order } from "sequelize";
+import { Sequelize } from "sequelize";
+import type { Literal } from "sequelize/types/utils";
+import {
+  DatabaseFilterOperator as Operator,
+  DatabasePropertyType,
+  DatabaseRowField,
+  type DatabaseFilter,
+  type DatabaseSort,
+} from "@shared/types";
+import { DatabasePropertyHelper } from "@shared/utils/DatabasePropertyHelper";
+import { ValidationError } from "@server/errors";
+import type { DatabaseProperty } from "@server/models";
+import { sequelize } from "@server/storage/database";
+import { QueryHelper } from "@server/storage/QueryHelper";
+
+type Properties = Map<string, DatabaseProperty>;
+
+/** A period of time that both ends are part of. */
+type Period = { start: Date; end: Date };
+
+const escape = (value: string | number) => sequelize.escape(value);
+
+const timestamp = (date: Date) => `${escape(date.toISOString())}::timestamptz`;
+
+/**
+ * Builds a correlated subquery over the values of one property for the
+ * document of the outer query.
+ *
+ * @param propertyId the property to read values of.
+ * @param select the expression to select.
+ * @param condition an additional condition on the value, if any.
+ * @returns the SQL of the subquery, without parentheses.
+ */
+function valueSubquery(propertyId: string, select: string, condition?: string) {
+  return `SELECT ${select} FROM "document_property_values" AS "v" WHERE "v"."documentId" = "document"."id" AND "v"."propertyId" = ${escape(
+    propertyId
+  )}${condition ? ` AND ${condition}` : ""}`;
+}
+
+const exists = (propertyId: string, condition?: string) =>
+  `EXISTS (${valueSubquery(propertyId, "1", condition)})`;
+
+const notExists = (propertyId: string, condition?: string) =>
+  `NOT ${exists(propertyId, condition)}`;
+
+/**
+ * Parses a day or timestamp sent in a filter into the period it covers. A day
+ * covers up to its last millisecond, a timestamp covers a single moment.
+ *
+ * @param value the day as YYYY-MM-DD or an ISO 8601 timestamp.
+ * @returns the period covered.
+ * @throws ValidationError if the value is neither.
+ */
+function parsePeriod(value: unknown): Period {
+  const day = DatabasePropertyHelper.parseDay(value);
+  if (day) {
+    return { start: day, end: new Date(addDays(day, 1).getTime() - 1) };
+  }
+  const moment = DatabasePropertyHelper.parseTimestamp(value);
+  if (moment) {
+    return { start: moment, end: moment };
+  }
+  throw ValidationError(
+    "Filter value must be a date formatted as YYYY-MM-DD or an ISO 8601 timestamp"
+  );
+}
+
+/**
+ * Parses a range sent as two days or timestamps into one period.
+ *
+ * @param value the range with a start and an end.
+ * @returns the period covered.
+ * @throws ValidationError if the range is not valid.
+ */
+export function parseRange(value: unknown): Period {
+  if (typeof value !== "object" || value === null) {
+    throw ValidationError("Range must be an object with a start and an end");
+  }
+  const { start, end } = value as { start?: unknown; end?: unknown };
+  const period = { start: parsePeriod(start).start, end: parsePeriod(end).end };
+  if (period.end.getTime() < period.start.getTime()) {
+    throw ValidationError("Range end must not be before start");
+  }
+  return period;
+}
+
+const overlaps = (period: Period) =>
+  `"v"."valueDateStart" <= ${timestamp(period.end)} AND "v"."valueDateEnd" >= ${timestamp(
+    period.start
+  )}`;
+
+const unsupported = (operator: Operator, type: string) =>
+  ValidationError(`The ${operator} filter cannot be used with ${type}`);
+
+function assertValue<T extends "string" | "number" | "boolean">(
+  value: unknown,
+  type: T
+): T extends "string" ? string : T extends "number" ? number : boolean {
+  if (typeof value !== type || (type === "number" && !Number.isFinite(value))) {
+    throw ValidationError(`Filter value must be a ${type}`);
+  }
+  return value as never;
+}
+
+function propertyCondition(
+  property: DatabaseProperty,
+  { operator, value }: DatabaseFilter
+): string {
+  const id = property.id;
+
+  if (operator === Operator.IsEmpty) {
+    return notExists(id);
+  }
+  if (operator === Operator.IsNotEmpty) {
+    return exists(id);
+  }
+
+  switch (property.type) {
+    case DatabasePropertyType.Text:
+    case DatabasePropertyType.Url: {
+      const text = assertValue(value, "string");
+      switch (operator) {
+        case Operator.Is:
+          return exists(id, `"v"."valueText" = ${escape(text)}`);
+        case Operator.IsNot:
+          return notExists(id, `"v"."valueText" = ${escape(text)}`);
+        case Operator.Contains:
+          return exists(
+            id,
+            `"v"."valueText" ILIKE ${escape(QueryHelper.likeContains(text))}`
+          );
+        default:
+          throw unsupported(operator, property.type);
+      }
+    }
+
+    case DatabasePropertyType.Number: {
+      const number = escape(assertValue(value, "number"));
+      switch (operator) {
+        case Operator.Is:
+          return exists(id, `"v"."valueNumber" = ${number}`);
+        case Operator.IsNot:
+          return notExists(id, `"v"."valueNumber" = ${number}`);
+        case Operator.GreaterThan:
+          return exists(id, `"v"."valueNumber" > ${number}`);
+        case Operator.LessThan:
+          return exists(id, `"v"."valueNumber" < ${number}`);
+        default:
+          throw unsupported(operator, property.type);
+      }
+    }
+
+    case DatabasePropertyType.Checkbox: {
+      // A document without a value is treated as unchecked.
+      const checked = assertValue(value, "boolean");
+      const isChecked = exists(id, `"v"."valueBoolean" = true`);
+      const isUnchecked = notExists(id, `"v"."valueBoolean" = true`);
+      switch (operator) {
+        case Operator.Is:
+          return checked ? isChecked : isUnchecked;
+        case Operator.IsNot:
+          return checked ? isUnchecked : isChecked;
+        default:
+          throw unsupported(operator, property.type);
+      }
+    }
+
+    case DatabasePropertyType.Select:
+    case DatabasePropertyType.MultiSelect:
+    case DatabasePropertyType.Person: {
+      if (!DatabasePropertyHelper.isUUID(value)) {
+        throw ValidationError("Filter value must be an id");
+      }
+      const contains = `"v"."valueIds" @> ARRAY[${escape(value)}]::uuid[]`;
+      switch (operator) {
+        case Operator.Is:
+        case Operator.Contains:
+          return exists(id, contains);
+        case Operator.IsNot:
+          return notExists(id, contains);
+        default:
+          throw unsupported(operator, property.type);
+      }
+    }
+
+    case DatabasePropertyType.Date: {
+      switch (operator) {
+        case Operator.Is:
+          return exists(id, overlaps(parsePeriod(value)));
+        case Operator.IsNot:
+          return notExists(id, overlaps(parsePeriod(value)));
+        case Operator.Before:
+          return exists(
+            id,
+            `"v"."valueDateStart" < ${timestamp(parsePeriod(value).start)}`
+          );
+        case Operator.After:
+          return exists(
+            id,
+            `"v"."valueDateEnd" > ${timestamp(parsePeriod(value).end)}`
+          );
+        case Operator.Within:
+          return exists(id, overlaps(parseRange(value)));
+        default:
+          throw unsupported(operator, property.type);
+      }
+    }
+
+    default:
+      throw unsupported(operator, property.type);
+  }
+}
+
+function fieldCondition({ field, operator, value }: DatabaseFilter): string {
+  switch (field) {
+    case DatabaseRowField.Title: {
+      const column = `"document"."title"`;
+      switch (operator) {
+        case Operator.IsEmpty:
+          return `${column} = ''`;
+        case Operator.IsNotEmpty:
+          return `${column} != ''`;
+        case Operator.Is:
+          return `${column} = ${escape(assertValue(value, "string"))}`;
+        case Operator.IsNot:
+          return `${column} != ${escape(assertValue(value, "string"))}`;
+        case Operator.Contains:
+          return `${column} ILIKE ${escape(
+            QueryHelper.likeContains(assertValue(value, "string"))
+          )}`;
+        default:
+          throw unsupported(operator, "title");
+      }
+    }
+
+    case DatabaseRowField.CreatedAt:
+    case DatabaseRowField.UpdatedAt: {
+      const column = `"document"."${field}"`;
+      switch (operator) {
+        case Operator.Before:
+          return `${column} < ${timestamp(parsePeriod(value).start)}`;
+        case Operator.After:
+          return `${column} > ${timestamp(parsePeriod(value).end)}`;
+        case Operator.Is:
+        case Operator.Within: {
+          const period =
+            operator === Operator.Is ? parsePeriod(value) : parseRange(value);
+          return `${column} BETWEEN ${timestamp(period.start)} AND ${timestamp(
+            period.end
+          )}`;
+        }
+        default:
+          throw unsupported(operator, field);
+      }
+    }
+
+    case DatabaseRowField.CreatedBy: {
+      if (!DatabasePropertyHelper.isUUID(value)) {
+        throw ValidationError("Filter value must be an id");
+      }
+      switch (operator) {
+        case Operator.Is:
+          return `"document"."createdById" = ${escape(value)}`;
+        case Operator.IsNot:
+          return `"document"."createdById" != ${escape(value)}`;
+        default:
+          throw unsupported(operator, "createdById");
+      }
+    }
+
+    default:
+      throw ValidationError("Filter must name a property or a field");
+  }
+}
+
+function findProperty(properties: Properties, propertyId: string) {
+  const property = properties.get(propertyId);
+  if (!property) {
+    throw ValidationError(`Property ${propertyId} does not exist`);
+  }
+  return property;
+}
+
+/**
+ * Builds the conditions that documents must match for a list of filters. The
+ * conditions refer to the documents table as "document" and are meant to be
+ * combined with AND.
+ *
+ * @param filters the filters to apply.
+ * @param properties the properties of the collection, by id.
+ * @returns one SQL condition per filter.
+ * @throws ValidationError if a filter is not valid for its property.
+ */
+export function buildFilterConditions(
+  filters: DatabaseFilter[],
+  properties: Properties
+): Literal[] {
+  return filters.map((filter) =>
+    Sequelize.literal(
+      filter.propertyId
+        ? propertyCondition(findProperty(properties, filter.propertyId), filter)
+        : fieldCondition(filter)
+    )
+  );
+}
+
+/**
+ * Builds the condition that selects documents by the period their value of a
+ * date property covers.
+ *
+ * @param property the date property.
+ * @param options.range the period values must overlap, if any.
+ * @param options.withoutDate true to select documents that have no value.
+ * @returns the SQL condition.
+ * @throws ValidationError if the property is not a date.
+ */
+export function buildDateCondition(
+  property: DatabaseProperty,
+  options: { range?: Period; withoutDate?: boolean }
+): Literal {
+  if (property.type !== DatabasePropertyType.Date) {
+    throw ValidationError("datePropertyId must refer to a date property");
+  }
+  return Sequelize.literal(
+    options.withoutDate
+      ? notExists(property.id)
+      : exists(property.id, options.range ? overlaps(options.range) : undefined)
+  );
+}
+
+function sortExpression(property: DatabaseProperty): string {
+  switch (property.type) {
+    case DatabasePropertyType.Text:
+    case DatabasePropertyType.Url:
+      return `"v"."valueText"`;
+    case DatabasePropertyType.Number:
+      return `"v"."valueNumber"`;
+    case DatabasePropertyType.Checkbox:
+      return `"v"."valueBoolean"`;
+    case DatabasePropertyType.Date:
+      return `"v"."valueDateStart"`;
+    case DatabasePropertyType.Select: {
+      // Sorted by the order of the choices rather than by their names.
+      const ids = (property.options?.choices ?? [])
+        .map((choice) => choice.id)
+        .filter((id) => DatabasePropertyHelper.isUUID(id));
+      return ids.length
+        ? `array_position(ARRAY[${ids
+            .map((id) => escape(id))
+            .join(", ")}]::uuid[], "v"."valueIds"[1])`
+        : "NULL::int";
+    }
+    default:
+      throw ValidationError(`Rows cannot be sorted by ${property.type}`);
+  }
+}
+
+/**
+ * Builds the order of rows for a list of sorts. Documents without a value are
+ * placed last in either direction, and the document id is appended so that
+ * the order is stable between pages.
+ *
+ * @param sorts the sorts to apply, in order of precedence.
+ * @param properties the properties of the collection, by id.
+ * @returns the order to pass to Sequelize.
+ * @throws ValidationError if a sort is not valid for its property.
+ */
+export function buildOrder(
+  sorts: DatabaseSort[],
+  properties: Properties
+): Order {
+  const order: (Literal | [string, string])[] = [];
+
+  for (const sort of sorts) {
+    const direction = sort.direction === "desc" ? "DESC" : "ASC";
+
+    if (sort.propertyId) {
+      const property = findProperty(properties, sort.propertyId);
+      order.push(
+        Sequelize.literal(
+          `(${valueSubquery(
+            property.id,
+            sortExpression(property)
+          )}) ${direction} NULLS LAST`
+        )
+      );
+    } else if (
+      sort.field &&
+      Object.values(DatabaseRowField).includes(sort.field)
+    ) {
+      order.push([sort.field, direction]);
+    } else {
+      throw ValidationError("Sort must name a property or a field");
+    }
+  }
+
+  if (!order.length) {
+    order.push(["updatedAt", "DESC"]);
+  }
+  order.push(["id", "ASC"]);
+
+  return order as Order;
+}

@@ -1,0 +1,132 @@
+/**
+ * Types for collection databases: properties defined on a collection, the
+ * values documents hold for them, and the saved views that display them.
+ */
+
+/** The kind of value a database property holds. */
+export enum DatabasePropertyType {
+  Text = "text",
+  Number = "number",
+  Select = "select",
+  MultiSelect = "multi_select",
+  Date = "date",
+  Person = "person",
+  Checkbox = "checkbox",
+  Url = "url",
+}
+
+/** The layout a database view displays its rows in. */
+export enum DatabaseViewType {
+  Table = "table",
+  Board = "board",
+  Calendar = "calendar",
+  Timeline = "timeline",
+}
+
+/** A choice of a select or multi-select property. */
+export type DatabasePropertyChoice = {
+  /** Unique identifier of the choice, a UUID. */
+  id: string;
+  /** Display name of the choice. */
+  name: string;
+  /** Color of the choice as a hex value. */
+  color?: string;
+};
+
+/** Type specific settings of a database property. */
+export type DatabasePropertyOptions = {
+  /** The choices of a select or multi-select property, in display order. */
+  choices?: DatabasePropertyChoice[];
+  /** How a number property is displayed. */
+  numberFormat?: "plain" | "comma" | "percent";
+  /** Whether a date property may include a time of day. */
+  includeTime?: boolean;
+  /** Whether a date property may hold a range with a different end. */
+  allowRange?: boolean;
+};
+
+/** The value of a date property. */
+export type DatabaseDateValue = {
+  /**
+   * The first day as YYYY-MM-DD when `time` is false, otherwise an ISO 8601
+   * timestamp.
+   */
+  start: string;
+  /** The last day or moment, inclusive. Equal to `start` when omitted. */
+  end?: string;
+  /** Whether the value includes a time of day. */
+  time?: boolean;
+};
+
+/** The value a document holds for a property, by property type. */
+export type DatabasePropertyValue =
+  | string
+  | number
+  | boolean
+  | string[]
+  | DatabaseDateValue;
+
+/** The operators available to filter rows with. */
+export enum DatabaseFilterOperator {
+  Is = "is",
+  IsNot = "is_not",
+  Contains = "contains",
+  IsEmpty = "is_empty",
+  IsNotEmpty = "is_not_empty",
+  GreaterThan = "gt",
+  LessThan = "lt",
+  Before = "before",
+  After = "after",
+  Within = "within",
+}
+
+/** Fields of the document itself that rows can be filtered and sorted by. */
+export enum DatabaseRowField {
+  Title = "title",
+  CreatedAt = "createdAt",
+  UpdatedAt = "updatedAt",
+  CreatedBy = "createdById",
+}
+
+/** A single condition rows must match. Conditions are combined with AND. */
+export type DatabaseFilter = {
+  /** The property to filter by. Exactly one of propertyId and field is set. */
+  propertyId?: string;
+  /** The document field to filter by. */
+  field?: DatabaseRowField;
+  /** The comparison to apply. */
+  operator: DatabaseFilterOperator;
+  /** The value to compare with, not used by the empty operators. */
+  value?: string | number | boolean | { start: string; end: string };
+};
+
+/** A single sort applied to rows. */
+export type DatabaseSort = {
+  /** The property to sort by. Exactly one of propertyId and field is set. */
+  propertyId?: string;
+  /** The document field to sort by. */
+  field?: DatabaseRowField;
+  /** The direction of the sort. */
+  direction: "asc" | "desc";
+};
+
+/** The saved settings of a database view. */
+export type DatabaseViewConfig = {
+  /** Conditions rows must match to be displayed. */
+  filters?: DatabaseFilter[];
+  /** Sorts applied to rows, in order of precedence. */
+  sorts?: DatabaseSort[];
+  /** The property rows are grouped by, for the board and timeline. */
+  groupByPropertyId?: string;
+  /** The properties displayed, in order. */
+  visiblePropertyIds?: string[];
+  /** Column widths of the table in pixels, keyed by property id. */
+  columnWidths?: Record<string, number>;
+  /** The date property the calendar and timeline are laid out by. */
+  datePropertyId?: string;
+  /** Settings of the timeline. */
+  timeline?: {
+    zoom?: "day" | "week" | "month" | "quarter";
+    showWeekends?: boolean;
+  };
+};
