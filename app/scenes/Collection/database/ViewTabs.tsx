@@ -15,7 +15,9 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import fractionalIndex from "fractional-index";
-import { DuplicateIcon, PlusIcon, TrashIcon } from "outline-icons";
+import { DuplicateIcon, LinkIcon, PlusIcon, TrashIcon } from "outline-icons";
+import copy from "copy-to-clipboard";
+import { toast } from "sonner";
 import { observer } from "mobx-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -44,6 +46,8 @@ import {
 } from "~/components/primitives/components/Menu";
 import useStores from "~/hooks/useStores";
 import type { DatabaseView } from "~/stores/DatabaseStore";
+import { collectionPath } from "~/utils/routeHelpers";
+import { CollectionTab } from "../components/Navigation";
 import { mobileQuery, showError } from "./common";
 import { useViewLayouts } from "./viewTypes";
 
@@ -56,6 +60,8 @@ type Props = {
   activeId?: string;
   /** Whether the user may change the views. */
   readOnly: boolean;
+  /** Whether the database is shown inside a document, where views are not managed. */
+  embedded?: boolean;
   /** Called with the id of the view to show. */
   onSelect: (id: string) => void;
 };
@@ -70,6 +76,7 @@ export const ViewTabs = observer(function ViewTabs_({
   views,
   activeId,
   readOnly,
+  embedded,
   onSelect,
 }: Props) {
   const { t } = useTranslation();
@@ -131,6 +138,7 @@ export const ViewTabs = observer(function ViewTabs_({
               collectionId={collectionId}
               active={view.id === activeId}
               readOnly={readOnly}
+              embedded={embedded}
               canDelete={views.length > 1}
               menuOpen={menuViewId === view.id}
               onMenuOpenChange={(open) =>
@@ -141,7 +149,7 @@ export const ViewTabs = observer(function ViewTabs_({
           ))}
         </SortableContext>
       </DndContext>
-      {!readOnly && (
+      {!readOnly && !embedded && (
         <MenuProvider variant="dropdown">
           <Menu>
             <MenuTrigger>
@@ -171,6 +179,7 @@ type ViewTabProps = {
   collectionId: string;
   active: boolean;
   readOnly: boolean;
+  embedded?: boolean;
   canDelete: boolean;
   menuOpen: boolean;
   onMenuOpenChange: (open: boolean) => void;
@@ -183,22 +192,35 @@ function ViewTab({
   collectionId,
   active,
   readOnly,
+  embedded,
   canDelete,
   menuOpen,
   onMenuOpenChange,
   onSelect,
 }: ViewTabProps) {
   const { t } = useTranslation();
-  const { database, dialogs } = useStores();
+  const { database, dialogs, collections } = useStores();
+  const manage = !readOnly && !embedded;
   const { attributes, listeners, setNodeRef, transform, transition } =
-    useSortable({ id: view.id, disabled: readOnly });
+    useSortable({ id: view.id, disabled: !manage });
 
   const handleClick = () => {
     if (!active) {
       onSelect(view.id);
-    } else if (!readOnly) {
+    } else {
       onMenuOpenChange(!menuOpen);
     }
+  };
+
+  const handleCopyLink = () => {
+    onMenuOpenChange(false);
+    const collection = collections.get(collectionId);
+    if (!collection) {
+      return;
+    }
+    const url = `${window.location.origin}${collectionPath(collection, CollectionTab.Database)}?view=${encodeURIComponent(view.id)}`;
+    copy(url);
+    toast.success(t("Link copied"));
   };
 
   const handleDuplicate = async () => {
@@ -266,14 +288,24 @@ function ViewTab({
         aria-label={view.name}
         onPointerDownOutside={handleOutside}
       >
-        <NameField view={view} onDone={() => onMenuOpenChange(false)} />
-        <MenuButton type="button" onClick={() => void handleDuplicate()}>
+        {manage && (
+          <NameField view={view} onDone={() => onMenuOpenChange(false)} />
+        )}
+        <MenuButton type="button" onClick={handleCopyLink}>
           <MenuIconWrapper aria-hidden>
-            <DuplicateIcon size={20} />
+            <LinkIcon size={20} />
           </MenuIconWrapper>
-          <MenuLabel>{t("Duplicate")}</MenuLabel>
+          <MenuLabel>{t("Copy link to view")}</MenuLabel>
         </MenuButton>
-        {canDelete && (
+        {manage && (
+          <MenuButton type="button" onClick={() => void handleDuplicate()}>
+            <MenuIconWrapper aria-hidden>
+              <DuplicateIcon size={20} />
+            </MenuIconWrapper>
+            <MenuLabel>{t("Duplicate")}</MenuLabel>
+          </MenuButton>
+        )}
+        {manage && canDelete && (
           <MenuButton type="button" $dangerous onClick={handleDelete}>
             <MenuIconWrapper aria-hidden>
               <TrashIcon size={20} />

@@ -1,4 +1,5 @@
 import { BrowserIcon } from "outline-icons";
+import { DatabaseIcon } from "outline-icons";
 import * as React from "react";
 import styled from "styled-components";
 import type { Primitive } from "utility-types";
@@ -8,6 +9,7 @@ import type { IntegrationSettings, IntegrationType } from "../../types";
 import { urlRegex } from "../../utils/urls";
 import Image from "../components/Img";
 import Berrycast from "./Berrycast";
+import DatabaseView from "./DatabaseView";
 import Diagrams from "./Diagrams";
 import Dropbox from "./Dropbox";
 import Gist from "./Gist";
@@ -232,6 +234,18 @@ const embeds: EmbedDescriptor[] = [
     transformMatch: (matches) =>
       `https://codepen.io/${matches[1]}/embed/${matches[3]}`,
     icon: <Img src="/images/codepen.png" alt="CodePen" $invertable />,
+  }),
+  new EmbedDescriptor({
+    id: "database-view",
+    title: "Database view",
+    keywords: "database table board calendar timeline",
+    placeholder: "Paste a database view link",
+    regexMatch: [
+      /^https?:\/\/[^/?#]+\/collection\/[A-Za-z0-9-]+\/database(?:\?[^#]*)?$/,
+    ],
+    icon: <DatabaseIcon />,
+    component: DatabaseView,
+    hideToolbar: true,
   }),
   new EmbedDescriptor({
     id: "dbdiagram",

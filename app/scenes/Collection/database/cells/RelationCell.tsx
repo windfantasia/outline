@@ -13,7 +13,7 @@ import {
   PopoverTrigger,
 } from "~/components/primitives/Popover";
 import useStores from "~/hooks/useStores";
-import { isPlainClick, useRowPeek } from "../RowPeekContext";
+import { isPlainClick, openInTop, useRowPeek } from "../RowPeekContext";
 import { CellButton, Chip, Chips } from "./cellStyles";
 import type { CellProps } from "./CellProps";
 import { defaultChoiceColor } from "./choices";
@@ -37,7 +37,7 @@ export const RelationCell = observer(function RelationCell_({
   const { t } = useTranslation();
   const { database } = useStores();
   const history = useHistory();
-  const { openRow, available } = useRowPeek();
+  const { openRow, available, embedded } = useRowPeek();
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState(false);
   const [found, setFound] = useState<DatabaseRelatedDocument[]>([]);
@@ -88,6 +88,8 @@ export const RelationCell = observer(function RelationCell_({
       event.preventDefault();
       if (available && related.collectionId === property.collectionId) {
         openRow(related.id);
+      } else if (embedded) {
+        openInTop(related.path);
       } else {
         history.push(related.path);
       }
@@ -103,6 +105,7 @@ export const RelationCell = observer(function RelationCell_({
         <ChipLink
           key={item.id}
           to={item.path}
+          target={embedded ? "_top" : undefined}
           onClick={handleOpenDocument(item)}
         >
           <Chip $color={defaultChoiceColor}>{item.title || t("Untitled")}</Chip>

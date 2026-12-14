@@ -16,7 +16,7 @@ type Props = LinkProps & {
  * the link to the page of the document.
  */
 export function PeekLink({ rowId, rowIds, onClick, ...rest }: Props) {
-  const { openRow } = useRowPeek();
+  const { openRow, embedded } = useRowPeek();
 
   const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
     onClick?.(event);
@@ -27,5 +27,11 @@ export function PeekLink({ rowId, rowIds, onClick, ...rest }: Props) {
     openRow(rowId, rowIds);
   };
 
-  return <Link {...rest} onClick={handleClick} />;
+  return (
+    <Link
+      {...rest}
+      target={embedded ? "_top" : rest.target}
+      onClick={handleClick}
+    />
+  );
 }

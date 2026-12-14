@@ -16,6 +16,9 @@ import { isAppRootDomain } from "~/utils/urls";
 const Authenticated = lazy(() => import("~/components/Authenticated"));
 const AuthenticatedRoutes = lazy(() => import("./authenticated"));
 const Shared = lazy(() => import("~/scenes/Shared"));
+const DatabaseEmbed = lazy(
+  () => import("~/scenes/Collection/database/DatabaseEmbed")
+);
 const Login = lazy(() => import("~/scenes/Login"));
 const Logout = lazy(() => import("~/scenes/Logout"));
 const OAuthAuthorize = lazy(() => import("~/scenes/Login/OAuthAuthorize"));
@@ -83,6 +86,15 @@ export default function Routes() {
             exact
             path={`/s/:shareId/doc/${documentSlug}`}
             component={Shared}
+          />
+
+          <Route
+            path="/embed/database/:collectionSlug"
+            render={() => (
+              <Authenticated>
+                <DatabaseEmbed />
+              </Authenticated>
+            )}
           />
 
           {showTeamSwitcher ? (

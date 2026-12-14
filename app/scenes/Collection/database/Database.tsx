@@ -1,7 +1,7 @@
 import { observer } from "mobx-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useHistory } from "react-router-dom";
+import { useHistory, useLocation } from "react-router-dom";
 import styled from "styled-components";
 import { MenuIcon, SortAscendingIcon } from "outline-icons";
 import { breakpoints, s } from "@shared/styles";
@@ -38,7 +38,7 @@ import {
 } from "./filterTree";
 import { PropertiesPanel } from "./PropertiesPanel";
 import { RowPeek } from "./RowPeek";
-import { RowPeekContext } from "./RowPeekContext";
+import { RowPeekContext, openInTop } from "./RowPeekContext";
 import { SortMenu } from "./SortMenu";
 import TableView from "./TableView";
 import TimelineView from "./TimelineView";
@@ -49,6 +49,10 @@ import { boardGroupProperty } from "./viewProperties";
 type Props = {
   /** The collection to display as a database. */
   collection: Collection;
+  /** Whether the database is shown inside a document, without the app around it. */
+  embedded?: boolean;
+  /** The id of the view to show first, used when embedded. */
+  viewId?: string;
 };
 
 /**
@@ -57,18 +61,29 @@ type Props = {
  * The toolbar above holds the tabs of the views and the filter, sort and
  * layout options of the view that is shown.
  */
-const Database = observer(function Database_({ collection }: Props) {
+const Database = observer(function Database_({
+  collection,
+  embedded = false,
+  viewId: initialViewId,
+}: Props) {
   const { t } = useTranslation();
   const { database, users, documents } = useStores();
   const history = useHistory();
+  const location = useLocation();
   const can = usePolicy(collection);
   const isMobile = useMobile();
   const collectionId = collection.id;
 
   const properties = database.propertiesFor(collectionId);
   const views = database.viewsFor(collectionId);
-  const [viewId, setViewId] = useState<string | undefined>();
-  const view = views.find((item) => item.id === viewId) ?? views[0];
+  const [selectedId, setSelectedId] = useState<string | undefined>(
+    () =>
+      initialViewId ??
+      (embedded
+        ? undefined
+        : (new URLSearchParams(location.search).get("view") ?? undefined))
+  );
+  const view = views.find((item) => item.id === selectedId) ?? views[0];
 
   const isTable = !view || view.type === DatabaseViewType.Table;
 
@@ -109,6 +124,13 @@ const Database = observer(function Database_({ collection }: Props) {
 
   const openRow = useCallback(
     (id: string, rowIds?: string[]) => {
+      if (embedded) {
+        const path = documents.get(id)?.path;
+        if (path) {
+          openInTop(path);
+        }
+        return;
+      }
       if (openIn === "full") {
         const path = documents.get(id)?.path;
         if (path) {
@@ -118,13 +140,26 @@ const Database = observer(function Database_({ collection }: Props) {
       }
       setPeek({ id, rowIds });
     },
-    [openIn, documents, history]
+    [embedded, openIn, documents, history]
   );
 
   const rowPeek = useMemo(
-    () => ({ openRow, openRowId: peek?.id, available: true }),
-    [openRow, peek?.id]
+    () => ({ openRow, openRowId: peek?.id, available: true, embedded }),
+    [openRow, peek?.id, embedded]
   );
+
+  const handleSelectView = (id: string) => {
+    setSelectedId(id);
+    setPeek(undefined);
+    if (!embedded) {
+      const params = new URLSearchParams(location.search);
+      params.set("view", id);
+      history.replace({
+        ...location,
+        search: `?${params.toString()}`,
+      });
+    }
+  };
 
   const saveConfig = (config: DatabaseViewConfig) => {
     if (view) {
@@ -232,17 +267,15 @@ const Database = observer(function Database_({ collection }: Props) {
 
   return (
     <RowPeekContext.Provider value={rowPeek}>
-      <Wrapper>
+      <Wrapper $embedded={embedded}>
         <Toolbar>
           <ViewTabs
             collectionId={collectionId}
             views={views}
             activeId={view?.id}
             readOnly={!can.update}
-            onSelect={(id) => {
-              setViewId(id);
-              setPeek(undefined);
-            }}
+            embedded={embedded}
+            onSelect={handleSelectView}
           />
           <Controls>
             {can.update && (
@@ -416,8 +449,8 @@ const hasProperties = (type: DatabaseViewType) =>
   type === DatabaseViewType.Gallery ||
   type === DatabaseViewType.Board;
 
-const Wrapper = styled.div`
-  margin-top: 16px;
+const Wrapper = styled.div<{ $embedded?: boolean }>`
+  margin-top: ${(props) => (props.$embedded ? 0 : 16)}px;
 `;
 
 const EmptyState = styled.div`

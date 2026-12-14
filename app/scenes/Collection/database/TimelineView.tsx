@@ -47,7 +47,7 @@ import { PeekLink } from "./PeekLink";
 import { isSelfRelation } from "./rollup";
 import { TimelineGroupHeader } from "./TimelineGroupHeader";
 import { layoutTimeline } from "./timelineSections";
-import { useRowPeek } from "./RowPeekContext";
+import { openInTop, useRowPeek } from "./RowPeekContext";
 import useAllRows, { maxRows } from "./useAllRows";
 
 const rowHeight = 36;
@@ -777,7 +777,9 @@ function TimelineBar({
 }: TimelineBarProps) {
   const { t } = useTranslation();
   const history = useHistory();
-  const { openRow } = useRowPeek();
+  const { openRow, embedded } = useRowPeek();
+  const openPage = () =>
+    embedded ? openInTop(path, true) : history.push(path);
   const isMobile = useMobile();
   const pointer = useRef<{ x: number; mode: DragMode } | undefined>(undefined);
   const [drag, setDrag] = useState<{ mode: DragMode; days: number }>();
@@ -817,7 +819,7 @@ function TimelineBar({
         onChange(applyDrag(value, mode, days));
       } else if (mode === "move" && Math.abs(distance) < clickDistance) {
         if (ev.ctrlKey || ev.metaKey) {
-          history.push(path);
+          openPage();
         } else {
           openRow(rowId, rowIds);
         }
@@ -835,7 +837,7 @@ function TimelineBar({
   const handleKeyDown = (ev: React.KeyboardEvent) => {
     if (ev.key === "Enter") {
       if (ev.ctrlKey || ev.metaKey) {
-        history.push(path);
+        openPage();
       } else {
         openRow(rowId, rowIds);
       }

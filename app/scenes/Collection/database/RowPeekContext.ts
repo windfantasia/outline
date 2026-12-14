@@ -16,7 +16,30 @@ export type RowPeekContextValue = {
   openRowId?: string;
   /** Whether a database provides the context, false outside of one. */
   available?: boolean;
+  /**
+   * Whether the database is shown inside a frame of a document, where links
+   * to documents open in the top window.
+   */
+  embedded?: boolean;
 };
+
+/**
+ * Opens a page of the app in the top window, from a database that is shown in
+ * a frame. Only paths of this site are followed.
+ *
+ * @param path the path of the page to open.
+ * @param newTab whether to open the page in a new tab instead.
+ */
+export function openInTop(path: string, newTab = false): void {
+  if (!path.startsWith("/") || path.startsWith("//")) {
+    return;
+  }
+  if (newTab) {
+    window.open(path, "_blank", "noopener");
+    return;
+  }
+  (window.top ?? window).location.assign(path);
+}
 
 /** Provides `openRow` to the views of a database. */
 export const RowPeekContext = createContext<RowPeekContextValue>({

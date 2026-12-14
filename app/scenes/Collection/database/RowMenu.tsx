@@ -33,7 +33,7 @@ type Props = {
  */
 export function RowMenu({ rowId, rowIds, path, onDelete }: Props) {
   const { t } = useTranslation();
-  const { openRow } = useRowPeek();
+  const { openRow, embedded } = useRowPeek();
   const [open, setOpen] = useState(false);
 
   return (
@@ -51,6 +51,7 @@ export function RowMenu({ rowId, rowIds, path, onDelete }: Props) {
       >
         <MenuInternalLink
           to={path}
+          target={embedded ? "_top" : undefined}
           onClick={(event) => {
             setOpen(false);
             if (isPlainClick(event)) {
