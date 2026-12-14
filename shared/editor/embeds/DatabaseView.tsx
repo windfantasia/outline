@@ -1,9 +1,17 @@
 import * as React from "react";
-import Frame from "../components/Frame";
 import type { EmbedProps as Props } from ".";
 import { embedPath, parseDatabaseViewUrl } from "./databaseViewUrl";
 
 const defaultHeight = 480;
+/**
+ * The least width the page is laid out at, just above the width at which the
+ * app switches to its layout for phones. A document column is often a little
+ * narrower than that, so the frame is then laid out at this width and scaled
+ * down to fit.
+ */
+const desktopWidth = 760;
+/** Below this width the page is shown as is, in its layout for phones. */
+const scaleFromWidth = 560;
 const minHeight = 240;
 const maxHeight = 1200;
 
@@ -42,7 +50,9 @@ function readHeight(data: unknown): number | undefined {
 function DatabaseView(props: Props) {
   const { href } = props.attrs;
   const frameRef = React.useRef<HTMLIFrameElement>(null);
+  const wrapperRef = React.useRef<HTMLDivElement>(null);
   const [height, setHeight] = React.useState(defaultHeight);
+  const [available, setAvailable] = React.useState(0);
 
   const target = React.useMemo(
     () => parseDatabaseViewUrl(href, window.location.origin),
@@ -70,20 +80,54 @@ function DatabaseView(props: Props) {
     return () => window.removeEventListener("message", onMessage);
   }, [target]);
 
+  React.useEffect(() => {
+    const wrapper = wrapperRef.current;
+    if (!target || !wrapper) {
+      return;
+    }
+    const measure = () => setAvailable(wrapper.getBoundingClientRect().width);
+    const observer = new ResizeObserver(measure);
+    observer.observe(wrapper);
+    measure();
+    return () => observer.disconnect();
+  }, [target]);
+
   if (!target) {
     return <FallbackLink href={href} />;
   }
 
+  const scaled = available >= scaleFromWidth && available < desktopWidth;
+  const scale = scaled ? available / desktopWidth : 1;
+
+  // The height the page reports is the whole of its content, so the frame
+  // never scrolls, and it is not the height the embed node was resized to.
   return (
-    <Frame
-      ref={frameRef}
-      src={embedPath(target)}
-      sandbox={sandbox}
+    <div
+      ref={wrapperRef}
       className={props.isSelected ? "ProseMirror-selectednode" : ""}
-      width="100%"
-      height={`${height}px`}
-      title="Database"
-    />
+      style={{
+        width: "100%",
+        height: Math.ceil(height * scale),
+        overflow: "hidden",
+        borderRadius: 6,
+      }}
+    >
+      <iframe
+        ref={frameRef}
+        src={embedPath(target)}
+        sandbox={sandbox}
+        title="Database"
+        loading="lazy"
+        style={{
+          display: "block",
+          border: 0,
+          width: scaled ? desktopWidth : "100%",
+          height,
+          transform: scaled ? `scale(${scale})` : undefined,
+          transformOrigin: "top left",
+        }}
+      />
+    </div>
   );
 }
 
