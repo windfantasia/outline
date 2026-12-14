@@ -122,7 +122,7 @@ const Database = observer(function Database_({ collection }: Props) {
   );
 
   const rowPeek = useMemo(
-    () => ({ openRow, openRowId: peek?.id }),
+    () => ({ openRow, openRowId: peek?.id, available: true }),
     [openRow, peek?.id]
   );
 

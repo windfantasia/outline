@@ -14,6 +14,8 @@ export type RowPeekContextValue = {
   openRow: (id: string, rowIds?: string[]) => void;
   /** The id of the row that is open in a peek, if any. */
   openRowId?: string;
+  /** Whether a database provides the context, false outside of one. */
+  available?: boolean;
 };
 
 /** Provides `openRow` to the views of a database. */

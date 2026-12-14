@@ -34,6 +34,13 @@ const PropertyOptionsSchema = z.object({
   includeTime: z.boolean().optional(),
   allowRange: z.boolean().optional(),
   prefix: z.string().max(100).optional(),
+  relationCollectionId: z.uuid().optional(),
+  relatedPropertyId: z.uuid().optional(),
+  rollupRelationPropertyId: z.uuid().optional(),
+  rollupTargetPropertyId: z.union([z.literal("title"), z.uuid()]).optional(),
+  rollupCalculation: z
+    .union([z.literal("show_original"), z.enum(DatabaseCalculation)])
+    .optional(),
 });
 
 const RangeSchema = z.object({
@@ -202,6 +209,11 @@ export const DatabasePropertiesCreateSchema = BaseSchema.extend({
     type: z.enum(DatabasePropertyType),
     options: PropertyOptionsSchema.optional(),
     index: index.optional(),
+    /**
+     * Creates a paired relation property in the collection the relation
+     * refers to, which must be another collection.
+     */
+    twoWay: z.object({ name }).optional(),
   }),
 });
 

@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import type { ReactNode } from "react";
+import { DatabasePropertyType } from "@shared/types";
 import type { DatabaseProperty } from "~/stores/DatabaseStore";
 import {
   Menu,
@@ -16,6 +17,8 @@ import {
   uniqueName,
   usePropertyTypes,
 } from "./propertyTypes";
+import { RelationSetup } from "./RelationSetup";
+import { RollupSetup } from "./RollupSetup";
 
 type Props = {
   /** The collection to add the property to. */
@@ -30,7 +33,8 @@ type Props = {
 
 /**
  * A menu of property types. Choosing one creates a property of that type at
- * once, named after the type, so that it can be renamed afterwards.
+ * once, named after the type, so that it can be renamed afterwards. Relations
+ * and rollups need to be set up first, which a dialog asks for.
  */
 export function AddPropertyMenu({
   collectionId,
@@ -39,10 +43,28 @@ export function AddPropertyMenu({
   onCreated,
 }: Props) {
   const { t } = useTranslation();
-  const { database } = useStores();
+  const { database, dialogs } = useStores();
   const types = usePropertyTypes();
 
   const handleCreate = async (type: (typeof types)[number]["type"]) => {
+    if (type === DatabasePropertyType.Relation) {
+      dialogs.openModal({
+        title: propertyTypeLabels(t)[type],
+        content: (
+          <RelationSetup collectionId={collectionId} onCreated={onCreated} />
+        ),
+      });
+      return;
+    }
+    if (type === DatabasePropertyType.Rollup) {
+      dialogs.openModal({
+        title: propertyTypeLabels(t)[type],
+        content: (
+          <RollupSetup collectionId={collectionId} onCreated={onCreated} />
+        ),
+      });
+      return;
+    }
     try {
       const id = await database.createProperty(collectionId, {
         name: uniqueName(

@@ -11,7 +11,7 @@ import { observer } from "mobx-react";
 import { useTranslation } from "react-i18next";
 import styled from "styled-components";
 import { s } from "@shared/styles";
-import { DatabaseViewType } from "@shared/types";
+import { DatabasePropertyType, DatabaseViewType } from "@shared/types";
 import type { DatabaseProperty } from "~/stores/DatabaseStore";
 import useMobile from "~/hooks/useMobile";
 import usePolicy from "~/hooks/usePolicy";
@@ -25,6 +25,7 @@ import {
 } from "./common";
 import { PeekLink } from "./PeekLink";
 import PropertyValue from "./PropertyValue";
+import { isRollupEmpty } from "./rollup";
 import useAllRows, { maxRows } from "./useAllRows";
 import { boardGroupProperty, viewProperties } from "./viewProperties";
 
@@ -218,7 +219,11 @@ const Card = observer(function Card_({
       </CardTitle>
       {properties.map((property) => {
         const value = database.getValue(id, property.id);
-        return value === undefined || value === false ? null : (
+        const empty =
+          property.type === DatabasePropertyType.Rollup
+            ? isRollupEmpty(database.getRollup(id, property.id))
+            : value === undefined || value === false;
+        return empty ? null : (
           <CardValue key={property.id} title={property.name}>
             <PropertyValue
               property={property}

@@ -5,6 +5,7 @@ import { ChoiceCell } from "./cells/ChoiceCell";
 import { ComputedCell } from "./cells/ComputedCell";
 import { DateCell } from "./cells/DateCell";
 import { FileCell } from "./cells/FileCell";
+import { RelationCell } from "./cells/RelationCell";
 import { TextCell } from "./cells/TextCell";
 import type { CellProps } from "./cells/CellProps";
 
@@ -44,8 +45,10 @@ const PropertyValue = observer(function PropertyValue_(props: CellProps) {
     case DatabasePropertyType.Status:
     case DatabasePropertyType.MultiSelect:
     case DatabasePropertyType.Person:
-    case DatabasePropertyType.Relation:
       return <ChoiceCell {...props} />;
+
+    case DatabasePropertyType.Relation:
+      return <RelationCell {...props} />;
 
     case DatabasePropertyType.Date:
       return <DateCell {...props} />;

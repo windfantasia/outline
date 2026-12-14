@@ -30,8 +30,11 @@ export default class DatabaseProcessor extends BaseProcessor {
    * Properties belong to a collection, so the values a document held in its
    * previous collection do not apply once it is moved to another. They are
    * removed for the moved document and the child documents moved with it. The
-   * moved documents are also removed from relation values of its previous
-   * collection, as a relation can only refer to documents of its collection.
+   * moved documents are also removed from the relation values that refer to
+   * the collection they left, as a relation can only refer to documents of
+   * its target collection. This includes the paired values of two-way
+   * relations, as the pair of a relation refers to the collection the
+   * document was in.
    *
    * @param event the event of the move.
    */
@@ -71,8 +74,9 @@ export default class DatabaseProcessor extends BaseProcessor {
    *
    * @param documentId the document to remove.
    * @param teamId the team of the document.
-   * @param currentCollectionId when set, only values of other collections are
-   * changed, which is used when the document has moved to this collection.
+   * @param currentCollectionId when set, only values of relations that refer
+   * to another collection are changed, which is used when the document has
+   * moved to this collection.
    */
   private async removeFromRelations(
     documentId: string,
@@ -80,7 +84,7 @@ export default class DatabaseProcessor extends BaseProcessor {
     currentCollectionId?: string | null
   ) {
     const collectionCondition = currentCollectionId
-      ? `AND "v"."collectionId" != :currentCollectionId`
+      ? `AND COALESCE("p"."options"->>'relationCollectionId', "p"."collectionId"::text) != :currentCollectionId`
       : "";
     const replacements = {
       documentId,

@@ -38,6 +38,7 @@ const unsortableTypes = new Set<DatabasePropertyType>([
   DatabasePropertyType.CreatedBy,
   DatabasePropertyType.UpdatedBy,
   DatabasePropertyType.File,
+  DatabasePropertyType.Rollup,
 ]);
 
 type Props = {
@@ -180,10 +181,11 @@ export function PropertyMenu({
                 )}
               </>
             )}
-            {item(t("Filter"), <SearchIcon size={20} />, () => {
-              onFilter();
-              close();
-            })}
+            {property.type !== DatabasePropertyType.Rollup &&
+              item(t("Filter"), <SearchIcon size={20} />, () => {
+                onFilter();
+                close();
+              })}
             {item(t("Hide in view"), <HiddenIcon size={20} />, () => {
               onHide();
               close();

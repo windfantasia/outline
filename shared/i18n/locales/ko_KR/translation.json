@@ -2306,5 +2306,12 @@
   "Edit template": "템플릿 편집",
   "Template actions": "템플릿 작업",
   "Template name": "템플릿 이름",
-  "Rows already created from {{name}} are not changed.": "{{name}} 템플릿으로 이미 만든 행은 바뀌지 않습니다."
+  "Rows already created from {{name}} are not changed.": "{{name}} 템플릿으로 이미 만든 행은 바뀌지 않습니다.",
+  "Rollup": "롤업",
+  "Related to": "관계형 대상",
+  "Two-way relation": "양방향 관계형",
+  "Add relation": "관계형 추가",
+  "Add rollup": "롤업 추가",
+  "Add a relation property first": "먼저 관계형 속성을 추가하세요.",
+  "Show original": "원본 표시"
 }

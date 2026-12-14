@@ -33,6 +33,7 @@ import { client } from "~/utils/ApiClient";
 import { download } from "~/utils/download";
 import { CsvImportDialog } from "./CsvImportDialog";
 import { ToolbarButton, showError } from "./common";
+import { selfRelationProperties } from "./rollup";
 import { isGroupable } from "./tableGroups";
 import type { Zoom } from "./timelineScale";
 import { viewProperties } from "./viewProperties";
@@ -94,9 +95,7 @@ export function ViewOptions({
   const dateProperties = properties.filter(
     (property) => property.type === DatabasePropertyType.Date
   );
-  const relationProperties = properties.filter(
-    (property) => property.type === DatabasePropertyType.Relation
-  );
+  const relationProperties = selfRelationProperties(properties);
 
   const propertyOptions = (
     list: DatabaseProperty[],

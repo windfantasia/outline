@@ -8,6 +8,7 @@ import {
   DatabaseRowField,
   type DatabaseFilter,
 } from "@shared/types";
+import { DatabasePropertyHelper } from "@shared/utils/DatabasePropertyHelper";
 import { InputSelect, type Option } from "~/components/InputSelect";
 import useStores from "~/hooks/useStores";
 import type { DatabaseProperty } from "~/stores/DatabaseStore";
@@ -56,10 +57,12 @@ function useChoices() {
       return [];
     }
     if (property.type === DatabasePropertyType.Relation) {
-      return documents.inCollection(property.collectionId).map((document) => ({
-        id: document.id,
-        name: document.title || t("Untitled"),
-      }));
+      return documents
+        .inCollection(DatabasePropertyHelper.relationTarget(property))
+        .map((document) => ({
+          id: document.id,
+          name: document.title || t("Untitled"),
+        }));
     }
     if (
       property.type === DatabasePropertyType.Person ||
@@ -152,11 +155,13 @@ export function FilterCondition({
 
   const propertyOptions: Option[] = [
     { type: "item", label: t("Title"), value: DatabaseRowField.Title },
-    ...properties.map((item): Option => ({
-      type: "item",
-      label: item.name,
-      value: item.id,
-    })),
+    ...properties
+      .filter((item) => item.type !== DatabasePropertyType.Rollup)
+      .map((item): Option => ({
+        type: "item",
+        label: item.name,
+        value: item.id,
+      })),
   ];
 
   const operatorOptions: Option[] = operatorsFor(type).map(

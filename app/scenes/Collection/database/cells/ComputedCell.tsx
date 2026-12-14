@@ -5,6 +5,7 @@ import useStores from "~/hooks/useStores";
 import { CellButton, Chip, Chips } from "./cellStyles";
 import type { CellProps } from "./CellProps";
 import { defaultChoiceColor } from "./choices";
+import { RollupCell } from "./RollupCell";
 
 /**
  * Displays a value the server maintains, such as creation time or a unique
@@ -58,6 +59,9 @@ export const ComputedCell = observer(function ComputedCell_({
         </CellButton>
       );
     }
+
+    case DatabasePropertyType.Rollup:
+      return <RollupCell property={property} documentId={documentId} />;
 
     default:
       return <CellButton $editable={false} />;

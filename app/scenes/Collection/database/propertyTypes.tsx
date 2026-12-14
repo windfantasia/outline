@@ -13,6 +13,7 @@ import {
   HistoryIcon,
   InputIcon,
   LinkIcon,
+  SummaryIcon,
   TextWrapIcon,
   UserAddIcon,
   UserIcon,
@@ -64,6 +65,7 @@ export const propertyTypeLabels = (
   [DatabasePropertyType.UpdatedBy]: t("Last edited by"),
   [DatabasePropertyType.UniqueId]: t("ID"),
   [DatabasePropertyType.File]: t("Files & media"),
+  [DatabasePropertyType.Rollup]: t("Rollup"),
 });
 
 const icons: Record<DatabasePropertyType, ReactElement> = {
@@ -85,6 +87,7 @@ const icons: Record<DatabasePropertyType, ReactElement> = {
   [DatabasePropertyType.UpdatedBy]: <EditIcon size={20} />,
   [DatabasePropertyType.UniqueId]: <HashtagIcon size={20} />,
   [DatabasePropertyType.File]: <AttachmentIcon size={20} />,
+  [DatabasePropertyType.Rollup]: <SummaryIcon size={20} />,
 };
 
 /**

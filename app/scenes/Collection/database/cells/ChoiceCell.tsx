@@ -25,19 +25,18 @@ type Entry = {
 };
 
 /**
- * Displays select, status, multi-select, person and relation values as chips.
+ * Displays select, status, multi-select and person values as chips.
  * Clicking the cell opens a popover with a search input and the list of
  * values to pick from, and for choices a way to create a new one.
  */
 export const ChoiceCell = observer(function ChoiceCell_({
   property,
   value,
-  documentId,
   readOnly,
   onChange,
 }: CellProps) {
   const { t } = useTranslation();
-  const { users, documents, database, policies } = useStores();
+  const { users, database, policies } = useStores();
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState(false);
   const single = DatabasePropertyHelper.isSingleChoice(property.type);
@@ -54,19 +53,11 @@ export const ChoiceCell = observer(function ChoiceCell_({
       : [];
 
   const entries: Entry[] =
-    property.type === DatabasePropertyType.Relation
-      ? documents
-          .inCollection(property.collectionId)
-          .filter((document) => document.id !== documentId)
-          .map((document) => ({
-            id: document.id,
-            name: document.title || t("Untitled"),
-          }))
-      : property.type === DatabasePropertyType.Person
-        ? users.orderedData
-            .filter((user) => !user.isSuspended)
-            .map((user) => ({ id: user.id, name: user.name }))
-        : (property.options.choices ?? []);
+    property.type === DatabasePropertyType.Person
+      ? users.orderedData
+          .filter((user) => !user.isSuspended)
+          .map((user) => ({ id: user.id, name: user.name }))
+      : (property.options.choices ?? []);
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
 
   const needle = search.trim().toLowerCase();

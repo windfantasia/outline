@@ -44,6 +44,7 @@ import {
   wouldCreateCycle,
 } from "./timelineDependencies";
 import { PeekLink } from "./PeekLink";
+import { isSelfRelation } from "./rollup";
 import { TimelineGroupHeader } from "./TimelineGroupHeader";
 import { layoutTimeline } from "./timelineSections";
 import { useRowPeek } from "./RowPeekContext";
@@ -118,7 +119,7 @@ const TimelineView = observer(function TimelineView_({
   const dependencyProperty = properties.find(
     (property) =>
       property.id === view.config.timeline?.dependencyPropertyId &&
-      property.type === DatabasePropertyType.Relation
+      isSelfRelation(property)
   );
 
   const { rowIds, truncated, addRow } = useAllRows(

@@ -1,14 +1,18 @@
 import { action, makeObservable, observable, runInAction } from "mobx";
-import type {
-  DatabaseCalculation,
-  DatabaseFilterItem,
-  DatabasePropertyOptions,
-  DatabasePropertyType,
-  DatabasePropertyValue,
-  DatabaseRowTemplate,
-  DatabaseSort,
-  DatabaseViewConfig,
-  DatabaseViewType,
+import {
+  DatabaseFilterOperator,
+  DatabaseRowField,
+  type DatabaseCalculation,
+  type DatabaseFilterItem,
+  type DatabasePropertyOptions,
+  type DatabasePropertyType,
+  type DatabasePropertyValue,
+  type DatabaseRelatedDocument,
+  type DatabaseRollupValue,
+  type DatabaseRowTemplate,
+  type DatabaseSort,
+  type DatabaseViewConfig,
+  type DatabaseViewType,
 } from "@shared/types";
 import type { JSONValue } from "@shared/types/prosemirror";
 import { client } from "~/utils/ApiClient";
@@ -38,7 +42,7 @@ export type DatabaseView = {
 type PresentedValue = {
   documentId: string;
   propertyId: string;
-  value: DatabasePropertyValue;
+  value: DatabasePropertyValue | DatabaseRollupValue | null;
 };
 
 /** The payload of a value change, from the API or a websocket message. */
@@ -72,6 +76,12 @@ type RowTemplateAttrs = {
   templateId?: string | null;
 };
 
+/** Tells a rollup result from a stored value, which never has a kind. */
+const isRollupValue = (
+  value: DatabasePropertyValue | DatabaseRollupValue
+): value is DatabaseRollupValue =>
+  typeof value === "object" && !Array.isArray(value) && "kind" in value;
+
 const valueKey = (documentId: string, propertyId: string) =>
   `${documentId}:${propertyId}`;
 
@@ -102,6 +112,14 @@ export default class DatabaseStore {
   /** Values keyed by document and property id. */
   @observable.shallow
   values = new Map<string, DatabasePropertyValue>();
+
+  /** Rollup results keyed by document and property id. */
+  @observable.shallow
+  rollups = new Map<string, DatabaseRollupValue>();
+
+  /** The documents that relation values refer to, by document id. */
+  @observable.shallow
+  related = new Map<string, DatabaseRelatedDocument>();
 
   private rootStore: RootStore;
 
@@ -162,6 +180,91 @@ export default class DatabaseStore {
     propertyId: string
   ): DatabasePropertyValue | undefined {
     return this.values.get(valueKey(documentId, propertyId));
+  }
+
+  /**
+   * Returns the result of a rollup property of a document.
+   *
+   * @param documentId the document.
+   * @param propertyId the rollup property.
+   * @returns the result, or undefined if there is none to show.
+   */
+  getRollup(
+    documentId: string,
+    propertyId: string
+  ): DatabaseRollupValue | undefined {
+    return this.rollups.get(valueKey(documentId, propertyId));
+  }
+
+  /**
+   * Returns a document that a relation value refers to.
+   *
+   * @param documentId the id of the document.
+   * @returns the document, or undefined when it was not returned by the
+   * server, for example because the user cannot read it.
+   */
+  relatedDocument(documentId: string): DatabaseRelatedDocument | undefined {
+    return this.related.get(documentId);
+  }
+
+  /**
+   * Loads the properties of a collection, without its views.
+   *
+   * @param collectionId the collection to load.
+   */
+  async fetchProperties(collectionId: string) {
+    const res = await client.post("/databaseProperties.list", {
+      collectionId,
+    });
+    runInAction(() => {
+      this.properties.set(collectionId, res.data);
+    });
+  }
+
+  /**
+   * Searches the rows of a collection by title, to pick the target of a
+   * relation. The rows are remembered as related documents.
+   *
+   * @param collectionId the collection to search.
+   * @param text the text the title contains, any row when empty.
+   * @returns the rows that were found.
+   */
+  async searchRows(
+    collectionId: string,
+    text: string
+  ): Promise<DatabaseRelatedDocument[]> {
+    const title = text.trim();
+    const { ids } = await this.fetchRows(collectionId, {
+      filters: title
+        ? [
+            {
+              field: DatabaseRowField.Title,
+              operator: DatabaseFilterOperator.Contains,
+              value: title,
+            },
+          ]
+        : [],
+      limit: 20,
+    });
+    return runInAction(() => {
+      const found: DatabaseRelatedDocument[] = [];
+      for (const id of ids) {
+        const document = this.rootStore.documents.get(id);
+        if (document) {
+          const item = {
+            id: document.id,
+            title: document.title,
+            icon: document.icon,
+            color: document.color,
+            collectionId,
+            path: document.path,
+          };
+          this.related.set(item.id, item);
+          found.push(item);
+        }
+      }
+      return found;
+    });
   }
 
   /**
@@ -274,6 +377,7 @@ export default class DatabaseStore {
         this.rootStore.policies.add(policy)
       );
       this.addValues(res.data.values);
+      this.addRelated(res.data.related);
       const ids: string[] = res.data.documents.map(
         (document: { id: string }) => document.id
       );
@@ -315,7 +419,10 @@ export default class DatabaseStore {
    */
   async fetchValues(documentId: string) {
     const res = await client.post("/documentProperties.list", { documentId });
-    runInAction(() => this.addValues(res.data));
+    runInAction(() => {
+      this.addValues(res.data);
+      this.addRelated(res.related);
+    });
   }
 
   /**
@@ -323,7 +430,9 @@ export default class DatabaseStore {
    * default view on the server, so the schema is loaded again.
    *
    * @param collectionId the collection to add the property to.
-   * @param attrs the name, type and options of the property.
+   * @param attrs the name, type and options of the property. A two-way
+   * relation also names the paired property created in the other collection.
+   * @returns the id of the created property.
    */
   async createProperty(
     collectionId: string,
@@ -331,6 +440,7 @@ export default class DatabaseStore {
       name: string;
       type: DatabasePropertyType;
       options?: DatabasePropertyOptions;
+      twoWay?: { name: string };
     }
   ) {
     const res = await client.post("/databaseProperties.create", {
@@ -338,6 +448,11 @@ export default class DatabaseStore {
       ...attrs,
     });
     await this.fetchSchema(collectionId);
+    const pair: DatabaseProperty | undefined = res.relatedProperty;
+    // The other collection may not be loaded, it loads the pair with the rest.
+    if (pair && this.properties.has(pair.collectionId)) {
+      this.addProperty(pair);
+    }
     return res.data.id as string;
   }
 
@@ -577,7 +692,22 @@ export default class DatabaseStore {
   @action
   private addValues(values: PresentedValue[]) {
     for (const item of values) {
-      this.values.set(valueKey(item.documentId, item.propertyId), item.value);
+      const key = valueKey(item.documentId, item.propertyId);
+      if (item.value === null) {
+        this.values.delete(key);
+        this.rollups.delete(key);
+      } else if (isRollupValue(item.value)) {
+        this.rollups.set(key, item.value);
+      } else {
+        this.values.set(key, item.value);
+      }
+    }
+  }
+
+  @action
+  private addRelated(items: DatabaseRelatedDocument[] | undefined) {
+    for (const item of items ?? []) {
+      this.related.set(item.id, item);
     }
   }
 }

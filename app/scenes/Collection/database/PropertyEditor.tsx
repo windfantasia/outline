@@ -25,7 +25,10 @@ import {
   type DatabasePropertyOptions,
   type DatabaseStatusGroup,
 } from "@shared/types";
-import { DatabaseValidation } from "@shared/utils/DatabasePropertyHelper";
+import {
+  DatabasePropertyHelper,
+  DatabaseValidation,
+} from "@shared/utils/DatabasePropertyHelper";
 import NudeButton from "~/components/NudeButton";
 import Switch from "~/components/Switch";
 import useStores from "~/hooks/useStores";
@@ -33,6 +36,7 @@ import type { DatabaseProperty } from "~/stores/DatabaseStore";
 import { choiceColors, createChoice, statusGroups } from "./cells/choices";
 import { Select, TextButton, showError } from "./common";
 import { propertyTypeLabels } from "./propertyTypes";
+import { RollupFields, type RollupConfig } from "./RollupFields";
 
 type Props = {
   /** The property to edit. */
@@ -47,7 +51,7 @@ type Props = {
  */
 export function PropertyEditor({ property, onBack }: Props) {
   const { t } = useTranslation();
-  const { database } = useStores();
+  const { database, collections } = useStores();
   const options = property.options;
   const choices = options.choices ?? [];
 
@@ -64,6 +68,11 @@ export function PropertyEditor({ property, onBack }: Props) {
   };
 
   const isStatus = property.type === DatabasePropertyType.Status;
+  const rollupConfig: RollupConfig = {
+    relationId: options.rollupRelationPropertyId,
+    targetId: options.rollupTargetPropertyId,
+    calculation: options.rollupCalculation,
+  };
 
   const renderChoices = (group?: DatabaseStatusGroup) => {
     const subset = group
@@ -152,6 +161,38 @@ export function PropertyEditor({ property, onBack }: Props) {
             }
           />
         </>
+      )}
+
+      {property.type === DatabasePropertyType.Relation && (
+        <>
+          <Field>
+            <Label>{t("Related to")}</Label>
+            <Value>
+              {collections.get(DatabasePropertyHelper.relationTarget(property))
+                ?.name ?? t("Unknown")}
+            </Value>
+          </Field>
+          <Switch
+            label={t("Two-way relation")}
+            checked={!!options.relatedPropertyId}
+            disabled
+          />
+        </>
+      )}
+
+      {property.type === DatabasePropertyType.Rollup && (
+        <RollupFields
+          collectionId={property.collectionId}
+          value={rollupConfig}
+          onChange={(next) =>
+            void save({
+              ...options,
+              rollupRelationPropertyId: next.relationId,
+              rollupTargetPropertyId: next.targetId,
+              rollupCalculation: next.calculation,
+            })
+          }
+        />
       )}
 
       {property.type === DatabasePropertyType.UniqueId && (

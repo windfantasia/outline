@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import Router from "@koa/router";
 import fractionalIndex from "fractional-index";
 import type { Transaction, WhereOptions } from "sequelize";
@@ -19,6 +20,7 @@ import {
   DatabasePropertyHelper,
   DatabaseValidation,
 } from "@shared/utils/DatabasePropertyHelper";
+import { DatabaseRollupHelper } from "@shared/utils/DatabaseRollupHelper";
 import { authorizeDocumentCreate } from "@server/commands/documentCreator";
 import { NotFoundError, ValidationError } from "@server/errors";
 import auth from "@server/middlewares/authentication";
@@ -58,6 +60,9 @@ import {
   validateTemplateValues,
 } from "../commands/rowTemplateValues";
 import { assignUniqueIds } from "../commands/uniqueIdAssigner";
+import { loadRelatedDocuments } from "../helpers/relatedDocuments";
+import { assertRollupOptions } from "../helpers/rollupOptions";
+import { loadRollupValues } from "../helpers/rollupValues";
 import {
   buildDateCondition,
   buildFilterConditions,
@@ -114,6 +119,56 @@ async function nextIndex(
  */
 function lockDatabase(collectionId: string, transaction: Transaction) {
   return LockHelper.acquire(sequelize, `database:${collectionId}`, transaction);
+}
+
+/**
+ * Holds the locks on the databases of several collections until the
+ * transaction ends. The locks are taken in the order of the ids, so that two
+ * requests that touch the same collections cannot wait on each other.
+ *
+ * @param collectionIds the collections to lock the databases of.
+ * @param transaction the transaction that holds the locks.
+ */
+async function lockDatabases(
+  collectionIds: string[],
+  transaction: Transaction
+) {
+  for (const id of [...new Set(collectionIds)].sort()) {
+    await lockDatabase(id, transaction);
+  }
+}
+
+/**
+ * Gives a collection a table view when it has its first property, which
+ * turns it into a database.
+ *
+ * @param ctx the context with the acting user and the transaction.
+ * @param collection the collection that got a property.
+ * @param hadProperties whether the collection had properties before.
+ */
+async function ensureTableView(
+  ctx: Context,
+  collection: Collection,
+  hadProperties: boolean
+) {
+  const { user } = ctx.auth;
+  const { transaction } = ctx;
+
+  const views = await DatabaseView.count({
+    where: { collectionId: collection.id, teamId: collection.teamId },
+    transaction,
+  });
+  if (!hadProperties && views === 0) {
+    await DatabaseView.createWithCtx(ctx, {
+      name: "Table",
+      type: DatabaseViewType.Table,
+      config: {},
+      index: fractionalIndex(null, null),
+      collectionId: collection.id,
+      teamId: collection.teamId,
+      createdById: user.id,
+    });
+  }
 }
 
 /**
@@ -198,16 +253,44 @@ router.post(
   validate(T.DatabasePropertiesCreateSchema),
   transaction(),
   async (ctx: Context<T.DatabasePropertiesCreateReq>) => {
-    const { collectionId, name, type, options, index } = ctx.input.body;
+    const { collectionId, name, type, options, index, twoWay } = ctx.input.body;
     const { user } = ctx.auth;
     const { transaction } = ctx;
 
     const collection = await Collection.findByPkWithCtx(ctx, collectionId);
     authorize(user, "update", collection);
 
+    // A relation to its own collection is the default and is not stored.
+    const relationCollectionId =
+      type === DatabasePropertyType.Relation &&
+      options?.relationCollectionId !== collection.id
+        ? options?.relationCollectionId
+        : undefined;
+    if (twoWay && !relationCollectionId) {
+      throw ValidationError(
+        "A two-way relation needs a relation to another collection"
+      );
+    }
+
+    // The documents of the other collection are related to, so the user must
+    // be able to read them, and to change its properties for a two-way
+    // relation.
+    let target: Collection | undefined;
+    if (relationCollectionId) {
+      const found = await Collection.findByPkWithCtx(ctx, relationCollectionId);
+      authorize(user, "readDocument", found);
+      if (twoWay) {
+        authorize(user, "update", found);
+      }
+      target = found;
+    }
+
     // Serializes concurrent creation, otherwise requests can read the same
     // count, name and last index.
-    await lockDatabase(collection.id, transaction);
+    await lockDatabases(
+      target ? [collection.id, target.id] : [collection.id],
+      transaction
+    );
 
     const count = await DatabaseProperty.count({
       where: { collectionId: collection.id },
@@ -220,6 +303,20 @@ router.post(
     }
     await assertNameAvailable(collection.id, name, transaction);
 
+    let targetCount = 0;
+    if (target && twoWay) {
+      targetCount = await DatabaseProperty.count({
+        where: { collectionId: target.id, teamId: target.teamId },
+        transaction,
+      });
+      if (targetCount >= DatabaseValidation.maxProperties) {
+        throw ValidationError(
+          `A collection cannot have more than ${DatabaseValidation.maxProperties} properties`
+        );
+      }
+      await assertNameAvailable(target.id, twoWay.name, transaction);
+    }
+
     if (type === DatabasePropertyType.UniqueId) {
       const idProperties = await DatabaseProperty.count({
         where: { collectionId: collection.id, type },
@@ -230,10 +327,31 @@ router.post(
       }
     }
 
+    // The ids are chosen up front so that each property can refer to the
+    // other when it is created.
+    const propertyId = randomUUID();
+    const pairId = target && twoWay ? randomUUID() : undefined;
+
+    // The pair of a relation is set by the server, not by the client.
+    const normalizedOptions = normalizeOptions(type, {
+      ...options,
+      relationCollectionId,
+      relatedPropertyId: pairId,
+    });
+    if (type === DatabasePropertyType.Rollup) {
+      await assertRollupOptions(
+        ctx,
+        collection,
+        normalizedOptions,
+        transaction
+      );
+    }
+
     const property = await DatabaseProperty.createWithCtx(ctx, {
+      id: propertyId,
       name,
       type,
-      options: normalizeOptions(type, options),
+      options: normalizedOptions,
       index:
         index ??
         (await nextIndex(
@@ -247,31 +365,41 @@ router.post(
       createdById: user.id,
     });
 
+    let pair: DatabaseProperty | undefined;
+    if (target && twoWay && pairId) {
+      pair = await DatabaseProperty.createWithCtx(ctx, {
+        id: pairId,
+        name: twoWay.name,
+        type: DatabasePropertyType.Relation,
+        options: {
+          relationCollectionId: collection.id,
+          relatedPropertyId: property.id,
+        },
+        index: await nextIndex(
+          DatabaseProperty,
+          "database_property",
+          target.id,
+          transaction
+        ),
+        collectionId: target.id,
+        teamId: target.teamId,
+        createdById: user.id,
+      });
+    }
+
     // Existing rows are numbered when the property is created.
     if (type === DatabasePropertyType.UniqueId) {
       await assignUniqueIds(collection.id, [property], transaction);
     }
 
-    // The first property turns the collection into a database, which needs a
-    // view to be displayed in.
-    const views = await DatabaseView.count({
-      where: { collectionId: collection.id },
-      transaction,
-    });
-    if (count === 0 && views === 0) {
-      await DatabaseView.createWithCtx(ctx, {
-        name: "Table",
-        type: DatabaseViewType.Table,
-        config: {},
-        index: fractionalIndex(null, null),
-        collectionId: collection.id,
-        teamId: collection.teamId,
-        createdById: user.id,
-      });
+    await ensureTableView(ctx, collection, count > 0);
+    if (target && pair) {
+      await ensureTableView(ctx, target, targetCount > 0);
     }
 
     ctx.body = {
       data: presentDatabaseProperty(property),
+      ...(pair ? { relatedProperty: presentDatabaseProperty(pair) } : {}),
     };
   }
 );
@@ -308,7 +436,20 @@ router.post(
     let normalizedOptions: DatabasePropertyOptions | undefined;
 
     if (options !== undefined) {
-      normalizedOptions = normalizeOptions(property.type, options);
+      // The collection a relation refers to and its pair cannot be changed.
+      normalizedOptions = normalizeOptions(property.type, {
+        ...options,
+        relationCollectionId: property.options?.relationCollectionId,
+        relatedPropertyId: property.options?.relatedPropertyId,
+      });
+      if (property.type === DatabasePropertyType.Rollup) {
+        await assertRollupOptions(
+          ctx,
+          collection,
+          normalizedOptions,
+          transaction
+        );
+      }
       const kept = new Set(
         (normalizedOptions.choices ?? []).map((choice) => choice.id)
       );
@@ -344,6 +485,29 @@ router.post(
     const { user } = ctx.auth;
     const { transaction } = ctx;
 
+    // The databases of a pair are locked before the properties are, whichever
+    // of the two is deleted, so that deleting both cannot wait on each other.
+    const found = await DatabaseProperty.findByPk(id, {
+      rejectOnEmpty: true,
+      transaction,
+    });
+    const pairId = found.options?.relatedPropertyId;
+    const pairCollectionId = pairId
+      ? (
+          await DatabaseProperty.findOne({
+            attributes: ["id", "collectionId"],
+            where: { id: pairId, teamId: found.teamId },
+            transaction,
+          })
+        )?.collectionId
+      : undefined;
+    await lockDatabases(
+      pairCollectionId
+        ? [found.collectionId, pairCollectionId]
+        : [found.collectionId],
+      transaction
+    );
+
     const property = await DatabaseProperty.findByPk(id, {
       rejectOnEmpty: true,
       lock: { level: transaction.LOCK.UPDATE, of: DatabaseProperty },
@@ -358,6 +522,20 @@ router.post(
     // The values are kept until the cleanup task removes them, so that the
     // property can be restored from the database within the retention period.
     await property.destroyWithCtx(ctx, { data: { name: property.name } });
+
+    // The pair stays, with its values, and becomes a one way relation.
+    const pair = pairId
+      ? await DatabaseProperty.findOne({
+          where: { id: pairId, teamId: property.teamId },
+          lock: { level: transaction.LOCK.UPDATE, of: DatabaseProperty },
+          transaction,
+        })
+      : null;
+    if (pair && pair.options?.relatedPropertyId === property.id) {
+      const pairOptions = { ...pair.options };
+      delete pairOptions.relatedPropertyId;
+      await pair.updateWithCtx(ctx, { options: pairOptions });
+    }
 
     ctx.body = {
       success: true,
@@ -975,6 +1153,29 @@ function buildRowsWhere(
   };
 }
 
+/**
+ * Collects the documents that relation values refer to.
+ *
+ * @param values the values to collect from.
+ * @param propertiesById the properties the values belong to, by id.
+ * @returns the ids of the documents the relation values refer to.
+ */
+function relatedDocumentIds(
+  values: DocumentPropertyValue[],
+  propertiesById: Map<string, DatabaseProperty>
+): Set<string> {
+  const ids = new Set<string>();
+  for (const value of values) {
+    if (
+      propertiesById.get(value.propertyId)?.type ===
+      DatabasePropertyType.Relation
+    ) {
+      value.valueIds?.forEach((id) => ids.add(id));
+    }
+  }
+  return ids;
+}
+
 router.post(
   "databaseRows.query",
   auth(),
@@ -1039,15 +1240,23 @@ router.post(
           where: {
             documentId: documents.map((document) => document.id),
             propertyId: properties.map((property) => property.id),
+            teamId: user.teamId,
           },
         })
       : [];
+    const related = await loadRelatedDocuments(
+      ctx,
+      relatedDocumentIds(values, propertiesById)
+    );
+    // Rollups are not stored, they are computed from the related rows.
+    const rollups = await loadRollupValues(ctx, properties, documents, values);
 
     ctx.body = {
       pagination,
       data: {
         documents: await presentDocuments(ctx, documents),
-        values: values.map(presentDocumentPropertyValue),
+        values: [...values.map(presentDocumentPropertyValue), ...rollups],
+        related,
       },
       policies: presentPolicies(user, documents),
     };
@@ -1201,43 +1410,36 @@ function csvFileName(name: string): string {
 /**
  * Loads the names that ids in the exported values stand for.
  *
- * @param ctx the context with the acting user, whose access limits the documents.
- * @param collectionId the collection that relations must refer to documents of.
- * @param teamId the team the users must belong to.
+ * @param ctx the context of the user who exports, whose access limits the documents.
  * @param userIds the ids of the users to look up.
  * @param documentIds the ids of the documents to look up.
+ * @param collectionIds the collections that relations refer to, documents of
+ * other collections are not named.
  * @returns the lookups to write the values with.
  */
 async function loadCsvLookups(
   ctx: Context,
-  collectionId: string,
-  teamId: string,
   userIds: Set<string>,
-  documentIds: Set<string>
+  documentIds: Set<string>,
+  collectionIds: Set<string>
 ): Promise<DatabaseCsvLookups> {
   const [users, documents] = await Promise.all([
     userIds.size
       ? User.findAll({
           attributes: ["id", "name", "email"],
-          where: { id: [...userIds], teamId },
+          where: { id: [...userIds], teamId: ctx.auth.user.teamId },
         })
       : [],
     // Only documents the user can read are named, other relations are left
     // empty as they are in the table.
-    documentIds.size
-      ? Document.findAllWithCtx(ctx, {
-          includeDrafts: true,
-          includeViews: false,
-          attributes: ["id", "title"],
-          where: { id: [...documentIds], collectionId },
-        })
-      : [],
+    loadRelatedDocuments(ctx, documentIds),
   ]);
+  const named = documents.filter((d) => collectionIds.has(d.collectionId));
   return {
     users: Object.fromEntries(
       users.map((u) => [u.id, { name: u.name, email: u.email }])
     ),
-    documents: Object.fromEntries(documents.map((d) => [d.id, d.title])),
+    documents: Object.fromEntries(named.map((d) => [d.id, d.title])),
   };
 }
 
@@ -1282,10 +1484,33 @@ router.post(
       ? await DocumentPropertyValue.findAll({
           where: {
             documentId: documents.map((document) => document.id),
-            propertyId: columns.map((property) => property.id),
+            propertyId: [
+              ...new Set([
+                ...columns.map((property) => property.id),
+                // Rollups are computed from the values of their relations.
+                ...columns.flatMap((property) =>
+                  property.type === DatabasePropertyType.Rollup &&
+                  property.options?.rollupRelationPropertyId
+                    ? [property.options.rollupRelationPropertyId]
+                    : []
+                ),
+              ]),
+            ],
+            teamId: user.teamId,
           },
         })
       : [];
+    const rollups = columns.some(
+      (property) => property.type === DatabasePropertyType.Rollup
+    )
+      ? await loadRollupValues(ctx, properties, documents, stored)
+      : [];
+    const rollupTexts = new Map(
+      rollups.map((rollup) => [
+        `${rollup.documentId}:${rollup.propertyId}`,
+        DatabaseRollupHelper.formatText(rollup.value),
+      ])
+    );
     const valuesByDocument = new Map<string, Map<string, unknown>>();
     const userIds = new Set<string>();
     const documentIds = new Set<string>();
@@ -1308,10 +1533,13 @@ router.post(
     }
     const lookups = await loadCsvLookups(
       ctx,
-      collection.id,
-      user.teamId,
       userIds,
-      documentIds
+      documentIds,
+      new Set(
+        columns
+          .filter((property) => property.type === DatabasePropertyType.Relation)
+          .map((property) => DatabasePropertyHelper.relationTarget(property))
+      )
     );
 
     // The value of a computed property comes from the document itself.
@@ -1341,6 +1569,11 @@ router.post(
       rows.push([
         escapeFormula(document.title),
         ...columns.map((property) => {
+          if (property.type === DatabasePropertyType.Rollup) {
+            return escapeFormula(
+              rollupTexts.get(`${document.id}:${property.id}`) ?? ""
+            );
+          }
           const value =
             computedValue(document, property.type) ??
             valuesByDocument.get(document.id)?.get(property.id);
@@ -1442,16 +1675,19 @@ router.post(
     const document = await Document.findByPkWithCtx(ctx, documentId);
     authorize(user, "read", document);
 
-    if (document.collectionId) {
-      const idProperties = await DatabaseProperty.findAll({
-        where: {
-          collectionId: document.collectionId,
-          type: DatabasePropertyType.UniqueId,
-        },
-      });
-      if (idProperties.length) {
-        await assignUniqueIds(document.collectionId, idProperties);
-      }
+    const properties = document.collectionId
+      ? await DatabaseProperty.findAll({
+          where: {
+            collectionId: document.collectionId,
+            teamId: user.teamId,
+          },
+        })
+      : [];
+    const idProperties = properties.filter(
+      (property) => property.type === DatabasePropertyType.UniqueId
+    );
+    if (document.collectionId && idProperties.length) {
+      await assignUniqueIds(document.collectionId, idProperties);
     }
 
     // Values of deleted properties are kept until cleanup, the join on the
@@ -1461,20 +1697,32 @@ router.post(
           where: {
             documentId: document.id,
             collectionId: document.collectionId,
+            teamId: user.teamId,
           },
           include: [
             {
               model: DatabaseProperty,
               as: "property",
-              attributes: ["id"],
+              attributes: ["id", "type"],
               required: true,
             },
           ],
         })
       : [];
+    const related = await loadRelatedDocuments(
+      ctx,
+      relatedDocumentIds(
+        values,
+        new Map(values.map((value) => [value.propertyId, value.property]))
+      )
+    );
+
+    // Rollups are not stored, they are computed from the related rows.
+    const rollups = await loadRollupValues(ctx, properties, [document], values);
 
     ctx.body = {
-      data: values.map(presentDocumentPropertyValue),
+      data: [...values.map(presentDocumentPropertyValue), ...rollups],
+      related,
     };
   }
 );

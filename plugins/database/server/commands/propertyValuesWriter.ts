@@ -6,11 +6,13 @@ import {
 } from "@shared/types";
 import {
   DatabasePropertyHelper,
+  DatabaseValidation,
   type NormalizedPropertyValue,
 } from "@shared/utils/DatabasePropertyHelper";
 import { ValidationError } from "@server/errors";
 import {
   Attachment,
+  Collection,
   DatabaseProperty,
   Document,
   DocumentPropertyValue,
@@ -19,6 +21,7 @@ import {
 } from "@server/models";
 import { sequelize } from "@server/storage/database";
 import { LockHelper } from "@server/storage/LockHelper";
+import { authorize } from "@server/policies";
 import type { Context } from "@server/types";
 import { createsCycle } from "../helpers/relationGraph";
 
@@ -59,7 +62,7 @@ export default async function propertyValuesWriter(
   }
 
   const properties = await DatabaseProperty.findAll({
-    where: { id: propertyIds, collectionId },
+    where: { id: propertyIds, collectionId, teamId: document.teamId },
     transaction,
   });
   const propertiesById = new Map(properties.map((p) => [p.id, p]));
@@ -142,28 +145,62 @@ export default async function propertyValuesWriter(
     }
   }
 
-  // The relation lock is always taken before the document lock, so that two
-  // writes cannot wait on each other.
-  const relationIds = [...normalized]
+  // The relation locks are always taken before the document locks, so that
+  // two writes cannot wait on each other. A relation with a pair is locked
+  // together with its pair, whether it is set or cleared, as both are changed.
+  const relationProperties = [...normalized]
     .filter(
-      ([propertyId, value]) =>
-        value &&
+      ([propertyId]) =>
         propertiesById.get(propertyId)?.type === DatabasePropertyType.Relation
     )
-    .map(([propertyId]) => propertyId)
-    .sort();
+    .map(([propertyId, value]) => ({
+      property: propertiesById.get(propertyId) as DatabaseProperty,
+      value,
+    }));
+  const pairedProperties = relationProperties.filter(
+    ({ property }) => !!property.options?.relatedPropertyId
+  );
+  const lockIds = new Set<string>();
+  for (const { property, value } of relationProperties) {
+    if (value || property.options?.relatedPropertyId) {
+      lockIds.add(property.id);
+    }
+    if (property.options?.relatedPropertyId) {
+      lockIds.add(property.options.relatedPropertyId);
+    }
+  }
 
-  for (const propertyId of relationIds) {
-    const property = propertiesById.get(propertyId) as DatabaseProperty;
-    const predecessorIds = normalized.get(propertyId)?.valueIds ?? [];
-
+  for (const lockId of [...lockIds].sort()) {
     await LockHelper.acquire(
       sequelize,
-      `database-relations:${propertyId}`,
+      `database-relations:${lockId}`,
       transaction
     );
+  }
 
-    if (predecessorIds.includes(document.id)) {
+  const readableTargets = new Set<string>();
+
+  for (const { property, value } of relationProperties) {
+    if (!value) {
+      continue;
+    }
+    const target = DatabasePropertyHelper.relationTarget(property);
+    const predecessorIds = value.valueIds ?? [];
+
+    // Rows of another collection can only be related to by a user who can
+    // read that collection.
+    if (target !== collectionId && !readableTargets.has(target)) {
+      const targetCollection = await Collection.findByPkWithCtx(ctx, target);
+      if (!targetCollection) {
+        throw ValidationError(
+          `${property.name}: The collection of the relation does not exist`
+        );
+      }
+      authorize(user, "readDocument", targetCollection);
+      readableTargets.add(target);
+    }
+
+    if (target === collectionId && predecessorIds.includes(document.id)) {
       throw ValidationError(
         `${property.name}: A document cannot depend on itself`
       );
@@ -171,7 +208,11 @@ export default async function propertyValuesWriter(
 
     const count = await Document.unsafeCount({
       scope: null,
-      where: { id: predecessorIds, collectionId },
+      where: {
+        id: predecessorIds,
+        collectionId: target,
+        teamId: document.teamId,
+      },
       transaction,
     });
     if (count !== predecessorIds.length) {
@@ -180,9 +221,13 @@ export default async function propertyValuesWriter(
       );
     }
 
+    if (target !== collectionId) {
+      continue;
+    }
+
     const rows = await DocumentPropertyValue.findAll({
       attributes: ["documentId", "valueIds"],
-      where: { propertyId },
+      where: { propertyId: property.id, teamId: document.teamId },
       transaction,
     });
     const edges = new Map(
@@ -195,19 +240,63 @@ export default async function propertyValuesWriter(
     }
   }
 
-  // Serializes writes to the document, otherwise two requests can both find
-  // no value for a property and insert one each.
-  await LockHelper.acquire(
-    sequelize,
-    `document-properties:${document.id}`,
-    transaction
-  );
+  const readExisting = () =>
+    DocumentPropertyValue.findAll({
+      where: {
+        documentId: document.id,
+        propertyId: propertyIds,
+        teamId: document.teamId,
+      },
+      transaction,
+    });
 
-  const existing = await DocumentPropertyValue.findAll({
-    where: { documentId: document.id, propertyId: propertyIds },
-    transaction,
-  });
+  // The documents on the other side of a pair change with this one, so they
+  // are locked with it. The locks are taken in the order of the ids, so that
+  // two writes that touch the same documents cannot wait on each other. This
+  // also serializes writes to the document, otherwise two requests can both
+  // find no value for a property and insert one each.
+  const lockedDocumentIds = new Set<string>();
+  const lockDocuments = async (ids: Iterable<string>) => {
+    const toLock = [...new Set(ids)]
+      .filter((id) => !lockedDocumentIds.has(id))
+      .sort();
+    for (const id of toLock) {
+      lockedDocumentIds.add(id);
+      await LockHelper.acquire(
+        sequelize,
+        `document-properties:${id}`,
+        transaction
+      );
+    }
+  };
+  const pairedDocumentIds = (current: DocumentPropertyValue[]) => {
+    const ids = new Set<string>();
+    for (const { property, value } of pairedProperties) {
+      value?.valueIds?.forEach((id) => ids.add(id));
+      current
+        .find((item) => item.propertyId === property.id)
+        ?.valueIds?.forEach((id) => ids.add(id));
+    }
+    return ids;
+  };
+
+  await lockDocuments([
+    document.id,
+    ...(pairedProperties.length ? pairedDocumentIds(await readExisting()) : []),
+  ]);
+
+  const existing = await readExisting();
   const existingByProperty = new Map(existing.map((v) => [v.propertyId, v]));
+
+  // A value of the pair may have changed since it was read before the locks.
+  if (pairedProperties.length) {
+    await lockDocuments(pairedDocumentIds(existing));
+  }
+
+  // Copied before the values are updated, as the update changes the models.
+  const previousIdsByProperty = new Map(
+    existing.map((value) => [value.propertyId, [...(value.valueIds ?? [])]])
+  );
 
   const stored: DocumentPropertyValue[] = [];
   const clearedIds: string[] = [];
@@ -253,6 +342,16 @@ export default async function propertyValuesWriter(
     });
   }
 
+  await syncPairedValues(
+    ctx,
+    document,
+    pairedProperties.map(({ property, value }) => ({
+      property,
+      previousIds: previousIdsByProperty.get(property.id) ?? [],
+      currentIds: value?.valueIds ?? [],
+    }))
+  );
+
   await Event.createFromContext(ctx, {
     name: "documents.properties_update",
     modelId: document.id,
@@ -262,4 +361,107 @@ export default async function propertyValuesWriter(
   });
 
   return stored;
+}
+
+type PairedChange = {
+  /** The relation property that was written. */
+  property: DatabaseProperty;
+  /** The documents the value referred to before the write. */
+  previousIds: string[];
+  /** The documents the value refers to after the write. */
+  currentIds: string[];
+};
+
+/**
+ * Applies the changes to relation values to the paired property of each
+ * relation, so that both sides of a two-way relation agree: a document that
+ * was added gets this document in its paired value, and one that was removed
+ * loses it. The paired values are changed as a side effect, so the user does
+ * not need permission to update those documents. The locks must be held.
+ *
+ * @param ctx the context with the acting user and the transaction.
+ * @param document the document whose values were written.
+ * @param changes the relation values that were written, which have a pair.
+ * @throws ValidationError if a paired value would hold too many documents.
+ */
+async function syncPairedValues(
+  ctx: Context,
+  document: Document,
+  changes: PairedChange[]
+) {
+  const { user } = ctx.auth;
+  const { transaction } = ctx;
+
+  for (const { property, previousIds, currentIds } of changes) {
+    const pairId = property.options?.relatedPropertyId;
+    const added = currentIds.filter((id) => !previousIds.includes(id));
+    const removed = previousIds.filter((id) => !currentIds.includes(id));
+    if (!pairId || (!added.length && !removed.length)) {
+      continue;
+    }
+
+    // A pair that was deleted leaves the relation one way.
+    const pair = await DatabaseProperty.findOne({
+      where: { id: pairId, teamId: document.teamId },
+      transaction,
+    });
+    if (!pair) {
+      continue;
+    }
+
+    const rows = await DocumentPropertyValue.findAll({
+      where: {
+        propertyId: pair.id,
+        documentId: [...added, ...removed],
+        teamId: document.teamId,
+      },
+      transaction,
+    });
+    const rowsByDocument = new Map(rows.map((row) => [row.documentId, row]));
+
+    for (const documentId of added) {
+      const row = rowsByDocument.get(documentId);
+      const ids = [...new Set([...(row?.valueIds ?? []), document.id])];
+      if (ids.length > DatabaseValidation.maxRelations) {
+        throw ValidationError(
+          `${pair.name}: A document cannot be related to more than ${DatabaseValidation.maxRelations} documents`
+        );
+      }
+      if (row) {
+        await row.update(
+          { value: ids, valueIds: ids, updatedById: user.id },
+          { transaction }
+        );
+      } else {
+        await DocumentPropertyValue.create(
+          {
+            value: ids,
+            valueIds: ids,
+            documentId,
+            propertyId: pair.id,
+            collectionId: pair.collectionId,
+            teamId: document.teamId,
+            updatedById: user.id,
+          },
+          { transaction }
+        );
+      }
+    }
+
+    for (const documentId of removed) {
+      const row = rowsByDocument.get(documentId);
+      if (!row) {
+        continue;
+      }
+      const ids = (row.valueIds ?? []).filter((id) => id !== document.id);
+      if (ids.length) {
+        await row.update(
+          { value: ids, valueIds: ids, updatedById: user.id },
+          { transaction }
+        );
+      } else {
+        await row.destroy({ transaction });
+      }
+    }
+  }
 }

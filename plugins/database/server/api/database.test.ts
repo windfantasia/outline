@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  CollectionPermission,
   DatabaseFilterOperator,
   DatabasePropertyType,
   DatabaseViewType,
@@ -7,7 +8,11 @@ import {
 import { parseCsv } from "@shared/utils/csv";
 import { DatabaseValidation } from "@shared/utils/DatabasePropertyHelper";
 import type { User } from "@server/models";
-import { DocumentPropertyValue } from "@server/models";
+import {
+  DatabaseProperty,
+  DocumentPropertyValue,
+  UserMembership,
+} from "@server/models";
 import {
   buildAdmin,
   buildAttachment,
@@ -2616,5 +2621,686 @@ describe("row templates", () => {
       body: { collectionId: collection.id, rowTemplateId: template.data.id },
     });
     expect(res.status).toEqual(404);
+  });
+});
+
+describe("relations between collections", () => {
+  /**
+   * Creates two databases and a relation from the first to the second.
+   *
+   * @param twoWay whether the relation gets a pair in the second database.
+   */
+  async function buildLinked(twoWay = true) {
+    const { admin, collection } = await buildDatabase();
+    const other = await buildCollection({
+      teamId: admin.teamId,
+      userId: admin.id,
+    });
+    const res = await server.post("/api/databaseProperties.create", admin, {
+      body: {
+        collectionId: collection.id,
+        name: "Tasks",
+        type: DatabasePropertyType.Relation,
+        options: { relationCollectionId: other.id },
+        ...(twoWay ? { twoWay: { name: "Project" } } : {}),
+      },
+    });
+    expect(res.status).toEqual(200);
+    const body = await res.json();
+    const build = (title: string, collectionId: string) =>
+      buildDocument({
+        title,
+        teamId: admin.teamId,
+        userId: admin.id,
+        collectionId,
+      });
+    return {
+      admin,
+      collection,
+      other,
+      relation: body.data,
+      pair: body.relatedProperty,
+      build,
+    };
+  }
+
+  /** Reads the ids a document holds for a property, or null without a value. */
+  async function relatedIds(documentId: string, propertyId: string) {
+    const value = await DocumentPropertyValue.findOne({
+      where: { documentId, propertyId },
+    });
+    return value ? value.valueIds : null;
+  }
+
+  it("should relate to documents of another collection", async () => {
+    const { admin, collection, other, relation, build } =
+      await buildLinked(false);
+    const [row, target, inside] = [
+      await build("Row", collection.id),
+      await build("Target", other.id),
+      await build("Inside", collection.id),
+    ];
+    expect(relation.options.relationCollectionId).toEqual(other.id);
+    expect(relation.options.relatedPropertyId).toBeUndefined();
+
+    let res = await updateValues(admin, row.id, { [relation.id]: [target.id] });
+    expect(res.status).toEqual(200);
+    expect(await relatedIds(row.id, relation.id)).toEqual([target.id]);
+
+    res = await updateValues(admin, row.id, { [relation.id]: [inside.id] });
+    expect(res.status).toEqual(400);
+  });
+
+  it("should not store the collection of the property as the target", async () => {
+    const { admin, collection } = await buildDatabase();
+    const relation = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Depends on",
+      type: DatabasePropertyType.Relation,
+      options: { relationCollectionId: collection.id },
+    });
+    expect(relation.options.relationCollectionId).toBeUndefined();
+  });
+
+  it("should reject a collection the user cannot read", async () => {
+    const { admin, collection } = await buildDatabase();
+    const hidden = await buildCollection({
+      teamId: admin.teamId,
+      userId: admin.id,
+      permission: null,
+    });
+    const member = await buildUser({ teamId: admin.teamId });
+    await UserMembership.create({
+      createdById: admin.id,
+      collectionId: collection.id,
+      userId: member.id,
+      permission: CollectionPermission.Admin,
+    });
+
+    const res = await server.post("/api/databaseProperties.create", member, {
+      body: {
+        collectionId: collection.id,
+        name: "Tasks",
+        type: DatabasePropertyType.Relation,
+        options: { relationCollectionId: hidden.id },
+      },
+    });
+    expect(res.status).toEqual(403);
+  });
+
+  it("should not pair with a collection the user cannot update", async () => {
+    const { admin, collection, other } = await buildLinked(false);
+    const member = await buildUser({ teamId: admin.teamId });
+    await UserMembership.create({
+      createdById: admin.id,
+      collectionId: collection.id,
+      userId: member.id,
+      permission: CollectionPermission.Admin,
+    });
+    const body = {
+      collectionId: collection.id,
+      type: DatabasePropertyType.Relation,
+      options: { relationCollectionId: other.id },
+    };
+
+    let res = await server.post("/api/databaseProperties.create", member, {
+      body: { ...body, name: "Paired", twoWay: { name: "Back" } },
+    });
+    expect(res.status).toEqual(403);
+
+    res = await server.post("/api/databaseProperties.create", member, {
+      body: { ...body, name: "One way" },
+    });
+    expect(res.status).toEqual(200);
+  });
+
+  it("should not pair with the collection of the property", async () => {
+    const { admin, collection } = await buildDatabase();
+    const res = await server.post("/api/databaseProperties.create", admin, {
+      body: {
+        collectionId: collection.id,
+        name: "Tasks",
+        type: DatabasePropertyType.Relation,
+        twoWay: { name: "Back" },
+      },
+    });
+    expect(res.status).toEqual(400);
+  });
+
+  it("should create the pair in the other collection", async () => {
+    const { admin, collection, other, relation, pair } = await buildLinked();
+
+    expect(pair.name).toEqual("Project");
+    expect(pair.collectionId).toEqual(other.id);
+    expect(pair.options).toEqual({
+      relationCollectionId: collection.id,
+      relatedPropertyId: relation.id,
+    });
+    expect(relation.options.relatedPropertyId).toEqual(pair.id);
+
+    const res = await server.post("/api/databaseProperties.list", admin, {
+      body: { collectionId: other.id },
+    });
+    expect((await res.json()).data.map((p: { id: string }) => p.id)).toEqual([
+      pair.id,
+    ]);
+  });
+
+  it("should keep both sides of a two-way relation in step", async () => {
+    const { admin, collection, other, relation, pair, build } =
+      await buildLinked();
+    const row = await build("Row", collection.id);
+    const [first, second] = [
+      await build("First", other.id),
+      await build("Second", other.id),
+    ];
+
+    await updateValues(admin, row.id, { [relation.id]: [first.id, second.id] });
+    expect(await relatedIds(first.id, pair.id)).toEqual([row.id]);
+    expect(await relatedIds(second.id, pair.id)).toEqual([row.id]);
+
+    await updateValues(admin, row.id, { [relation.id]: [second.id] });
+    expect(await relatedIds(first.id, pair.id)).toBeNull();
+    expect(await relatedIds(second.id, pair.id)).toEqual([row.id]);
+
+    // Writing from the other side changes the first side as well.
+    const res = await updateValues(admin, first.id, { [pair.id]: [row.id] });
+    expect(res.status).toEqual(200);
+    expect(await relatedIds(row.id, relation.id)).toEqual([
+      second.id,
+      first.id,
+    ]);
+
+    await updateValues(admin, row.id, { [relation.id]: null });
+    expect(await relatedIds(first.id, pair.id)).toBeNull();
+    expect(await relatedIds(second.id, pair.id)).toBeNull();
+  });
+
+  it("should reject a pair value with too many documents", async () => {
+    const { admin, collection, other, relation, pair, build } =
+      await buildLinked();
+    const target = await build("Target", other.id);
+    // The ids need not belong to documents, which are slow to create.
+    const rows = Array.from(
+      { length: DatabaseValidation.maxRelations },
+      () => ({
+        id: randomUUID(),
+      })
+    );
+    await DocumentPropertyValue.create({
+      documentId: target.id,
+      propertyId: pair.id,
+      collectionId: other.id,
+      teamId: admin.teamId,
+      value: rows.map((row) => row.id),
+      valueIds: rows.map((row) => row.id),
+    });
+    const extra = await build("Extra", collection.id);
+
+    const res = await updateValues(admin, extra.id, {
+      [relation.id]: [target.id],
+    });
+    expect(res.status).toEqual(400);
+    expect(await relatedIds(extra.id, relation.id)).toBeNull();
+  });
+
+  it("should make the pair one way when the property is deleted", async () => {
+    const { admin, collection, other, relation, pair, build } =
+      await buildLinked();
+    const row = await build("Row", collection.id);
+    const target = await build("Target", other.id);
+    await updateValues(admin, row.id, { [relation.id]: [target.id] });
+
+    const res = await server.post("/api/databaseProperties.delete", admin, {
+      body: { id: relation.id },
+    });
+    expect(res.status).toEqual(200);
+
+    const kept = await DatabaseProperty.findByPk(pair.id);
+    expect(kept?.options.relatedPropertyId).toBeUndefined();
+    expect(kept?.options.relationCollectionId).toEqual(collection.id);
+    expect(await relatedIds(target.id, pair.id)).toEqual([row.id]);
+  });
+
+  it("should not change the collection or the pair of a relation", async () => {
+    const { admin, collection, other, relation, pair } = await buildLinked();
+
+    const res = await server.post("/api/databaseProperties.update", admin, {
+      body: {
+        id: relation.id,
+        options: {
+          relationCollectionId: collection.id,
+          relatedPropertyId: randomUUID(),
+        },
+      },
+    });
+    expect(res.status).toEqual(200);
+    expect((await res.json()).data.options).toEqual({
+      relationCollectionId: other.id,
+      relatedPropertyId: pair.id,
+    });
+  });
+
+  it("should return the related documents the user can read", async () => {
+    const { admin, collection, other, relation, build } =
+      await buildLinked(false);
+    const [row, visible, removed] = [
+      await build("Row", collection.id),
+      await build("Visible", other.id),
+      await build("Removed", other.id),
+    ];
+    await updateValues(admin, row.id, {
+      [relation.id]: [visible.id, removed.id],
+    });
+    await removed.destroy();
+
+    const query = async (user: User) => {
+      const res = await server.post("/api/databaseRows.query", user, {
+        body: { collectionId: collection.id },
+      });
+      return (await res.json()).data.related as {
+        id: string;
+        title: string;
+        collectionId: string;
+        path: string;
+      }[];
+    };
+    const related = await query(admin);
+    expect(related.map((d) => d.id)).toEqual([visible.id]);
+    expect(related[0].collectionId).toEqual(other.id);
+    expect(related[0].path).toBeTruthy();
+
+    // A member who can read the database but not the collection it refers to.
+    await other.update({ permission: null });
+    const member = await buildUser({ teamId: admin.teamId });
+    await UserMembership.create({
+      createdById: admin.id,
+      collectionId: collection.id,
+      userId: member.id,
+      permission: CollectionPermission.ReadWrite,
+    });
+    expect(await query(member)).toEqual([]);
+
+    const res = await server.post("/api/documentProperties.list", member, {
+      body: { documentId: row.id },
+    });
+    const body = await res.json();
+    expect(body.data.length).toEqual(1);
+    expect(body.related).toEqual([]);
+
+    const listed = await server.post("/api/documentProperties.list", admin, {
+      body: { documentId: row.id },
+    });
+    expect(
+      (await listed.json()).related.map((d: { id: string }) => d.id)
+    ).toEqual([visible.id]);
+  });
+
+  it("should name related documents of another collection in an export", async () => {
+    const { admin, collection, other, relation, build } =
+      await buildLinked(false);
+    const row = await build("Row", collection.id);
+    const target = await build("Target", other.id);
+    await updateValues(admin, row.id, { [relation.id]: [target.id] });
+
+    const res = await server.post("/api/databaseRows.export", admin, {
+      body: { collectionId: collection.id, propertyIds: [relation.id] },
+    });
+    const rows = parseCsv((await res.json()).data.csv);
+    expect(rows.find((r) => r[0] === "Row")).toEqual(["Row", "Target"]);
+  });
+});
+
+describe("rollups", () => {
+  /**
+   * Creates two databases, a relation from the first to the second and a
+   * number, a select, a checkbox and a date property in the second.
+   */
+  async function buildRollups() {
+    const { admin, collection } = await buildDatabase();
+    const other = await buildCollection({
+      teamId: admin.teamId,
+      userId: admin.id,
+    });
+    const relation = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Tasks",
+      type: DatabasePropertyType.Relation,
+      options: { relationCollectionId: other.id },
+    });
+    const choice = { id: randomUUID(), name: "Todo", color: "#ff0000" };
+    const [points, kind, done, due] = [
+      await createProperty(admin, {
+        collectionId: other.id,
+        name: "Points",
+        type: DatabasePropertyType.Number,
+      }),
+      await createProperty(admin, {
+        collectionId: other.id,
+        name: "Kind",
+        type: DatabasePropertyType.Select,
+        options: { choices: [choice] },
+      }),
+      await createProperty(admin, {
+        collectionId: other.id,
+        name: "Done",
+        type: DatabasePropertyType.Checkbox,
+      }),
+      await createProperty(admin, {
+        collectionId: other.id,
+        name: "Due",
+        type: DatabasePropertyType.Date,
+      }),
+    ];
+    const build = (title: string, collectionId: string) =>
+      buildDocument({
+        title,
+        teamId: admin.teamId,
+        userId: admin.id,
+        collectionId,
+      });
+    const row = await build("Row", collection.id);
+    const [first, second] = [
+      await build("First", other.id),
+      await build("Second", other.id),
+    ];
+    await updateValues(admin, first.id, {
+      [points.id]: 3,
+      [kind.id]: choice.id,
+      [done.id]: true,
+      [due.id]: { start: "2026-03-05" },
+    });
+    await updateValues(admin, second.id, {
+      [points.id]: 5,
+      [done.id]: false,
+      [due.id]: { start: "2026-02-01" },
+    });
+    await updateValues(admin, row.id, {
+      [relation.id]: [first.id, second.id],
+    });
+
+    return {
+      admin,
+      collection,
+      other,
+      relation,
+      points,
+      kind,
+      done,
+      due,
+      row,
+      createRollup: (
+        name: string,
+        target: string,
+        calculation: string,
+        user: User = admin
+      ) =>
+        server.post("/api/databaseProperties.create", user, {
+          body: {
+            collectionId: collection.id,
+            name,
+            type: DatabasePropertyType.Rollup,
+            options: {
+              rollupRelationPropertyId: relation.id,
+              rollupTargetPropertyId: target,
+              rollupCalculation: calculation,
+            },
+          },
+        }),
+    };
+  }
+
+  /** Reads the rollup values of a row through the rows query. */
+  async function rollupOf(
+    user: User,
+    collectionId: string,
+    documentId: string,
+    propertyId: string
+  ) {
+    const res = await server.post("/api/databaseRows.query", user, {
+      body: { collectionId },
+    });
+    expect(res.status).toEqual(200);
+    const { values } = (await res.json()).data;
+    return values.find(
+      (value: { documentId: string; propertyId: string }) =>
+        value.documentId === documentId && value.propertyId === propertyId
+    )?.value;
+  }
+
+  it("should validate the options of a rollup", async () => {
+    const { admin, collection, other, points, createRollup } =
+      await buildRollups();
+    const local = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Notes",
+      type: DatabasePropertyType.Text,
+    });
+
+    expect((await createRollup("Total", points.id, "sum")).status).toEqual(200);
+    expect(
+      (await createRollup("Titles", "title", "show_original")).status
+    ).toEqual(200);
+
+    // A property of the collection itself, not of the related one.
+    expect((await createRollup("Local", local.id, "count_all")).status).toEqual(
+      400
+    );
+    // A calculation that does not fit the property.
+    expect((await createRollup("Bad sum", "title", "sum")).status).toEqual(400);
+
+    // The relation must be a relation property of the collection.
+    const res = await server.post("/api/databaseProperties.create", admin, {
+      body: {
+        collectionId: collection.id,
+        name: "Bad relation",
+        type: DatabasePropertyType.Rollup,
+        options: {
+          rollupRelationPropertyId: local.id,
+          rollupTargetPropertyId: "title",
+          rollupCalculation: "show_original",
+        },
+      },
+    });
+    expect(res.status).toEqual(400);
+
+    // A rollup cannot read a relation of the related collection.
+    const inner = await createProperty(admin, {
+      collectionId: other.id,
+      name: "Siblings",
+      type: DatabasePropertyType.Relation,
+    });
+    expect(
+      (await createRollup("Relation", inner.id, "count_all")).status
+    ).toEqual(400);
+
+    // Neither can it read through a relation that is not its own.
+    const res2 = await server.post("/api/databaseProperties.create", admin, {
+      body: {
+        collectionId: collection.id,
+        name: "Foreign",
+        type: DatabasePropertyType.Rollup,
+        options: {
+          rollupRelationPropertyId: inner.id,
+          rollupTargetPropertyId: "title",
+          rollupCalculation: "count_all",
+        },
+      },
+    });
+    expect(res2.status).toEqual(400);
+  });
+
+  it("should calculate sums and averages", async () => {
+    const { admin, collection, points, row, createRollup } =
+      await buildRollups();
+    const sum = (await (await createRollup("Sum", points.id, "sum")).json())
+      .data;
+    const average = (
+      await (await createRollup("Average", points.id, "average")).json()
+    ).data;
+
+    expect(await rollupOf(admin, collection.id, row.id, sum.id)).toEqual({
+      kind: "number",
+      value: 8,
+    });
+    expect(await rollupOf(admin, collection.id, row.id, average.id)).toEqual({
+      kind: "number",
+      value: 4,
+    });
+  });
+
+  it("should show the original values of a select and titles", async () => {
+    const { admin, collection, kind, row, createRollup } = await buildRollups();
+    const selects = (
+      await (await createRollup("Kinds", kind.id, "show_original")).json()
+    ).data;
+    const titles = (
+      await (await createRollup("Titles", "title", "show_original")).json()
+    ).data;
+
+    expect(await rollupOf(admin, collection.id, row.id, selects.id)).toEqual({
+      kind: "items",
+      items: [{ text: "Todo", color: "#ff0000" }],
+    });
+    const items = (await rollupOf(admin, collection.id, row.id, titles.id))
+      .items;
+    expect(items.map((item: { text: string }) => item.text).sort()).toEqual([
+      "First",
+      "Second",
+    ]);
+  });
+
+  it("should calculate the share of checked rows and the earliest date", async () => {
+    const { admin, collection, done, due, row, createRollup } =
+      await buildRollups();
+    const checked = (
+      await (await createRollup("Checked", done.id, "percent_checked")).json()
+    ).data;
+    const earliest = (
+      await (await createRollup("Earliest", due.id, "min")).json()
+    ).data;
+
+    expect(await rollupOf(admin, collection.id, row.id, checked.id)).toEqual({
+      kind: "percent",
+      value: 50,
+    });
+    expect(await rollupOf(admin, collection.id, row.id, earliest.id)).toEqual({
+      kind: "date",
+      value: { start: "2026-02-01", time: false },
+    });
+  });
+
+  it("should leave out related documents the user cannot read", async () => {
+    const { admin, collection, other, row, createRollup } =
+      await buildRollups();
+    const count = (
+      await (await createRollup("Count", "title", "count_all")).json()
+    ).data;
+    await other.update({ permission: null });
+    const member = await buildUser({ teamId: admin.teamId });
+    await UserMembership.create({
+      createdById: admin.id,
+      collectionId: collection.id,
+      userId: member.id,
+      permission: CollectionPermission.ReadWrite,
+    });
+
+    expect(await rollupOf(admin, collection.id, row.id, count.id)).toEqual({
+      kind: "number",
+      value: 2,
+    });
+    expect(await rollupOf(member, collection.id, row.id, count.id)).toEqual({
+      kind: "number",
+      value: 0,
+    });
+
+    const res = await server.post("/api/documentProperties.list", member, {
+      body: { documentId: row.id },
+    });
+    const listed = (await res.json()).data.find(
+      (value: { propertyId: string }) => value.propertyId === count.id
+    );
+    expect(listed.value).toEqual({ kind: "number", value: 0 });
+  });
+
+  it("should have no value when the property it reads was deleted", async () => {
+    const { admin, collection, points, row, createRollup } =
+      await buildRollups();
+    const sum = (await (await createRollup("Sum", points.id, "sum")).json())
+      .data;
+    expect(await rollupOf(admin, collection.id, row.id, sum.id)).toBeTruthy();
+
+    const deleted = await server.post("/api/databaseProperties.delete", admin, {
+      body: { id: points.id },
+    });
+    expect(deleted.status).toEqual(200);
+
+    expect(await rollupOf(admin, collection.id, row.id, sum.id)).toBeNull();
+  });
+
+  it("should not write, filter, sort or calculate rollups", async () => {
+    const { admin, collection, points, row, createRollup } =
+      await buildRollups();
+    const sum = (await (await createRollup("Sum", points.id, "sum")).json())
+      .data;
+
+    expect((await updateValues(admin, row.id, { [sum.id]: 4 })).status).toEqual(
+      400
+    );
+
+    let res = await server.post("/api/databaseRows.query", admin, {
+      body: {
+        collectionId: collection.id,
+        sorts: [{ propertyId: sum.id, direction: "asc" }],
+      },
+    });
+    expect(res.status).toEqual(400);
+
+    res = await server.post("/api/databaseRows.query", admin, {
+      body: {
+        collectionId: collection.id,
+        filters: [
+          { propertyId: sum.id, operator: DatabaseFilterOperator.Is, value: 8 },
+        ],
+      },
+    });
+    expect(res.status).toEqual(400);
+
+    res = await server.post("/api/databaseRows.calculate", admin, {
+      body: { collectionId: collection.id, calculations: { [sum.id]: "sum" } },
+    });
+    expect(res.status).toEqual(400);
+
+    res = await server.post("/api/databaseRows.calculate", admin, {
+      body: {
+        collectionId: collection.id,
+        calculations: { [sum.id]: "count_all" },
+      },
+    });
+    expect(res.status).toEqual(200);
+  });
+
+  it("should write rollups as text in an export", async () => {
+    const { admin, collection, points, done, createRollup } =
+      await buildRollups();
+    const sum = (await (await createRollup("Sum", points.id, "sum")).json())
+      .data;
+    const checked = (
+      await (await createRollup("Checked", done.id, "percent_checked")).json()
+    ).data;
+    const titles = (
+      await (await createRollup("Titles", "title", "show_original")).json()
+    ).data;
+
+    const res = await server.post("/api/databaseRows.export", admin, {
+      body: {
+        collectionId: collection.id,
+        propertyIds: [sum.id, checked.id, titles.id],
+      },
+    });
+    const rows = parseCsv((await res.json()).data.csv);
+    const line = rows.find((r) => r[0] === "Row");
+    expect(line?.slice(1, 3)).toEqual(["8", "50%"]);
+    expect(line?.[3].split(", ").sort()).toEqual(["First", "Second"]);
   });
 });

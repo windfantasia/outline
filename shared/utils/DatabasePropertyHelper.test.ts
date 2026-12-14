@@ -597,4 +597,98 @@ describe("DatabasePropertyHelper", () => {
       );
     });
   });
+
+  describe("relations and rollups", () => {
+    it("should refer to the collection of the property by default", () => {
+      const collectionId = randomUUID();
+      expect(
+        DatabasePropertyHelper.relationTarget({ collectionId, options: {} })
+      ).toEqual(collectionId);
+      expect(DatabasePropertyHelper.relationTarget({ collectionId })).toEqual(
+        collectionId
+      );
+    });
+
+    it("should refer to the collection named in the options", () => {
+      const other = randomUUID();
+      expect(
+        DatabasePropertyHelper.relationTarget({
+          collectionId: randomUUID(),
+          options: { relationCollectionId: other },
+        })
+      ).toEqual(other);
+    });
+
+    it("should offer show_original before the calculations of the target", () => {
+      expect(DatabasePropertyHelper.rollupCalculationsFor("title")).toEqual([
+        "show_original",
+        DatabaseCalculation.CountAll,
+      ]);
+      expect(
+        DatabasePropertyHelper.rollupCalculationsFor(
+          DatabasePropertyType.Number
+        )
+      ).toEqual([
+        "show_original",
+        ...DatabasePropertyHelper.calculationsFor(DatabasePropertyType.Number),
+      ]);
+    });
+
+    it("should compute rollups on the server", () => {
+      expect(
+        DatabasePropertyHelper.isComputed(DatabasePropertyType.Rollup)
+      ).toBe(true);
+      expect(() =>
+        DatabasePropertyHelper.normalize(DatabasePropertyType.Rollup, {}, "x")
+      ).toThrow("read only");
+    });
+
+    it("should only count rows of a rollup column", () => {
+      expect(
+        DatabasePropertyHelper.calculationsFor(DatabasePropertyType.Rollup)
+      ).toEqual([DatabaseCalculation.CountAll]);
+    });
+
+    it("should keep the collection and pair of a relation", () => {
+      const relationCollectionId = randomUUID();
+      const relatedPropertyId = randomUUID();
+      expect(
+        DatabasePropertyHelper.normalizeOptions(DatabasePropertyType.Relation, {
+          relationCollectionId,
+          relatedPropertyId,
+        })
+      ).toEqual({ relationCollectionId, relatedPropertyId });
+      expect(
+        DatabasePropertyHelper.normalizeOptions(
+          DatabasePropertyType.Relation,
+          {}
+        )
+      ).toEqual({});
+      expect(() =>
+        DatabasePropertyHelper.normalizeOptions(DatabasePropertyType.Relation, {
+          relationCollectionId: "x",
+        })
+      ).toThrow("UUID");
+    });
+
+    it("should validate the settings of a rollup", () => {
+      const rollupRelationPropertyId = randomUUID();
+      expect(
+        DatabasePropertyHelper.normalizeOptions(DatabasePropertyType.Rollup, {
+          rollupRelationPropertyId,
+          rollupTargetPropertyId: "title",
+          rollupCalculation: DatabaseCalculation.Sum,
+        })
+      ).toEqual({
+        rollupRelationPropertyId,
+        rollupTargetPropertyId: "title",
+        rollupCalculation: DatabaseCalculation.Sum,
+      });
+      expect(() =>
+        DatabasePropertyHelper.normalizeOptions(DatabasePropertyType.Rollup, {
+          rollupTargetPropertyId: "x",
+        })
+      ).toThrow("property id");
+    });
+  });
 });

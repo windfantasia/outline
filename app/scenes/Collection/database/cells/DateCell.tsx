@@ -1,4 +1,3 @@
-import { format } from "date-fns";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import styled from "styled-components";
@@ -15,12 +14,7 @@ import {
 import useUserLocale from "~/hooks/useUserLocale";
 import { CellButton } from "./cellStyles";
 import type { CellProps } from "./CellProps";
-
-/** Parses a YYYY-MM-DD day as a local date. */
-function parseLocalDay(day: string) {
-  const [year, month, date] = day.slice(0, 10).split("-").map(Number);
-  return new Date(year, month - 1, date);
-}
+import { formatDateValue } from "./formatDate";
 
 /**
  * Displays a date as a long date in the locale of the user. Clicking it opens
@@ -42,11 +36,7 @@ export function DateCell({ property, value, readOnly, onChange }: CellProps) {
   const [endOn, setEndOn] = useState(false);
   const showEnd = hasEnd || endOn;
 
-  const display = start
-    ? [start, ...(hasEnd ? [rawEnd] : [])]
-        .map((day) => format(parseLocalDay(day), "PP", { locale }))
-        .join(" → ")
-    : "";
+  const display = date ? formatDateValue(date, locale) : "";
 
   const cell = (
     <CellButton

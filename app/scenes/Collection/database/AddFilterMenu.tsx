@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import styled from "styled-components";
+import { DatabasePropertyType } from "@shared/types";
 import Input from "~/components/Input";
 import {
   Popover,
@@ -91,7 +92,11 @@ export function AddFilterMenu({
           </MenuButton>
         )}
         {properties
-          .filter((property) => matches(property.name))
+          .filter(
+            (property) =>
+              property.type !== DatabasePropertyType.Rollup &&
+              matches(property.name)
+          )
           .map((property) => (
             <MenuButton
               key={property.id}

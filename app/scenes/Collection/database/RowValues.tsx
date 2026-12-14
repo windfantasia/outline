@@ -1,8 +1,10 @@
 import { observer } from "mobx-react";
 import styled from "styled-components";
+import { DatabasePropertyType } from "@shared/types";
 import type { DatabaseProperty } from "~/stores/DatabaseStore";
 import useStores from "~/hooks/useStores";
 import PropertyValue from "./PropertyValue";
+import { isRollupEmpty } from "./rollup";
 
 type Props = {
   /** The id of the document of the row. */
@@ -24,6 +26,22 @@ export const RowValues = observer(function RowValues_({
   return (
     <>
       {properties.map((property) => {
+        if (property.type === DatabasePropertyType.Rollup) {
+          return isRollupEmpty(
+            database.getRollup(documentId, property.id)
+          ) ? null : (
+            <Value key={property.id} title={property.name}>
+              <PropertyValue
+                property={property}
+                documentId={documentId}
+                value={undefined}
+                readOnly
+                compact
+                onChange={() => undefined}
+              />
+            </Value>
+          );
+        }
         const value = database.getValue(documentId, property.id);
         const empty =
           value === undefined ||

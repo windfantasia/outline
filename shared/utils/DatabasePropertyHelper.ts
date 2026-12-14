@@ -7,6 +7,7 @@ import {
   type DatabaseFilterItem,
   type DatabasePropertyOptions,
   type DatabasePropertyValue,
+  type DatabaseRollupCalculation,
   type DatabaseStatusGroup,
 } from "../types";
 
@@ -143,6 +144,7 @@ export class DatabasePropertyHelper {
       case "title":
       case DatabasePropertyType.CreatedBy:
       case DatabasePropertyType.UpdatedBy:
+      case DatabasePropertyType.Rollup:
         return [CountAll];
       case DatabasePropertyType.CreatedTime:
       case DatabasePropertyType.UpdatedTime:
@@ -175,6 +177,37 @@ export class DatabasePropertyHelper {
   }
 
   /**
+   * The calculations a rollup can apply to the values of a property of the
+   * related rows.
+   *
+   * @param targetType the type of the property the rollup reads, or "title"
+   * for the title of the related rows.
+   * @returns show_original followed by the calculations of a column of that type.
+   */
+  static rollupCalculationsFor(
+    targetType: DatabasePropertyType | "title"
+  ): DatabaseRollupCalculation[] {
+    return [
+      "show_original",
+      ...DatabasePropertyHelper.calculationsFor(targetType),
+    ];
+  }
+
+  /**
+   * The collection whose documents a relation property refers to.
+   *
+   * @param property the relation property.
+   * @returns the collection the relation refers to, which is the collection
+   * of the property itself unless the options name another.
+   */
+  static relationTarget(property: {
+    collectionId: string;
+    options?: DatabasePropertyOptions | null;
+  }): string {
+    return property.options?.relationCollectionId ?? property.collectionId;
+  }
+
+  /**
    * Whether the values of a property type are computed by the server and
    * cannot be written by clients.
    *
@@ -187,7 +220,8 @@ export class DatabasePropertyHelper {
       type === DatabasePropertyType.CreatedBy ||
       type === DatabasePropertyType.UpdatedTime ||
       type === DatabasePropertyType.UpdatedBy ||
-      type === DatabasePropertyType.UniqueId
+      type === DatabasePropertyType.UniqueId ||
+      type === DatabasePropertyType.Rollup
     );
   }
 
@@ -475,6 +509,57 @@ export class DatabasePropertyHelper {
           throw new Error("Prefix can only contain letters and numbers");
         }
         return prefix ? { prefix } : {};
+      }
+
+      case DatabasePropertyType.Relation: {
+        const { relationCollectionId, relatedPropertyId } = input;
+        if (relationCollectionId !== undefined) {
+          if (!this.isUUID(relationCollectionId)) {
+            throw new Error("Relation collection must be a UUID");
+          }
+        }
+        if (relatedPropertyId !== undefined) {
+          if (!this.isUUID(relatedPropertyId)) {
+            throw new Error("Related property must be a UUID");
+          }
+        }
+        return {
+          ...(relationCollectionId ? { relationCollectionId } : {}),
+          ...(relatedPropertyId ? { relatedPropertyId } : {}),
+        };
+      }
+
+      case DatabasePropertyType.Rollup: {
+        const {
+          rollupRelationPropertyId,
+          rollupTargetPropertyId,
+          rollupCalculation,
+        } = input;
+        if (
+          rollupRelationPropertyId !== undefined &&
+          !this.isUUID(rollupRelationPropertyId)
+        ) {
+          throw new Error("Rollup relation must be a property id");
+        }
+        if (
+          rollupTargetPropertyId !== undefined &&
+          rollupTargetPropertyId !== "title" &&
+          !this.isUUID(rollupTargetPropertyId)
+        ) {
+          throw new Error("Rollup property must be a property id or title");
+        }
+        if (
+          rollupCalculation !== undefined &&
+          rollupCalculation !== "show_original" &&
+          !Object.values(DatabaseCalculation).includes(rollupCalculation)
+        ) {
+          throw new Error("Rollup calculation is not valid");
+        }
+        return {
+          ...(rollupRelationPropertyId ? { rollupRelationPropertyId } : {}),
+          ...(rollupTargetPropertyId ? { rollupTargetPropertyId } : {}),
+          ...(rollupCalculation ? { rollupCalculation } : {}),
+        };
       }
 
       case DatabasePropertyType.Number:

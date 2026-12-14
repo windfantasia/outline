@@ -23,6 +23,7 @@ export enum DatabasePropertyType {
   UpdatedBy = "updated_by",
   UniqueId = "unique_id",
   File = "file",
+  Rollup = "rollup",
 }
 
 /** The layout a database view displays its rows in. */
@@ -62,6 +63,25 @@ export type DatabasePropertyOptions = {
   allowRange?: boolean;
   /** The prefix displayed before the number of a unique id property. */
   prefix?: string;
+  /**
+   * The collection a relation property refers to. When unset, the relation
+   * refers to the collection the property belongs to.
+   */
+  relationCollectionId?: string;
+  /**
+   * The id of the paired property of a two-way relation, which belongs to the
+   * collection the relation refers to.
+   */
+  relatedPropertyId?: string;
+  /** The relation property a rollup property reads the related rows of. */
+  rollupRelationPropertyId?: string;
+  /**
+   * The property of the related rows a rollup property reads, either the id of
+   * a property of the related collection or "title".
+   */
+  rollupTargetPropertyId?: string;
+  /** The calculation a rollup property applies to the values it reads. */
+  rollupCalculation?: DatabaseRollupCalculation;
 };
 
 /** The value of a date property. */
@@ -91,7 +111,8 @@ export type DatabaseFileValue = {
 
 /**
  * The value a document holds for a property, by property type. The value of a
- * relation property is an array of ids of documents in the same collection.
+ * relation property is an array of ids of documents in the collection it
+ * refers to.
  * The value of a file property is an array of DatabaseFileValue, which is
  * deliberately not a member of this union.
  */
@@ -171,6 +192,39 @@ export enum DatabaseCalculation {
   PercentChecked = "percent_checked",
   PercentUnchecked = "percent_unchecked",
 }
+
+/** The calculations a rollup property can apply to the values it reads. */
+export type DatabaseRollupCalculation = "show_original" | DatabaseCalculation;
+
+/**
+ * The result of a rollup, in a shape that can be displayed as it is. Null is
+ * used instead of a result when there is nothing to show.
+ */
+export type DatabaseRollupValue =
+  | {
+      /** The values of the related rows, as text. */
+      kind: "items";
+      items: { text: string; color?: string }[];
+    }
+  | { kind: "number"; value: number }
+  | { kind: "percent"; value: number }
+  | { kind: "date"; value: DatabaseDateValue };
+
+/** A document a relation value refers to, as needed to display it. */
+export type DatabaseRelatedDocument = {
+  /** The id of the document. */
+  id: string;
+  /** The title of the document. */
+  title: string;
+  /** The icon of the document, if any. */
+  icon?: string | null;
+  /** The color of the icon of the document, if any. */
+  color?: string | null;
+  /** The collection the document belongs to. */
+  collectionId: string;
+  /** The path of the document in the app. */
+  path: string;
+};
 
 /** A single sort applied to rows. */
 export type DatabaseSort = {
