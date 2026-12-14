@@ -169,7 +169,8 @@ function propertyCondition(
 
     case DatabasePropertyType.Select:
     case DatabasePropertyType.MultiSelect:
-    case DatabasePropertyType.Person: {
+    case DatabasePropertyType.Person:
+    case DatabasePropertyType.Relation: {
       if (!DatabasePropertyHelper.isUUID(value)) {
         throw ValidationError("Filter value must be an id");
       }

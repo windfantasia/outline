@@ -146,6 +146,43 @@ describe("DatabasePropertyHelper", () => {
       ).toEqual([choiceA, choiceB]);
     });
 
+    it("should accept a relation value of document ids", () => {
+      const result = DatabasePropertyHelper.normalize(
+        DatabasePropertyType.Relation,
+        {},
+        [choiceA, choiceB]
+      );
+      expect(result?.value).toEqual([choiceA, choiceB]);
+      expect(result?.valueIds).toEqual([choiceA, choiceB]);
+    });
+
+    it("should deduplicate relation values", () => {
+      expect(
+        DatabasePropertyHelper.normalize(DatabasePropertyType.Relation, {}, [
+          choiceA,
+          choiceA,
+        ])?.valueIds
+      ).toEqual([choiceA]);
+    });
+
+    it("should reject a relation value that is not an id", () => {
+      expect(() =>
+        DatabasePropertyHelper.normalize(DatabasePropertyType.Relation, {}, [
+          "not-an-id",
+        ])
+      ).toThrow();
+    });
+
+    it("should reject a relation with too many documents", () => {
+      const ids = Array.from(
+        { length: DatabaseValidation.maxRelations + 1 },
+        (_, i) => `3f2b1c9e-8a4d-4c1e-9f6a-${String(i).padStart(12, "0")}`
+      );
+      expect(() =>
+        DatabasePropertyHelper.normalize(DatabasePropertyType.Relation, {}, ids)
+      ).toThrow();
+    });
+
     it("should store a single day with the same start and end", () => {
       const result = DatabasePropertyHelper.normalize(
         DatabasePropertyType.Date,

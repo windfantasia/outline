@@ -89,6 +89,8 @@ const ViewConfigSchema = z.object({
     .object({
       zoom: z.enum(["day", "week", "month", "quarter"]).optional(),
       showWeekends: z.boolean().optional(),
+      dependencyPropertyId: z.uuid().optional(),
+      autoShift: z.boolean().optional(),
     })
     .optional(),
 });

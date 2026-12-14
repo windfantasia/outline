@@ -207,6 +207,7 @@ const Card = observer(function Card_({
           <CardValue key={property.id} title={property.name}>
             <PropertyValue
               property={property}
+              documentId={id}
               value={value}
               readOnly
               onChange={() => undefined}

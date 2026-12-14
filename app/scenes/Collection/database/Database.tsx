@@ -54,6 +54,7 @@ const operatorsFor = (type: DatabasePropertyType | "title") => {
     case DatabasePropertyType.Select:
     case DatabasePropertyType.MultiSelect:
     case DatabasePropertyType.Person:
+    case DatabasePropertyType.Relation:
       return [O.Is, O.IsNot, O.IsEmpty, O.IsNotEmpty];
     default:
       return [O.Contains, O.Is, O.IsNot, O.IsEmpty, O.IsNotEmpty];
@@ -224,7 +225,8 @@ const Database = observer(function Database_({ collection }: Props) {
   const sortable = properties.filter(
     (property) =>
       property.type !== DatabasePropertyType.MultiSelect &&
-      property.type !== DatabasePropertyType.Person
+      property.type !== DatabasePropertyType.Person &&
+      property.type !== DatabasePropertyType.Relation
   );
 
   return (
@@ -326,6 +328,51 @@ const Database = observer(function Database_({ collection }: Props) {
               </Select>
             </label>
           )}
+          {view?.type === DatabaseViewType.Timeline && (
+            <label>
+              {t("Dependencies")}{" "}
+              <Select
+                value={view.config.timeline?.dependencyPropertyId ?? ""}
+                disabled={!can.update}
+                onChange={(ev) =>
+                  saveConfig({
+                    timeline: {
+                      ...view.config.timeline,
+                      dependencyPropertyId: ev.target.value || undefined,
+                    },
+                  })
+                }
+              >
+                <option value="">—</option>
+                {properties
+                  .filter((item) => item.type === DatabasePropertyType.Relation)
+                  .map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+              </Select>
+            </label>
+          )}
+          {view?.type === DatabaseViewType.Timeline &&
+            view.config.timeline?.dependencyPropertyId && (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={view.config.timeline.autoShift === true}
+                  disabled={!can.update}
+                  onChange={(ev) =>
+                    saveConfig({
+                      timeline: {
+                        ...view.config.timeline,
+                        autoShift: ev.target.checked,
+                      },
+                    })
+                  }
+                />{" "}
+                {t("Auto shift")}
+              </label>
+            )}
           {view?.type === DatabaseViewType.Timeline && (
             <label>
               {t("Color")}{" "}
@@ -526,6 +573,7 @@ const Database = observer(function Database_({ collection }: Props) {
                         <Td key={property.id}>
                           <PropertyValue
                             property={property}
+                            documentId={id}
                             value={database.getValue(id, property.id)}
                             readOnly={!canUpdate}
                             onChange={(value) =>
@@ -655,7 +703,7 @@ function FilterRow({
   onRemove,
 }: FilterRowProps) {
   const { t } = useTranslation();
-  const { users } = useStores();
+  const { users, documents } = useStores();
   const property = properties.find((item) => item.id === filter.propertyId);
   const type = property?.type ?? "title";
   const operators = operatorsFor(type);
@@ -677,9 +725,14 @@ function FilterRow({
   };
 
   const choices =
-    type === DatabasePropertyType.Person
-      ? users.orderedData.map((user) => ({ id: user.id, name: user.name }))
-      : (property?.options.choices ?? []);
+    type === DatabasePropertyType.Relation && property
+      ? documents.inCollection(property.collectionId).map((document) => ({
+          id: document.id,
+          name: document.title || t("Untitled"),
+        }))
+      : type === DatabasePropertyType.Person
+        ? users.orderedData.map((user) => ({ id: user.id, name: user.name }))
+        : (property?.options.choices ?? []);
 
   const setValue = (value: DatabaseFilter["value"]) =>
     onChange({ ...filter, value });
@@ -689,7 +742,8 @@ function FilterRow({
     if (
       type === DatabasePropertyType.Select ||
       type === DatabasePropertyType.MultiSelect ||
-      type === DatabasePropertyType.Person
+      type === DatabasePropertyType.Person ||
+      type === DatabasePropertyType.Relation
     ) {
       valueInput = (
         <Select

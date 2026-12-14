@@ -54,6 +54,7 @@ function PropertyForm({ onSubmit, onCancel }: Props) {
     [DatabasePropertyType.Person]: t("Person"),
     [DatabasePropertyType.Checkbox]: t("Checkbox"),
     [DatabasePropertyType.Url]: t("URL"),
+    [DatabasePropertyType.Relation]: t("Relation"),
   };
 
   const handleSubmit = async (ev: React.FormEvent) => {

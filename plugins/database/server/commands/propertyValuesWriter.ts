@@ -7,14 +7,15 @@ import {
 import { ValidationError } from "@server/errors";
 import {
   DatabaseProperty,
+  Document,
   DocumentPropertyValue,
   Event,
   User,
-  type Document,
 } from "@server/models";
 import { sequelize } from "@server/storage/database";
 import { LockHelper } from "@server/storage/LockHelper";
 import type { Context } from "@server/types";
+import { createsCycle } from "../helpers/relationGraph";
 
 type Props = {
   /** The document to write values on. It must belong to a collection. */
@@ -95,6 +96,59 @@ export default async function propertyValuesWriter(
     });
     if (count !== personIds.size) {
       throw ValidationError("A person value refers to an unknown user");
+    }
+  }
+
+  // The relation lock is always taken before the document lock, so that two
+  // writes cannot wait on each other.
+  const relationIds = [...normalized]
+    .filter(
+      ([propertyId, value]) =>
+        value &&
+        propertiesById.get(propertyId)?.type === DatabasePropertyType.Relation
+    )
+    .map(([propertyId]) => propertyId)
+    .sort();
+
+  for (const propertyId of relationIds) {
+    const property = propertiesById.get(propertyId) as DatabaseProperty;
+    const predecessorIds = normalized.get(propertyId)?.valueIds ?? [];
+
+    await LockHelper.acquire(
+      sequelize,
+      `database-relations:${propertyId}`,
+      transaction
+    );
+
+    if (predecessorIds.includes(document.id)) {
+      throw ValidationError(
+        `${property.name}: A document cannot depend on itself`
+      );
+    }
+
+    const count = await Document.unsafeCount({
+      scope: null,
+      where: { id: predecessorIds, collectionId },
+      transaction,
+    });
+    if (count !== predecessorIds.length) {
+      throw ValidationError(
+        `${property.name}: A relation refers to a document outside the collection`
+      );
+    }
+
+    const rows = await DocumentPropertyValue.findAll({
+      attributes: ["documentId", "valueIds"],
+      where: { propertyId },
+      transaction,
+    });
+    const edges = new Map(
+      rows.map((row) => [row.documentId, row.valueIds ?? []])
+    );
+    if (createsCycle(edges, document.id, predecessorIds)) {
+      throw ValidationError(
+        `${property.name}: This would create a circular dependency`
+      );
     }
   }
 

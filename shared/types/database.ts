@@ -13,6 +13,7 @@ export enum DatabasePropertyType {
   Person = "person",
   Checkbox = "checkbox",
   Url = "url",
+  Relation = "relation",
 }
 
 /** The layout a database view displays its rows in. */
@@ -58,7 +59,10 @@ export type DatabaseDateValue = {
   time?: boolean;
 };
 
-/** The value a document holds for a property, by property type. */
+/**
+ * The value a document holds for a property, by property type. The value of a
+ * relation property is an array of ids of documents in the same collection.
+ */
 export type DatabasePropertyValue =
   | string
   | number
@@ -128,5 +132,12 @@ export type DatabaseViewConfig = {
   timeline?: {
     zoom?: "day" | "week" | "month" | "quarter";
     showWeekends?: boolean;
+    /** The relation property drawn as arrows between rows, none when unset. */
+    dependencyPropertyId?: string;
+    /**
+     * Whether a row is moved by the same number of days when the end of a row
+     * it depends on is pushed back.
+     */
+    autoShift?: boolean;
   };
 };

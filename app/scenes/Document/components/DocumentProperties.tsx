@@ -53,6 +53,7 @@ const DocumentProperties = observer(function DocumentProperties_({
           <Value>
             <PropertyValue
               property={property}
+              documentId={id}
               value={database.getValue(id, property.id)}
               readOnly={!can.update}
               onChange={(value) =>

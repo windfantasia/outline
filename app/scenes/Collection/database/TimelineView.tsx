@@ -1,12 +1,16 @@
-import { parseISO } from "date-fns";
+import { differenceInCalendarDays, parseISO } from "date-fns";
 import { observer } from "mobx-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useHistory } from "react-router-dom";
 import { toast } from "sonner";
-import styled from "styled-components";
+import styled, { useTheme } from "styled-components";
 import { s } from "@shared/styles";
-import { DatabasePropertyType, type DatabaseDateValue } from "@shared/types";
+import {
+  DatabasePropertyType,
+  type DatabaseDateValue,
+  type DatabasePropertyValue,
+} from "@shared/types";
 import usePolicy from "~/hooks/usePolicy";
 import useStores from "~/hooks/useStores";
 import { daysOf, shiftDays, toDay } from "./calendarDates";
@@ -29,6 +33,13 @@ import {
   timelineRange,
   type Zoom,
 } from "./timelineScale";
+import {
+  arrowPath,
+  dependencyEdges,
+  isConflict,
+  successorsToShift,
+  wouldCreateCycle,
+} from "./timelineDependencies";
 import useAllRows, { maxRows } from "./useAllRows";
 
 const rowHeight = 36;
@@ -58,7 +69,14 @@ const TimelineView = observer(function TimelineView_({
   const { t, i18n } = useTranslation();
   const { database, documents, policies } = useStores();
   const can = usePolicy(collection);
+  const theme = useTheme();
   const scroller = useRef<HTMLDivElement>(null);
+  const rowsBox = useRef<HTMLDivElement>(null);
+  const [connecting, setConnecting] = useState<{
+    fromId: string;
+    x: number;
+    y: number;
+  }>();
   const [chosenZoom, setChosenZoom] = useState<Zoom | undefined>();
   const zoom = chosenZoom ?? view.config.timeline?.zoom ?? "week";
 
@@ -72,6 +90,12 @@ const TimelineView = observer(function TimelineView_({
     (property) =>
       property.id === view.config.groupByPropertyId &&
       property.type === DatabasePropertyType.Select
+  );
+
+  const dependencyProperty = properties.find(
+    (property) =>
+      property.id === view.config.timeline?.dependencyPropertyId &&
+      property.type === DatabasePropertyType.Relation
   );
 
   const { rowIds, truncated, addRow } = useAllRows(
@@ -180,17 +204,130 @@ const TimelineView = observer(function TimelineView_({
     }
   };
 
+  const predecessorsOf = (id: string): string[] => {
+    const value = dependencyProperty
+      ? database.getValue(id, dependencyProperty.id)
+      : undefined;
+    return Array.isArray(value) ? value : [];
+  };
+
+  // Edges are taken over every row, so that a chain through a row without a
+  // date still counts when a dependency is added or rows are shifted.
+  const edges = dependencyProperty
+    ? dependencyEdges(
+        rowIds
+          .filter((id) => documents.get(id))
+          .map((id) => ({ id, predecessors: predecessorsOf(id) }))
+      )
+    : [];
+
   const handleChange = async (id: string, next: DatabaseDateValue) => {
     const previous = database.getValue(id, dateProperty.id);
     try {
       await database.setValue(id, dateProperty.id, next);
-      toast(t("Date changed"), {
+    } catch (err) {
+      showError(err);
+      return;
+    }
+
+    // Rows that follow are pushed by the days the end was postponed.
+    const shifted: { id: string; previous: DatabasePropertyValue }[] = [];
+    if (
+      view.config.timeline?.autoShift &&
+      dependencyProperty &&
+      isDateValue(previous)
+    ) {
+      const days = differenceInCalendarDays(
+        parseISO(daysOf(next).end),
+        parseISO(daysOf(previous).end)
+      );
+      if (days > 0) {
+        for (const successorId of successorsToShift(edges, id)) {
+          const current = database.getValue(successorId, dateProperty.id);
+          if (
+            !isDateValue(current) ||
+            !policies.abilities(successorId).update
+          ) {
+            continue;
+          }
+          try {
+            await database.setValue(
+              successorId,
+              dateProperty.id,
+              shiftDays(current, days)
+            );
+            shifted.push({ id: successorId, previous: current });
+          } catch (err) {
+            showError(err);
+          }
+        }
+      }
+    }
+
+    toast(
+      shifted.length > 0
+        ? t("Date changed, dependent rows moved")
+        : t("Date changed"),
+      {
+        duration: 5000,
+        action: {
+          label: t("Undo"),
+          onClick: () => {
+            const restores = [{ id, previous: previous ?? null }, ...shifted];
+            for (const restore of restores) {
+              database
+                .setValue(restore.id, dateProperty.id, restore.previous)
+                .catch(showError);
+            }
+          },
+        },
+      }
+    );
+  };
+
+  const handleConnect = (fromId: string, toId: string) => {
+    if (!dependencyProperty || fromId === toId) {
+      return;
+    }
+    if (!policies.abilities(toId).update) {
+      toast.error(t("You cannot edit this row"));
+      return;
+    }
+    if (wouldCreateCycle(edges, fromId, toId)) {
+      toast.error(t("This would make the rows depend on each other"));
+      return;
+    }
+    const current = predecessorsOf(toId);
+    if (!current.includes(fromId)) {
+      database
+        .setValue(toId, dependencyProperty.id, [...current, fromId])
+        .catch(showError);
+    }
+  };
+
+  const handleDisconnect = async (fromId: string, toId: string) => {
+    if (!dependencyProperty) {
+      return;
+    }
+    if (!policies.abilities(toId).update) {
+      toast.error(t("You cannot edit this row"));
+      return;
+    }
+    const previous = predecessorsOf(toId);
+    const next = previous.filter((id) => id !== fromId);
+    try {
+      await database.setValue(
+        toId,
+        dependencyProperty.id,
+        next.length > 0 ? next : null
+      );
+      toast(t("Dependency removed"), {
         duration: 5000,
         action: {
           label: t("Undo"),
           onClick: () => {
             database
-              .setValue(id, dateProperty.id, previous ?? null)
+              .setValue(toId, dependencyProperty.id, previous)
               .catch(showError);
           },
         },
@@ -199,6 +336,72 @@ const TimelineView = observer(function TimelineView_({
       showError(err);
     }
   };
+
+  /** The middle of the left and right ends of the bar of a dated row. */
+  const anchorsOf = (index: number, value: DatabaseDateValue) => {
+    const { start, end } = daysOf(value);
+    const y = index * rowHeight + rowHeight / 2;
+    return {
+      left: { x: dateToX(start, range.start, zoom), y },
+      right: { x: dateToX(end, range.start, zoom) + dayWidths[zoom], y },
+    };
+  };
+
+  const pointInRows = (ev: React.PointerEvent) => {
+    const box = rowsBox.current?.getBoundingClientRect();
+    return {
+      x: ev.clientX - (box?.left ?? 0),
+      y: ev.clientY - (box?.top ?? 0),
+    };
+  };
+
+  const connectProps = (fromId: string): Connect => ({
+    onStart: (ev) => setConnecting({ fromId, ...pointInRows(ev) }),
+    onMove: (ev) =>
+      setConnecting((current) =>
+        current ? { ...current, ...pointInRows(ev) } : current
+      ),
+    onEnd: (ev) => {
+      setConnecting(undefined);
+      const target = document
+        .elementFromPoint(ev.clientX, ev.clientY)
+        ?.closest<HTMLElement>("[data-row-id]");
+      if (target?.dataset.rowId) {
+        handleConnect(fromId, target.dataset.rowId);
+      }
+    },
+    onCancel: () => setConnecting(undefined),
+  });
+
+  const datedIndex = new Map(dated.map((row, index) => [row.id, index]));
+  const arrows = edges.flatMap((edge) => {
+    const fromIndex = datedIndex.get(edge.from);
+    const toIndex = datedIndex.get(edge.to);
+    if (fromIndex === undefined || toIndex === undefined) {
+      return [];
+    }
+    const fromValue = dated[fromIndex].value;
+    const toValue = dated[toIndex].value;
+    return [
+      {
+        key: `${edge.from}:${edge.to}`,
+        edge,
+        d: arrowPath(
+          anchorsOf(fromIndex, fromValue).right,
+          anchorsOf(toIndex, toValue).left
+        ),
+        conflict: isConflict(daysOf(fromValue).end, daysOf(toValue).start),
+      },
+    ];
+  });
+  const connectingFrom = connecting
+    ? datedIndex.get(connecting.fromId)
+    : undefined;
+  const connectingStart =
+    connecting && connectingFrom !== undefined
+      ? anchorsOf(connectingFrom, dated[connectingFrom].value).right
+      : undefined;
+  const markerId = `timeline-arrow-${view.id}`;
 
   const handleAdd = async () => {
     try {
@@ -282,7 +485,10 @@ const TimelineView = observer(function TimelineView_({
                 </ScaleCell>
               ))}
             </ScaleRow>
-            <Rows style={{ height: Math.max(dated.length, 1) * rowHeight }}>
+            <Rows
+              ref={rowsBox}
+              style={{ height: Math.max(dated.length, 1) * rowHeight }}
+            >
               {scale.weekends.map((segment) => (
                 <Weekend
                   key={segment.day}
@@ -300,10 +506,77 @@ const TimelineView = observer(function TimelineView_({
                     zoom={zoom}
                     color={colorOf(row.id)}
                     disabled={!policies.abilities(row.id).update}
+                    rowId={row.id}
+                    connect={
+                      dependencyProperty && policies.abilities(row.id).update
+                        ? connectProps(row.id)
+                        : undefined
+                    }
                     onChange={(next) => handleChange(row.id, next)}
                   />
                 </Row>
               ))}
+              {dependencyProperty && (
+                <Arrows
+                  width={width}
+                  height={Math.max(dated.length, 1) * rowHeight}
+                >
+                  <defs>
+                    {[
+                      { id: markerId, color: theme.textTertiary },
+                      { id: `${markerId}-conflict`, color: theme.danger },
+                    ].map((marker) => (
+                      <marker
+                        key={marker.id}
+                        id={marker.id}
+                        viewBox="0 0 8 8"
+                        refX="8"
+                        refY="4"
+                        markerWidth="8"
+                        markerHeight="8"
+                        orient="auto"
+                      >
+                        <path d="M 0 0 L 8 4 L 0 8 z" fill={marker.color} />
+                      </marker>
+                    ))}
+                  </defs>
+                  {arrows.map((arrow) => (
+                    <g key={arrow.key}>
+                      <path
+                        d={arrow.d}
+                        fill="none"
+                        stroke={
+                          arrow.conflict ? theme.danger : theme.textTertiary
+                        }
+                        strokeWidth={1.5}
+                        markerEnd={`url(#${markerId}${arrow.conflict ? "-conflict" : ""})`}
+                      />
+                      {policies.abilities(arrow.edge.to).update && (
+                        <ArrowHit
+                          d={arrow.d}
+                          fill="none"
+                          stroke="transparent"
+                          strokeWidth={12}
+                          onClick={() =>
+                            handleDisconnect(arrow.edge.from, arrow.edge.to)
+                          }
+                        >
+                          <title>{t("Remove dependency")}</title>
+                        </ArrowHit>
+                      )}
+                    </g>
+                  ))}
+                  {connecting && connectingStart && (
+                    <path
+                      d={`M ${connectingStart.x} ${connectingStart.y} L ${connecting.x} ${connecting.y}`}
+                      fill="none"
+                      stroke={theme.textTertiary}
+                      strokeWidth={1.5}
+                      strokeDasharray="4 3"
+                    />
+                  )}
+                </Arrows>
+              )}
             </Rows>
           </Canvas>
         </Scroller>
@@ -357,7 +630,17 @@ type TimelineBarProps = {
   zoom: Zoom;
   color?: string;
   disabled: boolean;
+  rowId: string;
+  connect?: Connect;
   onChange: (value: DatabaseDateValue) => void;
+};
+
+/** Handlers of a drag from the dot of a bar to the bar of another row. */
+type Connect = {
+  onStart: (ev: React.PointerEvent<HTMLElement>) => void;
+  onMove: (ev: React.PointerEvent<HTMLElement>) => void;
+  onEnd: (ev: React.PointerEvent<HTMLElement>) => void;
+  onCancel: () => void;
 };
 
 /** Applies a drag of a number of days to a date value. */
@@ -380,6 +663,8 @@ function TimelineBar({
   zoom,
   color,
   disabled,
+  rowId,
+  connect,
   onChange,
 }: TimelineBarProps) {
   const { t } = useTranslation();
@@ -456,13 +741,19 @@ function TimelineBar({
       $color={color}
       $disabled={disabled}
       $dragging={!!drag}
+      data-row-id={rowId}
       style={{ left, width }}
       onKeyDown={handleKeyDown}
       {...dragProps("move")}
     >
       {!disabled && <Handle $edge="start" {...dragProps("start")} />}
-      {inside ? <Inside>{title}</Inside> : <Beside>{title}</Beside>}
+      {inside ? (
+        <Inside>{title}</Inside>
+      ) : (
+        <Beside $dot={!!connect}>{title}</Beside>
+      )}
       {!disabled && <Handle $edge="end" {...dragProps("end")} />}
+      {connect && <ConnectDot connect={connect} />}
     </BarBox>
   );
 }
@@ -598,6 +889,31 @@ const TodayLine = styled.div`
   pointer-events: none;
 `;
 
+const Dot = styled.div`
+  position: absolute;
+  top: 6px;
+  right: -14px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: ${s("textTertiary")};
+  cursor: crosshair;
+  opacity: 0;
+  touch-action: none;
+
+  /* A larger target around the dot keeps it easy to grab. */
+  &::before {
+    content: "";
+    position: absolute;
+    inset: -6px;
+  }
+
+  &:hover,
+  &:focus {
+    opacity: 1;
+  }
+`;
+
 const BarBox = styled.div<{
   $color?: string;
   $disabled: boolean;
@@ -618,6 +934,10 @@ const BarBox = styled.div<{
   &:focus-visible {
     outline: 2px solid ${s("text")};
     outline-offset: 2px;
+  }
+
+  &:hover > ${Dot}, &:focus-within > ${Dot} {
+    opacity: 1;
   }
 `;
 
@@ -642,16 +962,65 @@ const Inside = styled.span`
   pointer-events: none;
 `;
 
-const Beside = styled.span`
+const Beside = styled.span<{ $dot: boolean }>`
   position: absolute;
   left: 100%;
   top: 0;
-  margin-left: 8px;
+  margin-left: ${(props) => (props.$dot ? 22 : 8)}px;
   font-size: 12px;
   line-height: 20px;
   color: ${s("textSecondary")};
   white-space: nowrap;
   pointer-events: none;
+`;
+
+/** The dot of a bar that a dependency is dragged out of. */
+function ConnectDot({ connect }: { connect: Connect }) {
+  const active = useRef(false);
+  return (
+    <Dot
+      aria-hidden="true"
+      onPointerDown={(ev) => {
+        if (ev.button !== 0) {
+          return;
+        }
+        // The dot must not also start a move of the bar.
+        ev.stopPropagation();
+        ev.currentTarget.setPointerCapture(ev.pointerId);
+        active.current = true;
+        connect.onStart(ev);
+      }}
+      onPointerMove={(ev) => {
+        if (active.current) {
+          connect.onMove(ev);
+        }
+      }}
+      onPointerUp={(ev) => {
+        if (active.current) {
+          active.current = false;
+          connect.onEnd(ev);
+        }
+      }}
+      onPointerCancel={() => {
+        active.current = false;
+        connect.onCancel();
+      }}
+    />
+  );
+}
+
+const Arrows = styled.svg`
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  pointer-events: none;
+  overflow: visible;
+`;
+
+const ArrowHit = styled.path`
+  pointer-events: stroke;
+  cursor: var(--pointer);
 `;
 
 const Undated = styled.div`

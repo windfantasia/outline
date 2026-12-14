@@ -16,6 +16,8 @@ type Props = {
   property: DatabaseProperty;
   /** The current value, undefined when the document has none. */
   value: DatabasePropertyValue | undefined;
+  /** The document the value belongs to, left out of relation choices. */
+  documentId?: string;
   /** Whether the value can be edited. */
   readOnly?: boolean;
   /** Called with the new value, or null to clear it. */
@@ -31,6 +33,7 @@ const defaultColor = "#8a94a6";
 const PropertyValue = observer(function PropertyValue_({
   property,
   value,
+  documentId,
   readOnly,
   onChange,
 }: Props) {
@@ -49,10 +52,12 @@ const PropertyValue = observer(function PropertyValue_({
     case DatabasePropertyType.Select:
     case DatabasePropertyType.MultiSelect:
     case DatabasePropertyType.Person:
+    case DatabasePropertyType.Relation:
       return (
         <IdsValue
           property={property}
           value={value}
+          documentId={documentId}
           readOnly={readOnly}
           onChange={onChange}
         />
@@ -160,15 +165,18 @@ function formatNumber(property: DatabaseProperty, text: string) {
   }
 }
 
-/** Edits select, multi-select and person values as removable chips. */
+/**
+ * Edits select, multi-select, person and relation values as removable chips.
+ */
 const IdsValue = observer(function IdsValue_({
   property,
   value,
+  documentId,
   readOnly,
   onChange,
 }: Props) {
   const { t } = useTranslation();
-  const { users } = useStores();
+  const { users, documents } = useStores();
   const single = property.type === DatabasePropertyType.Select;
   const ids = Array.isArray(value)
     ? value
@@ -177,11 +185,24 @@ const IdsValue = observer(function IdsValue_({
       : [];
 
   const choices =
-    property.type === DatabasePropertyType.Person
-      ? users.orderedData
-          .filter((user) => !user.isSuspended)
-          .map((user) => ({ id: user.id, name: user.name, color: undefined }))
-      : (property.options.choices ?? []);
+    property.type === DatabasePropertyType.Relation
+      ? documents
+          .inCollection(property.collectionId)
+          .filter((document) => document.id !== documentId)
+          .map((document) => ({
+            id: document.id,
+            name: document.title || t("Untitled"),
+            color: undefined,
+          }))
+      : property.type === DatabasePropertyType.Person
+        ? users.orderedData
+            .filter((user) => !user.isSuspended)
+            .map((user) => ({
+              id: user.id,
+              name: user.name,
+              color: undefined,
+            }))
+        : (property.options.choices ?? []);
   const byId = new Map(choices.map((choice) => [choice.id, choice]));
   const remaining = choices.filter((choice) => !ids.includes(choice.id));
 

@@ -19,6 +19,8 @@ export const DatabaseValidation = {
   maxTextLength: 2000,
   /** The maximum number of ids in a multi-select or person value. */
   maxIds: 50,
+  /** The maximum number of documents a relation value can refer to. */
+  maxRelations: 50,
   /** The maximum number of values written in one request. */
   maxValuesPerUpdate: 50,
   /** The maximum number of filters or sorts on a view. */
@@ -210,6 +212,11 @@ export class DatabasePropertyHelper {
         return { ...emptyColumns, value: ids, valueIds: ids };
       }
 
+      case DatabasePropertyType.Relation: {
+        const ids = this.assertIds(raw, DatabaseValidation.maxRelations);
+        return { ...emptyColumns, value: ids, valueIds: ids };
+      }
+
       case DatabasePropertyType.Date:
         return this.normalizeDate(options, raw);
 
@@ -354,15 +361,16 @@ export class DatabasePropertyHelper {
     return text;
   }
 
-  private static assertIds(raw: unknown): string[] {
+  private static assertIds(
+    raw: unknown,
+    max: number = DatabaseValidation.maxIds
+  ): string[] {
     if (!Array.isArray(raw) || !raw.every((id) => this.isUUID(id))) {
       throw new Error("Value must be an array of ids");
     }
     const ids = [...new Set(raw as string[])];
-    if (ids.length > DatabaseValidation.maxIds) {
-      throw new Error(
-        `Value cannot contain more than ${DatabaseValidation.maxIds} ids`
-      );
+    if (ids.length > max) {
+      throw new Error(`Value cannot contain more than ${max} ids`);
     }
     return ids;
   }

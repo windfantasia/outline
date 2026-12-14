@@ -562,3 +562,120 @@ describe("#databaseRows.create", () => {
     expect((await rows.json()).data.documents.length).toEqual(0);
   });
 });
+
+describe("relation properties", () => {
+  /**
+   * Creates a database with a relation property and three documents.
+   */
+  async function buildRelations() {
+    const { admin, collection } = await buildDatabase();
+    const relation = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Depends on",
+      type: DatabasePropertyType.Relation,
+    });
+    const build = (title: string, collectionId = collection.id) =>
+      buildDocument({
+        title,
+        teamId: admin.teamId,
+        userId: admin.id,
+        collectionId,
+      });
+    const [a, b, c] = [await build("A"), await build("B"), await build("C")];
+    return { admin, collection, relation, a, b, c, build };
+  }
+
+  it("should store and return the documents a row depends on", async () => {
+    const { admin, collection, relation, a, b } = await buildRelations();
+
+    const res = await updateValues(admin, b.id, { [relation.id]: [a.id] });
+    const body = await res.json();
+    expect(res.status).toEqual(200);
+    expect(body.data.values[0].value).toEqual([a.id]);
+
+    const query = await server.post("/api/databaseRows.query", admin, {
+      body: { collectionId: collection.id },
+    });
+    const rows = await query.json();
+    expect(
+      rows.data.values.find(
+        (v: { propertyId: string }) => v.propertyId === relation.id
+      ).value
+    ).toEqual([a.id]);
+  });
+
+  it("should reject a row that depends on itself", async () => {
+    const { admin, relation, a } = await buildRelations();
+
+    const res = await updateValues(admin, a.id, { [relation.id]: [a.id] });
+    expect(res.status).toEqual(400);
+  });
+
+  it("should reject a document of another collection", async () => {
+    const { admin, relation, a, build } = await buildRelations();
+    const other = await buildCollection({
+      teamId: admin.teamId,
+      userId: admin.id,
+    });
+    const outside = await build("Outside", other.id);
+
+    const res = await updateValues(admin, a.id, {
+      [relation.id]: [outside.id],
+    });
+    expect(res.status).toEqual(400);
+  });
+
+  it("should reject a document that does not exist", async () => {
+    const { admin, relation, a } = await buildRelations();
+
+    const res = await updateValues(admin, a.id, {
+      [relation.id]: [randomUUID()],
+    });
+    expect(res.status).toEqual(400);
+  });
+
+  it("should reject a circular dependency", async () => {
+    const { admin, relation, a, b } = await buildRelations();
+
+    let res = await updateValues(admin, a.id, { [relation.id]: [b.id] });
+    expect(res.status).toEqual(200);
+
+    res = await updateValues(admin, b.id, { [relation.id]: [a.id] });
+    expect(res.status).toEqual(400);
+  });
+
+  it("should filter rows by a document they depend on", async () => {
+    const { admin, collection, relation, a, b } = await buildRelations();
+    await updateValues(admin, b.id, { [relation.id]: [a.id] });
+
+    const res = await server.post("/api/databaseRows.query", admin, {
+      body: {
+        collectionId: collection.id,
+        filters: [{ propertyId: relation.id, operator: "is", value: a.id }],
+      },
+    });
+    const body = await res.json();
+    expect(body.data.documents.map((d: { title: string }) => d.title)).toEqual([
+      "B",
+    ]);
+  });
+
+  it("should store the dependency settings of a timeline view", async () => {
+    const { admin, collection, relation } = await buildRelations();
+
+    const res = await server.post("/api/databaseViews.create", admin, {
+      body: {
+        collectionId: collection.id,
+        name: "Schedule",
+        type: DatabaseViewType.Timeline,
+        config: {
+          timeline: { dependencyPropertyId: relation.id, autoShift: true },
+        },
+      },
+    });
+    const body = await res.json();
+    expect(res.status).toEqual(200);
+    expect(body.data.config.timeline.dependencyPropertyId).toEqual(relation.id);
+    expect(body.data.config.timeline.autoShift).toEqual(true);
+  });
+});
