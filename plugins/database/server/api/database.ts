@@ -1124,7 +1124,7 @@ type RowsWhere = WhereOptions<Document> & {
  * @param viewId the saved view to take settings from.
  * @returns the properties, the properties by id and the view.
  */
-async function loadRowsContext(collection: Collection, viewId?: string) {
+export async function loadRowsContext(collection: Collection, viewId?: string) {
   const [properties, view] = await Promise.all([
     DatabaseProperty.findAll({
       where: { collectionId: collection.id },
@@ -1155,7 +1155,7 @@ async function loadRowsContext(collection: Collection, viewId?: string) {
  * @param context the properties and the saved view of the request.
  * @returns the condition to find the documents with.
  */
-function buildRowsWhere(
+export function buildRowsWhere(
   collection: Collection,
   body: { filters?: DatabaseFilterItem[]; filterOperator?: "and" | "or" },
   context: Awaited<ReturnType<typeof loadRowsContext>>
@@ -1188,7 +1188,7 @@ function buildRowsWhere(
  * @param propertiesById the properties the values belong to, by id.
  * @returns the ids of the documents the relation values refer to.
  */
-function relatedDocumentIds(
+export function relatedDocumentIds(
   values: DocumentPropertyValue[],
   propertiesById: Map<string, DatabaseProperty>
 ): Set<string> {
@@ -1457,7 +1457,7 @@ function csvFileName(name: string): string {
  * other collections are not named.
  * @returns the lookups to write the values with.
  */
-async function loadCsvLookups(
+export async function loadCsvLookups(
   ctx: Context,
   userIds: Set<string>,
   documentIds: Set<string>,
