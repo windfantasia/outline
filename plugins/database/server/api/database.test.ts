@@ -504,12 +504,428 @@ describe("#databaseRows.query", () => {
     expect(res.status).toEqual(400);
   });
 
+  it("should match rows that satisfy any condition of an or group", async () => {
+    const { admin, collection, estimate, status, done } = await buildRows();
+
+    const res = await server.post("/api/databaseRows.query", admin, {
+      body: {
+        collectionId: collection.id,
+        filters: [
+          {
+            operator: "or",
+            filters: [
+              { propertyId: estimate.id, operator: "gt", value: 5 },
+              { propertyId: status.id, operator: "is", value: done },
+            ],
+          },
+        ],
+        sorts: [{ field: "title", direction: "asc" }],
+      },
+    });
+    expect(res.status).toEqual(200);
+    expect(titles(await res.json())).toEqual(["A", "B"]);
+  });
+
+  it("should match rows that satisfy all conditions of an and group", async () => {
+    const { admin, collection, estimate, status, done } = await buildRows();
+
+    const res = await server.post("/api/databaseRows.query", admin, {
+      body: {
+        collectionId: collection.id,
+        filters: [
+          {
+            operator: "and",
+            filters: [
+              { propertyId: estimate.id, operator: "gt", value: 0 },
+              { propertyId: status.id, operator: "is", value: done },
+            ],
+          },
+        ],
+      },
+    });
+    expect(titles(await res.json())).toEqual(["A"]);
+  });
+
+  it("should combine top level filters with or", async () => {
+    const { admin, collection, estimate, status } = await buildRows();
+
+    const res = await server.post("/api/databaseRows.query", admin, {
+      body: {
+        collectionId: collection.id,
+        filters: [
+          { propertyId: estimate.id, operator: "gt", value: 5 },
+          { propertyId: status.id, operator: "is_empty" },
+        ],
+        filterOperator: "or",
+        sorts: [{ field: "title", direction: "asc" }],
+      },
+    });
+    expect(res.status).toEqual(200);
+    expect(titles(await res.json())).toEqual(["B", "C"]);
+  });
+
+  it("should combine a group with other filters using the top level operator", async () => {
+    const { admin, collection, estimate, status, todo, done } =
+      await buildRows();
+
+    const res = await server.post("/api/databaseRows.query", admin, {
+      body: {
+        collectionId: collection.id,
+        filters: [
+          {
+            operator: "and",
+            filters: [
+              { propertyId: estimate.id, operator: "gt", value: 5 },
+              { propertyId: status.id, operator: "is", value: todo },
+            ],
+          },
+          { propertyId: status.id, operator: "is", value: done },
+        ],
+        filterOperator: "or",
+        sorts: [{ field: "title", direction: "asc" }],
+      },
+    });
+    expect(titles(await res.json())).toEqual(["A", "B"]);
+  });
+
+  it("should skip empty groups", async () => {
+    const { admin, collection, estimate } = await buildRows();
+
+    let res = await server.post("/api/databaseRows.query", admin, {
+      body: {
+        collectionId: collection.id,
+        filters: [
+          { operator: "or", filters: [] },
+          { propertyId: estimate.id, operator: "gt", value: 5 },
+        ],
+      },
+    });
+    expect(res.status).toEqual(200);
+    expect(titles(await res.json())).toEqual(["B"]);
+
+    res = await server.post("/api/databaseRows.query", admin, {
+      body: {
+        collectionId: collection.id,
+        filters: [{ operator: "and", filters: [] }],
+      },
+    });
+    expect(res.status).toEqual(200);
+    expect((await res.json()).data.documents.length).toEqual(3);
+  });
+
+  it("should reject more conditions than allowed counting those in groups", async () => {
+    const { admin, collection, estimate } = await buildRows();
+    const condition = { propertyId: estimate.id, operator: "gt", value: 5 };
+
+    const res = await server.post("/api/databaseRows.query", admin, {
+      body: {
+        collectionId: collection.id,
+        filters: [
+          { operator: "or", filters: Array(15).fill(condition) },
+          { operator: "or", filters: Array(15).fill(condition) },
+        ],
+      },
+    });
+    expect(res.status).toEqual(400);
+  });
+
+  it("should store and apply the groups of a saved view", async () => {
+    const { admin, collection, estimate, status, done } = await buildRows();
+
+    const created = await server.post("/api/databaseViews.create", admin, {
+      body: {
+        collectionId: collection.id,
+        name: "Open work",
+        type: DatabaseViewType.Table,
+        config: {
+          filters: [
+            {
+              operator: "or",
+              filters: [
+                { propertyId: estimate.id, operator: "gt", value: 5 },
+                { propertyId: status.id, operator: "is", value: done },
+              ],
+            },
+          ],
+          filterOperator: "and",
+          calculations: { [estimate.id]: "sum", title: "count_all" },
+          subItems: true,
+        },
+      },
+    });
+    const view = (await created.json()).data;
+    expect(created.status).toEqual(200);
+    expect(view.config.filters[0].filters.length).toEqual(2);
+    expect(view.config.filterOperator).toEqual("and");
+    expect(view.config.calculations[estimate.id]).toEqual("sum");
+    expect(view.config.subItems).toEqual(true);
+
+    const res = await server.post("/api/databaseRows.query", admin, {
+      body: {
+        collectionId: collection.id,
+        viewId: view.id,
+        sorts: [{ field: "title", direction: "asc" }],
+      },
+    });
+    expect(titles(await res.json())).toEqual(["A", "B"]);
+  });
+
+  it("should skip conditions in a saved group that refer to a deleted property", async () => {
+    const { admin, collection, estimate, status, done } = await buildRows();
+    const other = await createProperty(admin, {
+      collectionId: collection.id,
+      name: "Other",
+      type: DatabasePropertyType.Number,
+    });
+
+    const created = await server.post("/api/databaseViews.create", admin, {
+      body: {
+        collectionId: collection.id,
+        name: "Grouped",
+        type: DatabaseViewType.Table,
+        config: {
+          filters: [
+            {
+              operator: "or",
+              filters: [
+                { propertyId: other.id, operator: "gt", value: 1 },
+                { propertyId: status.id, operator: "is", value: done },
+              ],
+            },
+            { propertyId: estimate.id, operator: "gt", value: 0 },
+          ],
+        },
+      },
+    });
+    const view = (await created.json()).data;
+
+    await server.post("/api/databaseProperties.delete", admin, {
+      body: { id: other.id },
+    });
+
+    const res = await server.post("/api/databaseRows.query", admin, {
+      body: { collectionId: collection.id, viewId: view.id },
+    });
+    expect(res.status).toEqual(200);
+    expect(titles(await res.json())).toEqual(["A"]);
+  });
+
   it("should not return rows to a user of another team", async () => {
     const { collection } = await buildRows();
     const outsider = await buildUser();
 
     const res = await server.post("/api/databaseRows.query", outsider, {
       body: { collectionId: collection.id },
+    });
+    expect(res.status).toEqual(403);
+  });
+});
+
+describe("#databaseRows.calculate", () => {
+  /**
+   * Creates a database with a number, a checkbox, a date and a text property,
+   * and three rows. The first holds 2, true and 1-10 December, the second 8,
+   * false and 20 December, and the third holds nothing.
+   */
+  async function buildCalculations() {
+    const { admin, collection } = await buildDatabase();
+    const create = (name: string, type: DatabasePropertyType) =>
+      createProperty(admin, { collectionId: collection.id, name, type });
+    const estimate = await create("Estimate", DatabasePropertyType.Number);
+    const approved = await create("Approved", DatabasePropertyType.Checkbox);
+    const due = await create("Due", DatabasePropertyType.Date);
+    const notes = await create("Notes", DatabasePropertyType.Text);
+
+    const build = (title: string) =>
+      buildDocument({
+        title,
+        teamId: admin.teamId,
+        userId: admin.id,
+        collectionId: collection.id,
+      });
+    const [a, b] = [await build("A"), await build("B"), await build("C")];
+
+    await updateValues(admin, a.id, {
+      [estimate.id]: 2,
+      [approved.id]: true,
+      [due.id]: { start: "2026-12-01", end: "2026-12-10" },
+      [notes.id]: "hello",
+    });
+    await updateValues(admin, b.id, {
+      [estimate.id]: 8,
+      [approved.id]: false,
+      [due.id]: { start: "2026-12-20" },
+    });
+
+    return { admin, collection, estimate, approved, due, notes };
+  }
+
+  const calculate = (
+    user: User,
+    collectionId: string,
+    calculations: Record<string, string>,
+    extra: Record<string, unknown> = {}
+  ) =>
+    server.post("/api/databaseRows.calculate", user, {
+      body: { collectionId, calculations, ...extra },
+    });
+
+  it("should require authentication", async () => {
+    const res = await server.post("/api/databaseRows.calculate", { body: {} });
+    expect(res.status).toEqual(401);
+  });
+
+  it("should count rows and values", async () => {
+    const { admin, collection, estimate, notes } = await buildCalculations();
+
+    const res = await calculate(admin, collection.id, {
+      title: "count_all",
+      [estimate.id]: "count_values",
+      [notes.id]: "count_empty",
+    });
+    const body = await res.json();
+
+    expect(res.status).toEqual(200);
+    expect(body.data).toEqual({
+      title: 3,
+      [estimate.id]: 2,
+      [notes.id]: 2,
+    });
+    expect(body.truncated).toBeUndefined();
+  });
+
+  it("should sum, average and find the extremes of a number", async () => {
+    const { admin, collection, estimate } = await buildCalculations();
+    const run = async (calculation: string) =>
+      (
+        await (
+          await calculate(admin, collection.id, {
+            [estimate.id]: calculation,
+          })
+        ).json()
+      ).data[estimate.id];
+
+    expect(await run("sum")).toEqual(10);
+    expect(await run("average")).toEqual(5);
+    expect(await run("min")).toEqual(2);
+    expect(await run("max")).toEqual(8);
+  });
+
+  it("should return null when there are no values to aggregate", async () => {
+    const { admin, collection, estimate } = await buildCalculations();
+
+    const res = await calculate(
+      admin,
+      collection.id,
+      { [estimate.id]: "sum" },
+      {
+        filters: [{ field: "title", operator: "is", value: "C" }],
+      }
+    );
+    expect((await res.json()).data[estimate.id]).toBeNull();
+  });
+
+  it("should find the earliest start and latest end of a date", async () => {
+    const { admin, collection, due } = await buildCalculations();
+
+    const [min, max] = await Promise.all([
+      calculate(admin, collection.id, { [due.id]: "min" }),
+      calculate(admin, collection.id, { [due.id]: "max" }),
+    ]);
+    expect((await min.json()).data[due.id]).toEqual("2026-12-01T00:00:00.000Z");
+    expect((await max.json()).data[due.id]).toEqual("2026-12-20T00:00:00.000Z");
+  });
+
+  it("should calculate the percentage of checked rows", async () => {
+    const { admin, collection, approved } = await buildCalculations();
+
+    const res = await calculate(admin, collection.id, {
+      [approved.id]: "percent_checked",
+    });
+    expect((await res.json()).data[approved.id]).toEqual(33.3);
+  });
+
+  it("should only calculate over rows that match the filters", async () => {
+    const { admin, collection, estimate, approved } = await buildCalculations();
+
+    const res = await calculate(
+      admin,
+      collection.id,
+      {
+        title: "count_all",
+        [estimate.id]: "sum",
+        [approved.id]: "percent_checked",
+      },
+      {
+        filters: [{ propertyId: estimate.id, operator: "gt", value: 5 }],
+      }
+    );
+    expect((await res.json()).data).toEqual({
+      title: 1,
+      [estimate.id]: 8,
+      [approved.id]: 0,
+    });
+  });
+
+  it("should use the filters and operator of a saved view", async () => {
+    const { admin, collection, estimate } = await buildCalculations();
+
+    const created = await server.post("/api/databaseViews.create", admin, {
+      body: {
+        collectionId: collection.id,
+        name: "Either",
+        type: DatabaseViewType.Table,
+        config: {
+          filters: [
+            { propertyId: estimate.id, operator: "gt", value: 5 },
+            { propertyId: estimate.id, operator: "is_empty" },
+          ],
+          filterOperator: "or",
+        },
+      },
+    });
+    const view = (await created.json()).data;
+
+    const res = await calculate(
+      admin,
+      collection.id,
+      { title: "count_all" },
+      { viewId: view.id }
+    );
+    expect((await res.json()).data.title).toEqual(2);
+  });
+
+  it("should reject a calculation that does not fit the property", async () => {
+    const { admin, collection, approved, notes } = await buildCalculations();
+
+    for (const [key, calculation] of [
+      [approved.id, "sum"],
+      [notes.id, "average"],
+      ["title", "count_values"],
+    ]) {
+      const res = await calculate(admin, collection.id, {
+        [key]: calculation,
+      });
+      expect(res.status).toEqual(400);
+    }
+
+    const unknown = await calculate(admin, collection.id, {
+      [randomUUID()]: "count_all",
+    });
+    expect(unknown.status).toEqual(400);
+
+    const invalid = await calculate(admin, collection.id, {
+      title: "median",
+    });
+    expect(invalid.status).toEqual(400);
+  });
+
+  it("should not calculate for a user without read access", async () => {
+    const { collection } = await buildCalculations();
+    const outsider = await buildUser();
+
+    const res = await calculate(outsider, collection.id, {
+      title: "count_all",
     });
     expect(res.status).toEqual(403);
   });

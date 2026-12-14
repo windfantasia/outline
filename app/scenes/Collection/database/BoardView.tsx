@@ -34,6 +34,7 @@ const BoardView = observer(function BoardView_({
   view,
   properties,
   filters,
+  filterOperator,
   sorts,
 }: ViewProps) {
   const { t } = useTranslation();
@@ -48,7 +49,7 @@ const BoardView = observer(function BoardView_({
 
   const { rowIds, truncated, addRow } = useAllRows(
     collection.id,
-    { filters, sorts },
+    { filters, filterOperator, sorts },
     !!groupBy
   );
   // A small distance before dragging starts keeps cards clickable.

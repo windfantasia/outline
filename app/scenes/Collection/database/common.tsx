@@ -1,7 +1,7 @@
 import { toast } from "sonner";
 import styled from "styled-components";
 import { s } from "@shared/styles";
-import type { DatabaseFilter, DatabaseSort } from "@shared/types";
+import type { DatabaseFilterItem, DatabaseSort } from "@shared/types";
 import type Collection from "~/models/Collection";
 import type { DatabaseProperty, DatabaseView } from "~/stores/DatabaseStore";
 
@@ -14,7 +14,9 @@ export type ViewProps = {
   /** The properties of the collection, in display order. */
   properties: DatabaseProperty[];
   /** The filters of the view that are complete enough to apply. */
-  filters: DatabaseFilter[];
+  filters: DatabaseFilterItem[];
+  /** How the top level filters are combined, "and" when unset. */
+  filterOperator?: "and" | "or";
   /** The sorts of the view. */
   sorts: DatabaseSort[];
 };

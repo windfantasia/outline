@@ -1,6 +1,9 @@
 import {
+  DatabaseCalculation,
   DatabasePropertyType,
   type DatabaseDateValue,
+  type DatabaseFilterGroup,
+  type DatabaseFilterItem,
   type DatabasePropertyOptions,
   type DatabasePropertyValue,
   type DatabaseStatusGroup,
@@ -78,6 +81,52 @@ export class DatabasePropertyHelper {
    */
   static isUUID(value: unknown): value is string {
     return typeof value === "string" && uuidRegex.test(value);
+  }
+
+  /**
+   * Whether an entry of a list of filters is a group of conditions.
+   *
+   * @param item the entry to check.
+   * @returns true if the entry is a group.
+   */
+  static isFilterGroup(item: DatabaseFilterItem): item is DatabaseFilterGroup {
+    return Array.isArray((item as DatabaseFilterGroup).filters);
+  }
+
+  /**
+   * The calculations that can be applied to a column of the table.
+   *
+   * @param type the type of the property, or "title" for the title column.
+   * @returns the calculations that apply to the column.
+   */
+  static calculationsFor(
+    type: DatabasePropertyType | "title"
+  ): DatabaseCalculation[] {
+    const { CountAll, CountValues, CountEmpty, Min, Max } = DatabaseCalculation;
+    switch (type) {
+      case "title":
+      case DatabasePropertyType.CreatedTime:
+      case DatabasePropertyType.CreatedBy:
+      case DatabasePropertyType.UpdatedTime:
+      case DatabasePropertyType.UpdatedBy:
+        return [CountAll];
+      case DatabasePropertyType.Number:
+        return [
+          CountAll,
+          CountValues,
+          CountEmpty,
+          DatabaseCalculation.Sum,
+          DatabaseCalculation.Average,
+          Min,
+          Max,
+        ];
+      case DatabasePropertyType.Date:
+        return [CountAll, CountValues, CountEmpty, Min, Max];
+      case DatabasePropertyType.Checkbox:
+        return [CountAll, DatabaseCalculation.PercentChecked];
+      default:
+        return [CountAll, CountValues, CountEmpty];
+    }
   }
 
   /**

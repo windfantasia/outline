@@ -7,6 +7,7 @@ import {
   DatabasePropertyType,
   DatabaseRowField,
   type DatabaseFilter,
+  type DatabaseFilterItem,
   type DatabaseSort,
 } from "@shared/types";
 import { DatabasePropertyHelper } from "@shared/utils/DatabasePropertyHelper";
@@ -323,27 +324,80 @@ function findProperty(properties: Properties, propertyId: string) {
   return property;
 }
 
+function filterCondition(
+  filter: DatabaseFilter,
+  properties: Properties
+): string {
+  return filter.propertyId
+    ? propertyCondition(findProperty(properties, filter.propertyId), filter)
+    : fieldCondition(filter);
+}
+
+/**
+ * Removes the conditions that refer to a property that no longer exists, such
+ * as those saved on a view before the property was deleted. Groups that are
+ * left without conditions are removed too.
+ *
+ * @param items the filters to clean up.
+ * @param properties the properties of the collection, by id.
+ * @returns the filters that can still be applied.
+ */
+export function skipMissingProperties(
+  items: DatabaseFilterItem[],
+  properties: Properties
+): DatabaseFilterItem[] {
+  const exists = (filter: DatabaseFilter) =>
+    !filter.propertyId || properties.has(filter.propertyId);
+
+  return items.flatMap<DatabaseFilterItem>((item) => {
+    if (!DatabasePropertyHelper.isFilterGroup(item)) {
+      return exists(item) ? [item] : [];
+    }
+    const filters = item.filters.filter(exists);
+    return filters.length ? [{ ...item, filters }] : [];
+  });
+}
+
 /**
  * Builds the conditions that documents must match for a list of filters. The
  * conditions refer to the documents table as "document" and are meant to be
  * combined with AND.
  *
- * @param filters the filters to apply.
+ * A group becomes a single parenthesized condition that joins its filters
+ * with the operator of the group, and empty groups are skipped. When the top
+ * level operator is "or", all conditions are joined into one condition.
+ *
+ * @param filters the filters and groups of filters to apply.
  * @param properties the properties of the collection, by id.
- * @returns one SQL condition per filter.
+ * @param operator how the top level filters are combined.
+ * @returns the SQL conditions, none if there are no filters.
  * @throws ValidationError if a filter is not valid for its property.
  */
 export function buildFilterConditions(
-  filters: DatabaseFilter[],
-  properties: Properties
+  filters: DatabaseFilterItem[],
+  properties: Properties,
+  operator: "and" | "or" = "and"
 ): Literal[] {
-  return filters.map((filter) =>
-    Sequelize.literal(
-      filter.propertyId
-        ? propertyCondition(findProperty(properties, filter.propertyId), filter)
-        : fieldCondition(filter)
-    )
-  );
+  const conditions = filters.flatMap((item) => {
+    if (!DatabasePropertyHelper.isFilterGroup(item)) {
+      return [filterCondition(item, properties)];
+    }
+    if (!item.filters.length) {
+      return [];
+    }
+    const parts = item.filters.map((filter) =>
+      filterCondition(filter, properties)
+    );
+    return [`(${parts.join(item.operator === "or" ? " OR " : " AND ")})`];
+  });
+
+  if (!conditions.length) {
+    return [];
+  }
+  if (operator === "or" && conditions.length > 1) {
+    return [Sequelize.literal(`(${conditions.join(" OR ")})`)];
+  }
+  return conditions.map((condition) => Sequelize.literal(condition));
 }
 
 /**

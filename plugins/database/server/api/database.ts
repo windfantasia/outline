@@ -3,8 +3,10 @@ import fractionalIndex from "fractional-index";
 import type { Transaction, WhereOptions } from "sequelize";
 import { Op, Sequelize } from "sequelize";
 import {
+  DatabaseCalculation,
   DatabasePropertyType,
   DatabaseViewType,
+  type DatabaseFilterItem,
   type DatabasePropertyOptions,
 } from "@shared/types";
 import {
@@ -46,6 +48,7 @@ import {
   buildFilterConditions,
   buildOrder,
   parseRange,
+  skipMissingProperties,
 } from "../helpers/rowQuery";
 import * as T from "./schema";
 
@@ -465,6 +468,163 @@ router.post(
   }
 );
 
+/**
+ * Computes one calculation over the values of a property for documents.
+ *
+ * @param documentIds the documents to calculate over.
+ * @param property the property to read values of, none for the title.
+ * @param calculation the calculation to compute.
+ * @returns the result, or null if there is nothing to calculate.
+ */
+async function calculateColumn(
+  documentIds: string[],
+  property: DatabaseProperty | undefined,
+  calculation: DatabaseCalculation
+): Promise<number | string | null> {
+  const total = documentIds.length;
+  if (calculation === DatabaseCalculation.CountAll || !property) {
+    return total;
+  }
+
+  const where = { documentId: documentIds, propertyId: property.id };
+  const aggregate = async (
+    fn: "SUM" | "AVG" | "MIN" | "MAX",
+    column: string
+  ) => {
+    if (!total) {
+      return null;
+    }
+    const row = await DocumentPropertyValue.findOne({
+      attributes: [[Sequelize.fn(fn, Sequelize.col(column)), "result"]],
+      where,
+      raw: true,
+    });
+    const result = (row as { result?: unknown } | null)?.result;
+    return result === null || result === undefined ? null : result;
+  };
+  const countValues = async () =>
+    total
+      ? DocumentPropertyValue.count({
+          where,
+          distinct: true,
+          col: "documentId",
+        })
+      : 0;
+
+  switch (calculation) {
+    case DatabaseCalculation.CountValues:
+      return countValues();
+    case DatabaseCalculation.CountEmpty:
+      return total - (await countValues());
+    case DatabaseCalculation.Sum:
+    case DatabaseCalculation.Average: {
+      const result = await aggregate(
+        calculation === DatabaseCalculation.Sum ? "SUM" : "AVG",
+        "valueNumber"
+      );
+      return result === null ? null : Number(result);
+    }
+    case DatabaseCalculation.Min:
+    case DatabaseCalculation.Max: {
+      const isMin = calculation === DatabaseCalculation.Min;
+      if (property.type === DatabasePropertyType.Date) {
+        const result = await aggregate(
+          isMin ? "MIN" : "MAX",
+          isMin ? "valueDateStart" : "valueDateEnd"
+        );
+        return result === null ? null : new Date(result as Date).toISOString();
+      }
+      const result = await aggregate(isMin ? "MIN" : "MAX", "valueNumber");
+      return result === null ? null : Number(result);
+    }
+    case DatabaseCalculation.PercentChecked: {
+      if (!total) {
+        return null;
+      }
+      const checked = await DocumentPropertyValue.count({
+        where: { ...where, valueBoolean: true },
+        distinct: true,
+        col: "documentId",
+      });
+      return Math.round((checked / total) * 1000) / 10;
+    }
+    default:
+      return null;
+  }
+}
+
+/** The maximum number of documents a calculation is computed over. */
+const maxCalculatedRows = 10_000;
+
+type RowsWhere = WhereOptions<Document> & {
+  [Op.and]: WhereOptions<Document>[];
+};
+
+/**
+ * Loads what a query of rows needs: the properties of the collection and the
+ * saved view, if any.
+ *
+ * @param collection the collection that holds the rows.
+ * @param viewId the saved view to take settings from.
+ * @returns the properties, the properties by id and the view.
+ */
+async function loadRowsContext(collection: Collection, viewId?: string) {
+  const [properties, view] = await Promise.all([
+    DatabaseProperty.findAll({
+      where: { collectionId: collection.id },
+      order: indexOrder("database_property"),
+    }),
+    viewId
+      ? DatabaseView.findOne({
+          where: { id: viewId, collectionId: collection.id },
+          rejectOnEmpty: true,
+        })
+      : undefined,
+  ]);
+  const propertiesById = new Map(properties.map((p) => [p.id, p]));
+
+  await assignUniqueIds(collection.id, properties);
+
+  return { properties, propertiesById, view };
+}
+
+/**
+ * Builds the condition on documents for the filters of a request. Filters
+ * sent with the request replace those saved on the view, which lets a client
+ * preview changes before they are saved. A saved condition may refer to a
+ * property that was deleted since, those are skipped.
+ *
+ * @param collection the collection that holds the rows.
+ * @param body the filters sent with the request.
+ * @param context the properties and the saved view of the request.
+ * @returns the condition to find the documents with.
+ */
+function buildRowsWhere(
+  collection: Collection,
+  body: { filters?: DatabaseFilterItem[]; filterOperator?: "and" | "or" },
+  context: Awaited<ReturnType<typeof loadRowsContext>>
+): RowsWhere {
+  const { propertiesById, view } = context;
+  const filters =
+    body.filters ??
+    skipMissingProperties(view?.config.filters ?? [], propertiesById);
+  const operator = body.filterOperator ?? view?.config.filterOperator ?? "and";
+
+  return {
+    [Op.and]: [
+      {
+        collectionId: collection.id,
+        archivedAt: { [Op.eq]: null },
+        // Drafts are included for their author, the scope that includes
+        // them does not exclude templates and trial imports.
+        template: false,
+        sourceMetadata: { trial: { [Op.is]: null } },
+      },
+      ...buildFilterConditions(filters, propertiesById, operator),
+    ],
+  };
+}
+
 router.post(
   "databaseRows.query",
   auth(),
@@ -477,49 +637,20 @@ router.post(
     const collection = await Collection.findByPkWithCtx(ctx, collectionId);
     authorize(user, "readDocument", collection);
 
-    const [properties, view] = await Promise.all([
-      DatabaseProperty.findAll({
-        where: { collectionId: collection.id },
-        order: indexOrder("database_property"),
-      }),
-      viewId
-        ? DatabaseView.findOne({
-            where: { id: viewId, collectionId: collection.id },
-            rejectOnEmpty: true,
-          })
-        : undefined,
-    ]);
-    const propertiesById = new Map(properties.map((p) => [p.id, p]));
+    const context = await loadRowsContext(collection, viewId);
+    const { properties, propertiesById, view } = context;
 
-    await assignUniqueIds(collection.id, properties);
-
-    // Conditions sent with the request replace those saved on the view, which
-    // lets a client preview changes before they are saved. A saved condition
-    // may refer to a property that was deleted since, those are skipped.
-    const exists = (item: { propertyId?: string }) =>
-      !item.propertyId || propertiesById.has(item.propertyId);
-    const filters =
-      ctx.input.body.filters ?? (view?.config.filters ?? []).filter(exists);
+    // A saved sort may refer to a property that was deleted since, those are
+    // skipped.
     const sorts =
-      ctx.input.body.sorts ?? (view?.config.sorts ?? []).filter(exists);
+      ctx.input.body.sorts ??
+      (view?.config.sorts ?? []).filter(
+        (item) => !item.propertyId || propertiesById.has(item.propertyId)
+      );
     const datePropertyId =
       ctx.input.body.datePropertyId ?? view?.config.datePropertyId;
 
-    const where: WhereOptions<Document> & {
-      [Op.and]: WhereOptions<Document>[];
-    } = {
-      [Op.and]: [
-        {
-          collectionId: collection.id,
-          archivedAt: { [Op.eq]: null },
-          // Drafts are included for their author, the scope that includes
-          // them does not exclude templates and trial imports.
-          template: false,
-          sourceMetadata: { trial: { [Op.is]: null } },
-        },
-        ...buildFilterConditions(filters, propertiesById),
-      ],
-    };
+    const where = buildRowsWhere(collection, ctx.input.body, context);
 
     if (range || withoutDate) {
       const dateProperty = datePropertyId
@@ -570,6 +701,60 @@ router.post(
       },
       policies: presentPolicies(user, documents),
     };
+  }
+);
+
+router.post(
+  "databaseRows.calculate",
+  auth(),
+  validate(T.DatabaseRowsCalculateSchema),
+  async (ctx: Context<T.DatabaseRowsCalculateReq>) => {
+    const { collectionId, viewId, calculations } = ctx.input.body;
+    const { user } = ctx.auth;
+
+    const collection = await Collection.findByPkWithCtx(ctx, collectionId);
+    authorize(user, "readDocument", collection);
+
+    const context = await loadRowsContext(collection, viewId);
+    const { propertiesById } = context;
+
+    for (const [key, calculation] of Object.entries(calculations)) {
+      const type =
+        key === "title"
+          ? "title"
+          : (propertiesById.get(key)?.type ?? undefined);
+      if (!type) {
+        throw ValidationError(`Property ${key} does not exist`);
+      }
+      if (!DatabasePropertyHelper.calculationsFor(type).includes(calculation)) {
+        throw ValidationError(`${calculation} cannot be used with ${type}`);
+      }
+    }
+
+    const where = buildRowsWhere(collection, ctx.input.body, context);
+    const found = await Document.findAllWithCtx(ctx, {
+      includeDrafts: true,
+      includeViews: false,
+      where,
+      attributes: ["id"],
+      order: [["id", "ASC"]],
+      limit: maxCalculatedRows + 1,
+    });
+    const truncated = found.length > maxCalculatedRows;
+    const documentIds = [
+      ...new Set(found.slice(0, maxCalculatedRows).map((doc) => doc.id)),
+    ];
+
+    const data: Record<string, number | string | null> = {};
+    for (const [key, calculation] of Object.entries(calculations)) {
+      data[key] = await calculateColumn(
+        documentIds,
+        key === "title" ? undefined : propertiesById.get(key),
+        calculation
+      );
+    }
+
+    ctx.body = truncated ? { data, truncated } : { data };
   }
 );
 

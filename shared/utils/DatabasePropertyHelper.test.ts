@@ -1,4 +1,9 @@
-import { DatabasePropertyType } from "../types";
+import {
+  DatabaseCalculation,
+  DatabaseFilterOperator,
+  DatabasePropertyType,
+  DatabaseRowField,
+} from "../types";
 import {
   DatabasePropertyHelper,
   DatabaseValidation,
@@ -12,6 +17,81 @@ const choices = [
 ];
 
 describe("DatabasePropertyHelper", () => {
+  describe("isFilterGroup", () => {
+    it("should tell groups from conditions", () => {
+      expect(
+        DatabasePropertyHelper.isFilterGroup({ operator: "or", filters: [] })
+      ).toBe(true);
+      expect(
+        DatabasePropertyHelper.isFilterGroup({
+          field: DatabaseRowField.Title,
+          operator: DatabaseFilterOperator.IsEmpty,
+        })
+      ).toBe(false);
+    });
+  });
+
+  describe("calculationsFor", () => {
+    it("should only count rows of the title and computed columns", () => {
+      for (const type of [
+        "title",
+        DatabasePropertyType.CreatedTime,
+        DatabasePropertyType.CreatedBy,
+        DatabasePropertyType.UpdatedTime,
+        DatabasePropertyType.UpdatedBy,
+      ] as const) {
+        expect(DatabasePropertyHelper.calculationsFor(type)).toEqual([
+          DatabaseCalculation.CountAll,
+        ]);
+      }
+    });
+
+    it("should offer aggregates for numbers", () => {
+      expect(
+        DatabasePropertyHelper.calculationsFor(DatabasePropertyType.Number)
+      ).toEqual([
+        DatabaseCalculation.CountAll,
+        DatabaseCalculation.CountValues,
+        DatabaseCalculation.CountEmpty,
+        DatabaseCalculation.Sum,
+        DatabaseCalculation.Average,
+        DatabaseCalculation.Min,
+        DatabaseCalculation.Max,
+      ]);
+    });
+
+    it("should offer earliest and latest for dates", () => {
+      expect(
+        DatabasePropertyHelper.calculationsFor(DatabasePropertyType.Date)
+      ).toEqual([
+        DatabaseCalculation.CountAll,
+        DatabaseCalculation.CountValues,
+        DatabaseCalculation.CountEmpty,
+        DatabaseCalculation.Min,
+        DatabaseCalculation.Max,
+      ]);
+    });
+
+    it("should offer the percentage for checkboxes", () => {
+      expect(
+        DatabasePropertyHelper.calculationsFor(DatabasePropertyType.Checkbox)
+      ).toEqual([
+        DatabaseCalculation.CountAll,
+        DatabaseCalculation.PercentChecked,
+      ]);
+    });
+
+    it("should offer counts for other types", () => {
+      expect(
+        DatabasePropertyHelper.calculationsFor(DatabasePropertyType.Text)
+      ).toEqual([
+        DatabaseCalculation.CountAll,
+        DatabaseCalculation.CountValues,
+        DatabaseCalculation.CountEmpty,
+      ]);
+    });
+  });
+
   describe("parseDay", () => {
     it("should parse a day to UTC midnight", () => {
       expect(DatabasePropertyHelper.parseDay("2026-12-14")?.toISOString()).toBe(

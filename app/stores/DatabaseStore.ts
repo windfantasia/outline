@@ -1,6 +1,7 @@
 import { action, makeObservable, observable, runInAction } from "mobx";
 import type {
-  DatabaseFilter,
+  DatabaseCalculation,
+  DatabaseFilterItem,
   DatabasePropertyOptions,
   DatabasePropertyType,
   DatabasePropertyValue,
@@ -46,7 +47,9 @@ export type ValuesChange = {
 };
 
 type RowsQuery = {
-  filters?: DatabaseFilter[];
+  filters?: DatabaseFilterItem[];
+  /** How the top level filters are combined, "and" when unset. */
+  filterOperator?: "and" | "or";
   sorts?: DatabaseSort[];
   /** The date property that range applies to. */
   datePropertyId?: string;
@@ -171,6 +174,33 @@ export default class DatabaseStore {
   }
 
   /**
+   * Computes calculations over the rows that match some filters.
+   *
+   * @param collectionId the collection to query.
+   * @param query the filters the rows must match and the calculation of each
+   * column, keyed by property id or "title".
+   * @returns the result of each calculation, and whether too many rows matched
+   * for all of them to be included.
+   */
+  async calculate(
+    collectionId: string,
+    query: {
+      filters?: DatabaseFilterItem[];
+      filterOperator?: "and" | "or";
+      calculations: Record<string, DatabaseCalculation>;
+    }
+  ) {
+    const res = await client.post("/databaseRows.calculate", {
+      collectionId,
+      ...query,
+    });
+    return {
+      data: res.data as Record<string, number | string | null>,
+      truncated: res.truncated === true,
+    };
+  }
+
+  /**
    * Loads the values of a single document.
    *
    * @param documentId the document to load values of.
@@ -195,8 +225,12 @@ export default class DatabaseStore {
       options?: DatabasePropertyOptions;
     }
   ) {
-    await client.post("/databaseProperties.create", { collectionId, ...attrs });
+    const res = await client.post("/databaseProperties.create", {
+      collectionId,
+      ...attrs,
+    });
     await this.fetchSchema(collectionId);
+    return res.data.id as string;
   }
 
   /**
@@ -332,6 +366,8 @@ export default class DatabaseStore {
     collectionId: string,
     attrs: {
       title?: string;
+      /** The row to create the new row below, as a sub-item. */
+      parentDocumentId?: string;
       values?: Record<string, DatabasePropertyValue>;
     } = {}
   ): Promise<string> {

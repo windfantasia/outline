@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  DatabaseCalculation,
   DatabaseFilterOperator,
   DatabasePropertyType,
   DatabaseRowField,
@@ -71,12 +72,43 @@ const SortSchema = z
   })
   .refine(hasOneTarget, targetError);
 
-const filters = z.array(FilterSchema).max(DatabaseValidation.maxConditions);
+const FilterGroupSchema = z.object({
+  operator: z.enum(["and", "or"]),
+  filters: z.array(FilterSchema).max(DatabaseValidation.maxConditions),
+});
+
+const filterOperator = z.enum(["and", "or"]);
+
+/** Conditions and groups of conditions, counting every condition in a group. */
+const filters = z
+  .array(z.union([FilterSchema, FilterGroupSchema]))
+  .max(DatabaseValidation.maxConditions)
+  .refine(
+    (items) =>
+      items.reduce(
+        (count, item) => count + ("filters" in item ? item.filters.length : 1),
+        0
+      ) <= DatabaseValidation.maxConditions,
+    {
+      error: `No more than ${DatabaseValidation.maxConditions} conditions can be used`,
+    }
+  );
+
+/** The calculation of each column, keyed by property id or "title". */
+const calculations = z
+  .record(z.string().max(40), z.enum(DatabaseCalculation))
+  .refine(
+    (val) => Object.keys(val).length <= DatabaseValidation.maxProperties + 1,
+    {
+      error: `No more than ${DatabaseValidation.maxProperties + 1} calculations can be used`,
+    }
+  );
 
 const sorts = z.array(SortSchema).max(DatabaseValidation.maxConditions);
 
 const ViewConfigSchema = z.object({
   filters: filters.optional(),
+  filterOperator: filterOperator.optional(),
   sorts: sorts.optional(),
   groupByPropertyId: z.uuid().optional(),
   visiblePropertyIds: z
@@ -86,6 +118,8 @@ const ViewConfigSchema = z.object({
   columnWidths: z
     .record(z.string().max(40), z.number().min(40).max(2000))
     .optional(),
+  calculations: calculations.optional(),
+  subItems: z.boolean().optional(),
   datePropertyId: z.uuid().optional(),
   timeline: z
     .object({
@@ -201,6 +235,8 @@ export const DatabaseRowsQuerySchema = BaseSchema.extend({
       viewId: z.uuid().optional(),
       /** Filters to apply instead of those of the view. */
       filters: filters.optional(),
+      /** How the filters are combined, defaults to that of the view. */
+      filterOperator: filterOperator.optional(),
       /** Sorts to apply instead of those of the view. */
       sorts: sorts.optional(),
       /** The date property that range and withoutDate apply to. */
@@ -216,6 +252,24 @@ export const DatabaseRowsQuerySchema = BaseSchema.extend({
 });
 
 export type DatabaseRowsQueryReq = z.infer<typeof DatabaseRowsQuerySchema>;
+
+export const DatabaseRowsCalculateSchema = BaseSchema.extend({
+  body: z.object({
+    collectionId: z.uuid(),
+    /** A saved view to take the filters from. */
+    viewId: z.uuid().optional(),
+    /** Filters to apply instead of those of the view. */
+    filters: filters.optional(),
+    /** How the filters are combined, defaults to that of the view. */
+    filterOperator: filterOperator.optional(),
+    /** The calculation to compute, by property id or "title". */
+    calculations,
+  }),
+});
+
+export type DatabaseRowsCalculateReq = z.infer<
+  typeof DatabaseRowsCalculateSchema
+>;
 
 export const DatabaseRowsCreateSchema = BaseSchema.extend({
   body: z.object({

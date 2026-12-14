@@ -107,7 +107,7 @@ export enum DatabaseRowField {
   CreatedBy = "createdById",
 }
 
-/** A single condition rows must match. Conditions are combined with AND. */
+/** A single condition rows must match. */
 export type DatabaseFilter = {
   /** The property to filter by. Exactly one of propertyId and field is set. */
   propertyId?: string;
@@ -118,6 +118,32 @@ export type DatabaseFilter = {
   /** The value to compare with, not used by the empty operators. */
   value?: string | number | boolean | { start: string; end: string };
 };
+
+/**
+ * A group of conditions combined with one operator. Groups cannot be nested
+ * inside other groups.
+ */
+export type DatabaseFilterGroup = {
+  /** How the conditions of the group are combined. */
+  operator: "and" | "or";
+  /** The conditions of the group. */
+  filters: DatabaseFilter[];
+};
+
+/** An entry of a list of filters, either a condition or a group of them. */
+export type DatabaseFilterItem = DatabaseFilter | DatabaseFilterGroup;
+
+/** The calculations that can be shown in the footer of a table column. */
+export enum DatabaseCalculation {
+  CountAll = "count_all",
+  CountValues = "count_values",
+  CountEmpty = "count_empty",
+  Sum = "sum",
+  Average = "average",
+  Min = "min",
+  Max = "max",
+  PercentChecked = "percent_checked",
+}
 
 /** A single sort applied to rows. */
 export type DatabaseSort = {
@@ -131,16 +157,28 @@ export type DatabaseSort = {
 
 /** The saved settings of a database view. */
 export type DatabaseViewConfig = {
-  /** Conditions rows must match to be displayed. */
-  filters?: DatabaseFilter[];
+  /** Conditions and groups of conditions rows must match to be displayed. */
+  filters?: DatabaseFilterItem[];
+  /** How the top level filters are combined, and when unset it is and. */
+  filterOperator?: "and" | "or";
   /** Sorts applied to rows, in order of precedence. */
   sorts?: DatabaseSort[];
   /** The property rows are grouped by, for the board and timeline. */
   groupByPropertyId?: string;
   /** The properties displayed, in order. */
   visiblePropertyIds?: string[];
-  /** Column widths of the table in pixels, keyed by property id. */
+  /**
+   * Column widths of the table in pixels, keyed by property id. The key
+   * "title" sets the width of the title column.
+   */
   columnWidths?: Record<string, number>;
+  /**
+   * The calculation shown in the footer of a table column, keyed by property
+   * id or "title".
+   */
+  calculations?: Record<string, DatabaseCalculation>;
+  /** Whether the table shows sub documents below their parent. */
+  subItems?: boolean;
   /** The date property the calendar and timeline are laid out by. */
   datePropertyId?: string;
   /** Settings of the timeline. */

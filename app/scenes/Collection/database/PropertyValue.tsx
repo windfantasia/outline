@@ -229,7 +229,14 @@ function TextValue({ property, value, readOnly, onChange }: Props) {
   );
 }
 
-function formatNumber(property: DatabaseProperty, text: string) {
+/**
+ * Formats a number as the property is set to display it.
+ *
+ * @param property the property the number is a value of.
+ * @param text the number as text, returned as is for other property types.
+ * @returns the text to display.
+ */
+export function formatNumber(property: DatabaseProperty, text: string) {
   if (property.type !== DatabasePropertyType.Number || text === "") {
     return text;
   }

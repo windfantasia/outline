@@ -43,6 +43,7 @@ const CalendarView = observer(function CalendarView_({
   view,
   properties,
   filters,
+  filterOperator,
 }: ViewProps) {
   const { t, i18n } = useTranslation();
   const { database, documents, policies } = useStores();
@@ -62,6 +63,7 @@ const CalendarView = observer(function CalendarView_({
     collection.id,
     {
       filters,
+      filterOperator,
       sorts: [],
       datePropertyId: dateProperty?.id,
       range: { start: days[0], end: days[days.length - 1] },

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { DatabaseFilter, DatabaseSort } from "@shared/types";
+import type { DatabaseFilterItem, DatabaseSort } from "@shared/types";
 import useStores from "~/hooks/useStores";
 import { showError } from "./common";
 
 type Query = {
-  filters: DatabaseFilter[];
+  filters: DatabaseFilterItem[];
+  filterOperator?: "and" | "or";
   sorts: DatabaseSort[];
   datePropertyId?: string;
   range?: { start: string; end: string };

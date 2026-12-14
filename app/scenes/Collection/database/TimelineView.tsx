@@ -65,6 +65,7 @@ const TimelineView = observer(function TimelineView_({
   view,
   properties,
   filters,
+  filterOperator,
   sorts,
 }: ViewProps) {
   const { t, i18n } = useTranslation();
@@ -101,7 +102,7 @@ const TimelineView = observer(function TimelineView_({
 
   const { rowIds, truncated, addRow } = useAllRows(
     collection.id,
-    { filters, sorts },
+    { filters, filterOperator, sorts },
     !!dateProperty
   );
 

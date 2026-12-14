@@ -2181,5 +2181,20 @@
   "{{ count }} more": "{{ count }}개 더",
   "{{ count }} more_plural": "{{ count }}개 더",
   "{{ title }}, {{ start }} to {{ end }}": "{{ title }}, {{ start }}부터 {{ end }}까지",
-  "Add a property to use the documents in this collection as rows of a database.": "이 컬렉션의 문서를 데이터베이스의 행으로 쓰려면 속성을 추가하세요."
+  "Add a property to use the documents in this collection as rows of a database.": "이 컬렉션의 문서를 데이터베이스의 행으로 쓰려면 속성을 추가하세요.",
+  "All conditions": "모든 조건",
+  "Any condition": "하나 이상의 조건",
+  "+ Filter group": "+ 필터 묶음",
+  "Properties": "속성",
+  "Sub-items": "하위 항목",
+  "Add sub-item": "하위 항목 추가",
+  "Count all": "전체 개수",
+  "Count values": "값이 있는 개수",
+  "Count empty": "비어 있는 개수",
+  "Sum": "합계",
+  "Average": "평균",
+  "Min": "최소",
+  "Max": "최대",
+  "Percent checked": "체크 비율",
+  "Calculate": "계산"
 }
