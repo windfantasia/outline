@@ -2,12 +2,14 @@ import type MarkdownIt from "markdown-it";
 import type Token from "markdown-it/lib/token.mjs";
 
 /**
- * The address of a database view, `/collection/<slug>/database` with an
- * optional query, on any host. The embed itself only shows views of its own
- * site and falls back to a link for others.
+ * The address of a database view, the path of the document of the database,
+ * `/doc/<slug>`, with a `view` query parameter that holds the id of the view,
+ * on any host. The parameter is required, so that a link to a document is
+ * never read as a view. The embed itself only shows views of its own site and
+ * falls back to a link for others.
  */
 const databaseViewPattern =
-  /^https?:\/\/[^/?#\s]+\/collection\/[A-Za-z0-9-]+\/database(?:\?[^#\s]*)?$/;
+  /^https?:\/\/[^/?#\s]+\/doc\/[A-Za-z0-9-]+\?(?:[^#\s]*&)?view=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:&[^#\s]*)?$/i;
 
 /** Undoes the escaping of underscores the embed is written to markdown with. */
 const normalize = (value: string) => value.trim().replace(/%5F/gi, "_");

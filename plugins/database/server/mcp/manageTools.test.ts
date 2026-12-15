@@ -1,5 +1,10 @@
+import { CollectionPermission } from "@shared/types";
 import { Document } from "@server/models";
-import { buildCollection } from "@server/test/factories";
+import {
+  buildCollection,
+  buildDatabaseDocument,
+  buildDocument,
+} from "@server/test/factories";
 import { buildOAuthUser, callMcpTool } from "@server/test/McpHelper";
 import { getTestServer } from "@server/test/support";
 
@@ -35,10 +40,11 @@ function parseList<T>(res: Result): T[] {
 }
 
 /**
- * Creates a collection owned by an admin who has an access token for MCP,
- * and a function that calls a tool on that collection.
+ * Creates a database in a collection, owned by an admin who has an access
+ * token for MCP, and a function that calls a tool on that database.
  *
- * @returns the admin, the token, the collection and the function.
+ * @returns the admin, the token, the collection, the document of the database
+ * and the function.
  */
 async function buildDatabase() {
   const { user, accessToken } = await buildOAuthUser({ role: "admin" });
@@ -46,12 +52,17 @@ async function buildDatabase() {
     teamId: user.teamId,
     userId: user.id,
   });
+  const database = await buildDatabaseDocument({
+    teamId: user.teamId,
+    userId: user.id,
+    collectionId: collection.id,
+  });
   const call = (tool: string, args: Record<string, unknown> = {}) =>
     callMcpTool(server, accessToken, tool, {
-      collectionId: collection.id,
+      databaseId: database.id,
       ...args,
     });
-  return { user, accessToken, collection, call };
+  return { user, accessToken, collection, database, call };
 }
 
 type Property = {
@@ -186,15 +197,17 @@ describe("database property tools", () => {
     expect(broken?.result?.isError).toBe(true);
   });
 
-  it("does not let a member without permission change properties", async () => {
-    const { user, collection } = await buildDatabase();
+  it("does not let a read only member change properties", async () => {
+    const { user, collection, database } = await buildDatabase();
+    collection.permission = CollectionPermission.Read;
+    await collection.save();
     const member = await buildOAuthUser({ teamId: user.teamId });
 
     const res = await callMcpTool(
       server,
       member.accessToken,
       "create_database_property",
-      { collectionId: collection.id, name: "Nope", type: "text" }
+      { databaseId: database.id, name: "Nope", type: "text" }
     );
     expect(res?.result?.isError).toBe(true);
   });
@@ -202,7 +215,7 @@ describe("database property tools", () => {
 
 describe("database view tools", () => {
   it("creates, updates, lists and deletes views by property name", async () => {
-    const { call } = await buildDatabase();
+    const { call, database } = await buildDatabase();
     parse(
       await call("create_database_property", {
         name: "Status",
@@ -248,7 +261,7 @@ describe("database view tools", () => {
       })
     );
     expect(board.type).toEqual("board");
-    expect(board.url).toMatch(/\/collection\/.+\/database\?view=/);
+    expect(board.url).toContain(`${database.path}?view=${board.id}`);
     expect(board.config.groupBy).toEqual("Status");
     expect(board.config.visibleProperties).toEqual(["Points", "Due"]);
     expect(board.config.filters).toEqual([
@@ -400,14 +413,15 @@ describe("ordering and importing", () => {
 
 describe("embedding a view in a document", () => {
   it("stores the url of a view written alone in a paragraph as an embed", async () => {
-    const { call, accessToken, collection } = await buildDatabase();
+    const { call, accessToken, collection, database } = await buildDatabase();
     parse(
       await call("create_database_property", { name: "Points", type: "number" })
     );
     const [view] = parseList<{ url: string }>(
       await call("list_database_views")
     );
-    expect(view.url).toMatch(/\/database\?view=/);
+    expect(view.url).toMatch(/\/doc\/.+\?view=/);
+    expect(view.url).toContain(database.path);
 
     const created = parse<{ id: string }>(
       await callMcpTool(server, accessToken, "create_document", {
@@ -563,5 +577,149 @@ describe("database report tools", () => {
     expect(lines[1]).toContain("C");
     expect(lines[1]).toContain("4");
     expect(lines[2]).toContain("A");
+  });
+});
+
+describe("database document tools", () => {
+  it("creates a database that can be listed and filled with rows", async () => {
+    const { accessToken, collection } = await buildDatabase();
+
+    const created = parse<{
+      id: string;
+      collectionId: string;
+      title: string;
+      url: string;
+      properties: Property[];
+      views: { id: string; type: string; url: string }[];
+    }>(
+      await callMcpTool(server, accessToken, "create_database", {
+        collectionId: collection.id,
+        title: "Roadmap",
+        viewType: "board",
+      })
+    );
+    expect(created.title).toEqual("Roadmap");
+    expect(created.collectionId).toEqual(collection.id);
+    expect(created.url).toMatch(/^https?:\/\/.+\/doc\//);
+    expect(created.views).toHaveLength(1);
+    expect(created.views[0].type).toEqual("board");
+    expect(created.views[0].url).toContain(
+      `${new URL(created.url).pathname}?view=${created.views[0].id}`
+    );
+
+    const document = await Document.findByPk(created.id, {
+      rejectOnEmpty: true,
+    });
+    expect(document.collectionId).toEqual(collection.id);
+    expect(document.parentDocumentId).toBeNull();
+
+    const row = parse<Row & { databaseId: string }>(
+      await callMcpTool(server, accessToken, "create_database_row", {
+        databaseId: created.id,
+        title: "First",
+      })
+    );
+    expect(row.databaseId).toEqual(created.id);
+    const child = await Document.findByPk(row.id, { rejectOnEmpty: true });
+    expect(child.parentDocumentId).toEqual(created.id);
+  });
+
+  it("nests a database under a document of the collection", async () => {
+    const { accessToken, collection, database } = await buildDatabase();
+
+    const created = parse<{ id: string }>(
+      await callMcpTool(server, accessToken, "create_database", {
+        collectionId: collection.id,
+        parentDocumentId: database.id,
+        title: "Nested",
+      })
+    );
+    const document = await Document.findByPk(created.id, {
+      rejectOnEmpty: true,
+    });
+    expect(document.parentDocumentId).toEqual(database.id);
+
+    // A database under a row has rows of its own.
+    const row = parse<Row & { databaseId: string }>(
+      await callMcpTool(server, accessToken, "create_database_row", {
+        databaseId: created.id,
+        title: "Inner",
+      })
+    );
+    expect(row.databaseId).toEqual(created.id);
+  });
+
+  it("lists databases, optionally of one collection", async () => {
+    const { user, accessToken, collection, database } = await buildDatabase();
+    const otherCollection = await buildCollection({
+      teamId: user.teamId,
+      userId: user.id,
+    });
+    const other = await buildDatabaseDocument({
+      teamId: user.teamId,
+      userId: user.id,
+      collectionId: otherCollection.id,
+    });
+
+    type Listed = { id: string; collectionId: string; url: string };
+    const all = parseList<Listed>(
+      await callMcpTool(server, accessToken, "list_databases", {})
+    );
+    expect(all.map((item) => item.id)).toEqual(
+      expect.arrayContaining([database.id, other.id])
+    );
+    expect(all[0].url).toMatch(/^https?:\/\//);
+
+    const one = parseList<Listed>(
+      await callMcpTool(server, accessToken, "list_databases", {
+        collectionId: collection.id,
+      })
+    );
+    expect(one.map((item) => item.id)).toEqual([database.id]);
+  });
+
+  it("does not list databases the user cannot read", async () => {
+    const { user } = await buildDatabase();
+    const priv = await buildCollection({
+      teamId: user.teamId,
+      userId: user.id,
+      permission: null,
+    });
+    const secret = await buildDatabaseDocument({
+      teamId: user.teamId,
+      userId: user.id,
+      collectionId: priv.id,
+    });
+    const member = await buildOAuthUser({ teamId: user.teamId });
+
+    const listed = parseList<{ id: string }>(
+      await callMcpTool(server, member.accessToken, "list_databases", {})
+    );
+    expect(listed.map((item) => item.id)).not.toContain(secret.id);
+
+    const read = await callMcpTool(
+      server,
+      member.accessToken,
+      "list_database_properties",
+      { databaseId: secret.id }
+    );
+    expect(read?.result?.isError).toBe(true);
+  });
+
+  it("rejects a document that is not a database", async () => {
+    const { user, accessToken, collection } = await buildDatabase();
+    const plain = await buildDocument({
+      teamId: user.teamId,
+      userId: user.id,
+      collectionId: collection.id,
+    });
+
+    const res = await callMcpTool(
+      server,
+      accessToken,
+      "list_database_properties",
+      { databaseId: plain.id }
+    );
+    expect(res?.result?.isError).toBe(true);
   });
 });

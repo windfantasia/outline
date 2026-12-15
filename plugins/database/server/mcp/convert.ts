@@ -15,10 +15,10 @@ import {
 } from "@shared/utils/DatabasePropertyHelper";
 import { toDisplayFormula, toStoredFormula } from "@shared/utils/formula";
 import { ValidationError } from "@server/errors";
-import { Collection, DatabaseProperty, type User } from "@server/models";
-import { authorize } from "@server/policies";
+import { DatabaseProperty, type Document, type User } from "@server/models";
 import type { Context } from "@server/types";
 import { loadCsvLookups, loadRowsContext } from "../api/database";
+import { loadDatabase } from "../helpers/databaseAccess";
 import {
   filterOperatorSchema,
   filtersSchema,
@@ -40,26 +40,29 @@ export const titleKey = "title";
 export type Properties = Map<string, DatabaseProperty>;
 
 /**
- * Loads a collection the user can read together with its properties.
+ * Loads the document of a database the user can read together with its
+ * properties.
  *
- * @param user the acting user.
- * @param collectionId the id of the collection.
- * @returns the collection and its properties, in order and by id.
+ * @param ctx the context with the acting user.
+ * @param databaseId the id of the database, which is the id of its document.
+ * @returns the document of the database and its properties, in order and by
+ * id.
+ * @throws NotFoundError if the document is not a database.
  */
-export async function loadDatabase(user: User, collectionId: string) {
-  const collection = await Collection.findByPk(collectionId, {
-    userId: user.id,
-  });
-  authorize(user, "read", collection);
-  const { properties, propertiesById } = await loadRowsContext(collection);
-  return { collection, properties, propertiesById };
+export async function loadDatabaseWithProperties(
+  ctx: Context,
+  databaseId: string
+) {
+  const database = await loadDatabase(ctx, databaseId, "read");
+  const { properties, propertiesById } = await loadRowsContext(database.id);
+  return { database, properties, propertiesById };
 }
 
 /**
  * Tells the key a column is stored under: "title" for the title of the row,
  * otherwise the id of the property with the given name or id.
  *
- * @param properties the properties of the collection.
+ * @param properties the properties of the database.
  * @param key the name or id of the property, or "title".
  * @returns the key.
  */
@@ -104,7 +107,7 @@ const nameOf = (properties: Properties, id: string | undefined) =>
  * Presents stored filters with the names of properties and choices.
  *
  * @param items the stored filters.
- * @param properties the properties of the collection, by id.
+ * @param properties the properties of the database, by id.
  * @returns the filters in the shape tools take them in.
  */
 function fromFilters(
@@ -146,7 +149,7 @@ function fromFilters(
  * Presents the configuration of a view with the names of properties.
  *
  * @param config the stored configuration.
- * @param properties the properties of the collection, by id.
+ * @param properties the properties of the database, by id.
  * @returns the configuration in the shape tools take it in.
  */
 function fromViewConfig(config: DatabaseViewConfig, properties: Properties) {
@@ -282,7 +285,7 @@ type ViewConfigInput = z.infer<typeof viewConfigSchema>;
  * configuration that is stored. Settings that are not given are kept from
  * the current configuration.
  *
- * @param properties the properties of the collection.
+ * @param properties the properties of the database.
  * @param input the settings as the tool received them.
  * @param base the current configuration of the view.
  * @returns the configuration to store.
@@ -378,14 +381,14 @@ export type PresentedView = {
  * Presents a view with its address and readable configuration.
  *
  * @param user the acting user, whose team gives the address.
- * @param collection the collection of the view.
+ * @param database the document of the database of the view.
  * @param view the view.
- * @param properties the properties of the collection, by id.
+ * @param properties the properties of the database, by id.
  * @returns the view.
  */
 export function presentView(
   user: User,
-  collection: Collection,
+  database: Pick<Document, "path">,
   view: PresentedView,
   properties: Properties
 ) {
@@ -393,8 +396,7 @@ export function presentView(
     id: view.id,
     name: view.name,
     type: view.type,
-    url: new URL(`${collection.path}/database?view=${view.id}`, user.team.url)
-      .href,
+    url: new URL(`${database.path}?view=${view.id}`, user.team.url).href,
     config: fromViewConfig(view.config ?? {}, properties),
   };
 }
@@ -441,7 +443,7 @@ export const optionFields = {
   rollupRelation: propertyRef
     .optional()
     .describe(
-      "For a rollup: the relation property of this collection whose related rows are read."
+      "For a rollup: the relation property of this database whose related rows are read."
     ),
   rollupTarget: propertyRef
     .optional()
@@ -472,7 +474,7 @@ type OptionsInput = z.infer<typeof optionsSchema>;
  * stored. Settings that are not given are kept from the current options.
  *
  * @param user the acting user.
- * @param properties the properties of the collection.
+ * @param properties the properties of the database.
  * @param input the settings as the tool received them.
  * @param base the current options of the property.
  * @returns the options to store, undefined when no setting was given.
@@ -542,10 +544,10 @@ export async function toOptions(
     if (input.rollupTarget.trim().toLowerCase() === titleKey) {
       options.rollupTargetPropertyId = titleKey;
     } else {
-      // The route checks that the user can read the related collection.
+      // The route checks that the user can read the related database.
       const targets = await DatabaseProperty.findAll({
         where: {
-          collectionId: DatabasePropertyHelper.relationTarget(relation),
+          databaseId: DatabasePropertyHelper.relationTarget(relation),
           teamId: user.teamId,
         },
       });
@@ -570,7 +572,7 @@ export async function toOptions(
  * Presents a property with the settings of its type, by name.
  *
  * @param property the property.
- * @param properties the properties of its collection.
+ * @param properties the properties of its database.
  * @returns the property.
  */
 export function describeProperty(
@@ -625,7 +627,7 @@ export type PresentedTemplate = {
  *
  * @param ctx the context with the acting user.
  * @param templates the templates.
- * @param properties the properties of the collection.
+ * @param properties the properties of the database.
  * @returns the templates.
  */
 export async function presentTemplates(
@@ -676,7 +678,7 @@ export async function presentTemplates(
  * are stored, leaving out values that were given as empty.
  *
  * @param ctx the context with the acting user.
- * @param properties the properties of the collection.
+ * @param properties the properties of the database.
  * @param input the values by property name or id.
  * @returns the values by property id.
  */

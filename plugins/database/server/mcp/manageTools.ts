@@ -7,18 +7,20 @@ import {
   DatabaseViewType,
 } from "@shared/types";
 import { DatabaseValidation } from "@shared/utils/DatabasePropertyHelper";
+import { DocumentValidation } from "@shared/validations";
 import {
   buildAPIContext,
   error,
   getActorFromContext,
   optionalString,
+  pathToUrl,
   success,
   withTracing,
 } from "@server/mcp/util";
 import {
   DatabaseRowTemplate,
   DatabaseView,
-  type Collection,
+  type Document,
   type DatabaseProperty,
 } from "@server/models";
 import { runDatabaseRoute } from "../api/database";
@@ -28,7 +30,7 @@ import {
   columnKey,
   describeProperty,
   indexAfter,
-  loadDatabase,
+  loadDatabaseWithProperties,
   optionFields,
   presentTemplates,
   presentView,
@@ -71,7 +73,9 @@ const changes = {
 };
 const deletes = { ...changes, idempotentHint: false };
 
-const collectionId = z.string().describe("The id of the collection.");
+const databaseId = z
+  .string()
+  .describe("The id of the database, which is the id of its document.");
 
 const nameSchema = z
   .string()
@@ -107,7 +111,7 @@ const templateFields = {
     .boolean()
     .optional()
     .describe(
-      "Whether the template is used when a row is created without choosing one. A collection has at most one default."
+      "Whether the template is used when a row is created without choosing one. A database has at most one default."
     ),
 };
 
@@ -116,8 +120,8 @@ const templateFields = {
  * those saved on the view it names.
  *
  * @param input the filters, sorts and view of the tool call.
- * @param collection the collection.
- * @param properties the properties of the collection.
+ * @param database the document of the database.
+ * @param properties the properties of the database.
  * @param propertiesById the same properties, by id.
  * @returns the filters and sorts by property id.
  */
@@ -128,13 +132,13 @@ async function rowsQuery(
     filterOperator?: "and" | "or";
     sorts?: z.infer<typeof sortsSchema>;
   },
-  collection: Collection,
+  database: Document,
   properties: DatabaseProperty[],
   propertiesById: Properties
 ) {
   const view = input.viewId
     ? await DatabaseView.findOne({
-        where: { id: input.viewId, collectionId: collection.id },
+        where: { id: input.viewId, databaseId: database.id },
         rejectOnEmpty: true,
       })
     : undefined;
@@ -155,6 +159,115 @@ async function rowsQuery(
 }
 
 /**
+ * Registers the MCP tools that find and create databases. A database is a
+ * document in a collection, its rows are the documents nested under it.
+ *
+ * @param server the MCP server instance to register on.
+ * @param can tells whether the token may call a route.
+ */
+function databaseTools(server: McpServer, can: (route: string) => boolean) {
+  if (can("databases.list")) {
+    server.registerTool(
+      "list_databases",
+      {
+        title: "List databases",
+        description:
+          'Lists the databases the user can read: documents that hold rows as their sub-documents, with the properties and views managed by the database tools. The id of a database is the id of its document. Pass collectionId to list only the databases of one collection. Use "list_database_properties" to learn the properties of a database.',
+        annotations: readOnly,
+        inputSchema: z.object({
+          collectionId: optionalString().describe(
+            "The id of a collection to list the databases of."
+          ),
+        }),
+      },
+      withTracing("list_databases", async (input, extra) => {
+        try {
+          const user = getActorFromContext(extra);
+          const res = await runDatabaseRoute<{
+            data: Record<string, unknown>[];
+          }>(buildAPIContext(extra), "databases.list", T.DatabasesListSchema, {
+            collectionId: input.collectionId,
+          });
+          return success(res.data.map((item) => pathToUrl(user.team, item)));
+        } catch (message) {
+          return error(message);
+        }
+      })
+    );
+  }
+
+  if (can("databases.create")) {
+    server.registerTool(
+      "create_database",
+      {
+        title: "Create database",
+        description:
+          'Creates a database: a published document in a collection, which has no content of its own and shows its rows in views. Rows are created under it with "create_database_row". Nest it under another document with parentDocumentId, which must be in the same collection. The first view is a table unless viewType is given; a calendar or a timeline also gets a date property.',
+        annotations: creates,
+        inputSchema: z.object({
+          collectionId: z
+            .string()
+            .describe("The id of the collection to create the database in."),
+          parentDocumentId: optionalString().describe(
+            "The id of a document of the collection to nest the database under."
+          ),
+          title: z
+            .string()
+            .max(DocumentValidation.maxTitleLength)
+            .optional()
+            .describe("The title of the database."),
+          viewType: z
+            .enum(DatabaseViewType)
+            .optional()
+            .describe("The layout of the first view. Defaults to table."),
+        }),
+      },
+      withTracing("create_database", async (input, extra) => {
+        try {
+          const user = getActorFromContext(extra);
+          const res = await runDatabaseRoute<{
+            data: { id: string; views: PresentedView[] };
+          }>(
+            buildAPIContext(extra),
+            "databases.create",
+            T.DatabasesCreateSchema,
+            {
+              collectionId: input.collectionId,
+              parentDocumentId: input.parentDocumentId,
+              title: input.title,
+              viewType: input.viewType,
+            }
+          );
+
+          const { database, properties, propertiesById } =
+            await loadDatabaseWithProperties(
+              buildAPIContext(extra),
+              res.data.id
+            );
+          return success({
+            ...pathToUrl(user.team, {
+              id: database.id,
+              collectionId: database.collectionId,
+              parentDocumentId: database.parentDocumentId,
+              title: database.title,
+              url: database.path,
+            }),
+            properties: properties.map((property) =>
+              describeProperty(property, properties)
+            ),
+            views: res.data.views.map((view) =>
+              presentView(user, database, view, propertiesById)
+            ),
+          });
+        } catch (message) {
+          return error(message);
+        }
+      })
+    );
+  }
+}
+
+/**
  * Registers the MCP tools that manage the properties of databases. Each tool
  * runs the handler of the API route it stands for, so the same permissions
  * and validation apply.
@@ -169,25 +282,24 @@ function propertyTools(server: McpServer, can: (route: string) => boolean) {
       {
         title: "List database properties",
         description:
-          "Lists the properties (columns) and the views of the database of a collection. Every collection can be used as a database, where each document is a row. Call this before reading or writing rows to learn the property names, their types, the choices of select properties and the settings of relations, rollups and formulas.",
+          "Lists the properties (columns) and the views of a database. A database is a document whose sub-documents are its rows. Call this before reading or writing rows to learn the property names, their types, the choices of select properties and the settings of relations, rollups and formulas.",
         annotations: readOnly,
-        inputSchema: z.object({ collectionId }),
+        inputSchema: z.object({ databaseId }),
       },
       withTracing("list_database_properties", async (input, extra) => {
         try {
-          const user = getActorFromContext(extra);
-          const { collection, properties } = await loadDatabase(
-            user,
-            input.collectionId
+          const { database, properties } = await loadDatabaseWithProperties(
+            buildAPIContext(extra),
+            input.databaseId
           );
           const views = await DatabaseView.findAll({
-            where: { collectionId: collection.id },
+            where: { databaseId: database.id },
             order: [["createdAt", "ASC"]],
           });
 
           return success({
-            collectionId: collection.id,
-            name: collection.name,
+            databaseId: database.id,
+            name: database.title,
             properties: properties.map((property) =>
               describeProperty(property, properties)
             ),
@@ -210,29 +322,29 @@ function propertyTools(server: McpServer, can: (route: string) => boolean) {
       {
         title: "Create database property",
         description:
-          "Adds a property (column) to the database of a collection. Types: text, number, select, multi_select, status, date, person, checkbox, url, email, phone, file, relation, rollup, formula, unique_id, created_time, created_by, updated_time, updated_by. A relation refers to rows of the same collection unless relationCollectionId names another. A rollup reads a property of the rows a relation refers to. A formula calculates from other properties.",
+          "Adds a property (column) to a database. Types: text, number, select, multi_select, status, date, person, checkbox, url, email, phone, file, relation, rollup, formula, unique_id, created_time, created_by, updated_time, updated_by. A relation refers to rows of the same database unless relationDatabaseId names another. A rollup reads a property of the rows a relation refers to. A formula calculates from other properties.",
         annotations: creates,
         inputSchema: z.object({
-          collectionId,
+          databaseId,
           name: nameSchema.describe(
-            "The name of the property, unique in the collection."
+            "The name of the property, unique in the database."
           ),
           type: z.enum(DatabasePropertyType),
           ...optionFields,
-          relationCollectionId: optionalString().describe(
-            "For a relation: the id of the collection whose rows are related. Defaults to this collection."
+          relationDatabaseId: optionalString().describe(
+            "For a relation: the id of the database whose rows are related. Defaults to this database."
           ),
           twoWayName: optionalString().describe(
-            "For a relation to another collection: also creates the paired relation property with this name in that collection, kept in step with this one."
+            "For a relation to another database: also creates the paired relation property with this name in that database, kept in step with this one."
           ),
         }),
       },
       withTracing("create_database_property", async (input, extra) => {
         try {
           const user = getActorFromContext(extra);
-          const { collection, properties } = await loadDatabase(
-            user,
-            input.collectionId
+          const { database, properties } = await loadDatabaseWithProperties(
+            buildAPIContext(extra),
+            input.databaseId
           );
           const options = await toOptions(user, properties, input);
 
@@ -244,23 +356,26 @@ function propertyTools(server: McpServer, can: (route: string) => boolean) {
             "databaseProperties.create",
             T.DatabasePropertiesCreateSchema,
             {
-              collectionId: collection.id,
+              databaseId: database.id,
               name: input.name,
               type: input.type,
               options:
-                options || input.relationCollectionId
+                options || input.relationDatabaseId
                   ? {
                       ...options,
-                      relationCollectionId: input.relationCollectionId,
+                      relationDatabaseId: input.relationDatabaseId,
                     }
                   : undefined,
               twoWay: input.twoWayName ? { name: input.twoWayName } : undefined,
             }
           );
 
-          const after = await loadDatabase(user, collection.id);
+          const after = await loadDatabaseWithProperties(
+            buildAPIContext(extra),
+            database.id
+          );
           return success({
-            collectionId: collection.id,
+            databaseId: database.id,
             ...describeProperty(
               findProperty(after.properties, res.data.id),
               after.properties
@@ -282,10 +397,10 @@ function propertyTools(server: McpServer, can: (route: string) => boolean) {
       {
         title: "Update database property",
         description:
-          "Renames a property of a database or changes the settings of its type. Only the settings given are changed. The type of a property and the collection of a relation cannot be changed.",
+          "Renames a property of a database or changes the settings of its type. Only the settings given are changed. The type of a property and the database of a relation cannot be changed.",
         annotations: changes,
         inputSchema: z.object({
-          collectionId,
+          databaseId,
           property: propertyRef.describe("The name or id of the property."),
           name: nameSchema.optional().describe("The new name of the property."),
           after: propertyRef
@@ -300,9 +415,9 @@ function propertyTools(server: McpServer, can: (route: string) => boolean) {
       withTracing("update_database_property", async (input, extra) => {
         try {
           const user = getActorFromContext(extra);
-          const { collection, properties } = await loadDatabase(
-            user,
-            input.collectionId
+          const { database, properties } = await loadDatabaseWithProperties(
+            buildAPIContext(extra),
+            input.databaseId
           );
           const property = findProperty(properties, input.property);
 
@@ -332,9 +447,12 @@ function propertyTools(server: McpServer, can: (route: string) => boolean) {
             }
           );
 
-          const after = await loadDatabase(user, collection.id);
+          const after = await loadDatabaseWithProperties(
+            buildAPIContext(extra),
+            database.id
+          );
           return success({
-            collectionId: collection.id,
+            databaseId: database.id,
             ...describeProperty(
               findProperty(after.properties, property.id),
               after.properties
@@ -356,14 +474,16 @@ function propertyTools(server: McpServer, can: (route: string) => boolean) {
           "Deletes a property of a database together with the values every row holds for it. The paired property of a two-way relation is deleted as well. This cannot be undone.",
         annotations: deletes,
         inputSchema: z.object({
-          collectionId,
+          databaseId,
           property: propertyRef.describe("The name or id of the property."),
         }),
       },
       withTracing("delete_database_property", async (input, extra) => {
         try {
-          const user = getActorFromContext(extra);
-          const { properties } = await loadDatabase(user, input.collectionId);
+          const { properties } = await loadDatabaseWithProperties(
+            buildAPIContext(extra),
+            input.databaseId
+          );
           const property = findProperty(properties, input.property);
           await runDatabaseRoute(
             buildAPIContext(extra),
@@ -393,26 +513,26 @@ function viewTools(server: McpServer, can: (route: string) => boolean) {
       {
         title: "List database views",
         description:
-          "Lists the views of the database of a collection with their settings: the layout (table, board, calendar, timeline, list or gallery), saved filters and sorts, grouping and shown properties. The url of a view opens it. To show a view inside a document, write its url alone in a paragraph of the document content: it is stored as an embed of the view.",
+          "Lists the views of a database with their settings: the layout (table, board, calendar, timeline, list or gallery), saved filters and sorts, grouping and shown properties. The url of a view opens it. To show a view inside a document, write its url alone in a paragraph of the document content: it is stored as an embed of the view.",
         annotations: readOnly,
-        inputSchema: z.object({ collectionId }),
+        inputSchema: z.object({ databaseId }),
       },
       withTracing("list_database_views", async (input, extra) => {
         try {
           const user = getActorFromContext(extra);
-          const { collection, propertiesById } = await loadDatabase(
-            user,
-            input.collectionId
+          const { database, propertiesById } = await loadDatabaseWithProperties(
+            buildAPIContext(extra),
+            input.databaseId
           );
           const res = await runDatabaseRoute<{ data: PresentedView[] }>(
             buildAPIContext(extra),
             "databaseViews.list",
             T.DatabaseViewsListSchema,
-            { collectionId: collection.id }
+            { databaseId: database.id }
           );
           return success(
             res.data.map((view) =>
-              presentView(user, collection, view, propertiesById)
+              presentView(user, database, view, propertiesById)
             )
           );
         } catch (message) {
@@ -428,10 +548,10 @@ function viewTools(server: McpServer, can: (route: string) => boolean) {
       {
         title: "Create database view",
         description:
-          "Adds a view to the database of a collection. A board needs groupBy with a select, status or person property. A calendar and a timeline need dateProperty.",
+          "Adds a view to a database. A board needs groupBy with a select, status or person property. A calendar and a timeline need dateProperty.",
         annotations: creates,
         inputSchema: z.object({
-          collectionId,
+          databaseId,
           name: nameSchema.describe("The name of the view."),
           type: z.enum(DatabaseViewType),
           ...viewConfigFields,
@@ -440,24 +560,23 @@ function viewTools(server: McpServer, can: (route: string) => boolean) {
       withTracing("create_database_view", async (input, extra) => {
         try {
           const user = getActorFromContext(extra);
-          const { collection, properties, propertiesById } = await loadDatabase(
-            user,
-            input.collectionId
-          );
+          const { database, properties, propertiesById } =
+            await loadDatabaseWithProperties(
+              buildAPIContext(extra),
+              input.databaseId
+            );
           const res = await runDatabaseRoute<{ data: PresentedView }>(
             buildAPIContext(extra),
             "databaseViews.create",
             T.DatabaseViewsCreateSchema,
             {
-              collectionId: collection.id,
+              databaseId: database.id,
               name: input.name,
               type: input.type,
               config: toViewConfig(properties, input),
             }
           );
-          return success(
-            presentView(user, collection, res.data, propertiesById)
-          );
+          return success(presentView(user, database, res.data, propertiesById));
         } catch (message) {
           return error(message);
         }
@@ -474,7 +593,7 @@ function viewTools(server: McpServer, can: (route: string) => boolean) {
           "Renames a view of a database or changes its settings. Only the settings given are changed; filters, sorts, visibleProperties and calculations each replace the current list when given.",
         annotations: changes,
         inputSchema: z.object({
-          collectionId,
+          databaseId,
           viewId: z.string().describe("The id of the view."),
           name: nameSchema.optional().describe("The new name of the view."),
           afterViewId: z
@@ -490,12 +609,13 @@ function viewTools(server: McpServer, can: (route: string) => boolean) {
       withTracing("update_database_view", async (input, extra) => {
         try {
           const user = getActorFromContext(extra);
-          const { collection, properties, propertiesById } = await loadDatabase(
-            user,
-            input.collectionId
-          );
+          const { database, properties, propertiesById } =
+            await loadDatabaseWithProperties(
+              buildAPIContext(extra),
+              input.databaseId
+            );
           const view = await DatabaseView.findOne({
-            where: { id: input.viewId, collectionId: collection.id },
+            where: { id: input.viewId, databaseId: database.id },
             rejectOnEmpty: true,
           });
           const res = await runDatabaseRoute<{ data: PresentedView }>(
@@ -514,7 +634,7 @@ function viewTools(server: McpServer, can: (route: string) => boolean) {
                           buildAPIContext(extra),
                           "databaseViews.list",
                           T.DatabaseViewsListSchema,
-                          { collectionId: collection.id }
+                          { databaseId: database.id }
                         )
                       ).data,
                       view.id,
@@ -523,9 +643,7 @@ function viewTools(server: McpServer, can: (route: string) => boolean) {
               config: toViewConfig(properties, input, view.config ?? {}),
             }
           );
-          return success(
-            presentView(user, collection, res.data, propertiesById)
-          );
+          return success(presentView(user, database, res.data, propertiesById));
         } catch (message) {
           return error(message);
         }
@@ -542,16 +660,18 @@ function viewTools(server: McpServer, can: (route: string) => boolean) {
           "Deletes a view of a database. The rows and properties are not affected. This cannot be undone.",
         annotations: deletes,
         inputSchema: z.object({
-          collectionId,
+          databaseId,
           viewId: z.string().describe("The id of the view."),
         }),
       },
       withTracing("delete_database_view", async (input, extra) => {
         try {
-          const user = getActorFromContext(extra);
-          const { collection } = await loadDatabase(user, input.collectionId);
+          const { database } = await loadDatabaseWithProperties(
+            buildAPIContext(extra),
+            input.databaseId
+          );
           const view = await DatabaseView.findOne({
-            where: { id: input.viewId, collectionId: collection.id },
+            where: { id: input.viewId, databaseId: database.id },
             rejectOnEmpty: true,
           });
           await runDatabaseRoute(
@@ -582,23 +702,22 @@ function rowTemplateTools(server: McpServer, can: (route: string) => boolean) {
       {
         title: "List database row templates",
         description:
-          'Lists the row templates of the database of a collection. A row template presets the title, icon, property values and content of new rows; pass its id as rowTemplateId to "create_database_row".',
+          'Lists the row templates of a database. A row template presets the title, icon, property values and content of new rows; pass its id as rowTemplateId to "create_database_row".',
         annotations: readOnly,
-        inputSchema: z.object({ collectionId }),
+        inputSchema: z.object({ databaseId }),
       },
       withTracing("list_database_row_templates", async (input, extra) => {
         try {
-          const user = getActorFromContext(extra);
           const ctx = buildAPIContext(extra);
-          const { collection, properties } = await loadDatabase(
-            user,
-            input.collectionId
+          const { database, properties } = await loadDatabaseWithProperties(
+            buildAPIContext(extra),
+            input.databaseId
           );
           const res = await runDatabaseRoute<{ data: PresentedTemplate[] }>(
             ctx,
             "databaseRowTemplates.list",
             T.DatabaseRowTemplatesListSchema,
-            { collectionId: collection.id }
+            { databaseId: database.id }
           );
           return success(await presentTemplates(ctx, res.data, properties));
         } catch (message) {
@@ -613,28 +732,27 @@ function rowTemplateTools(server: McpServer, can: (route: string) => boolean) {
       "create_database_row_template",
       {
         title: "Create database row template",
-        description: "Adds a row template to the database of a collection.",
+        description: "Adds a row template to a database.",
         annotations: creates,
         inputSchema: z.object({
-          collectionId,
+          databaseId,
           name: nameSchema.describe("The name of the template."),
           ...templateFields,
         }),
       },
       withTracing("create_database_row_template", async (input, extra) => {
         try {
-          const user = getActorFromContext(extra);
           const ctx = buildAPIContext(extra);
-          const { collection, properties } = await loadDatabase(
-            user,
-            input.collectionId
+          const { database, properties } = await loadDatabaseWithProperties(
+            buildAPIContext(extra),
+            input.databaseId
           );
           const res = await runDatabaseRoute<{ data: PresentedTemplate }>(
             ctx,
             "databaseRowTemplates.create",
             T.DatabaseRowTemplatesCreateSchema,
             {
-              collectionId: collection.id,
+              databaseId: database.id,
               name: input.name,
               title: input.title,
               icon: input.icon,
@@ -667,7 +785,7 @@ function rowTemplateTools(server: McpServer, can: (route: string) => boolean) {
           "Changes a row template of a database. Only the fields given are changed. Rows that were created from the template are not affected.",
         annotations: changes,
         inputSchema: z.object({
-          collectionId,
+          databaseId,
           rowTemplateId: z.string().describe("The id of the row template."),
           name: nameSchema.optional().describe("The new name of the template."),
           afterRowTemplateId: z
@@ -682,14 +800,13 @@ function rowTemplateTools(server: McpServer, can: (route: string) => boolean) {
       },
       withTracing("update_database_row_template", async (input, extra) => {
         try {
-          const user = getActorFromContext(extra);
           const ctx = buildAPIContext(extra);
-          const { collection, properties } = await loadDatabase(
-            user,
-            input.collectionId
+          const { database, properties } = await loadDatabaseWithProperties(
+            buildAPIContext(extra),
+            input.databaseId
           );
           const existing = await DatabaseRowTemplate.findOne({
-            where: { id: input.rowTemplateId, collectionId: collection.id },
+            where: { id: input.rowTemplateId, databaseId: database.id },
             rejectOnEmpty: true,
           });
           const res = await runDatabaseRoute<{ data: PresentedTemplate }>(
@@ -708,7 +825,7 @@ function rowTemplateTools(server: McpServer, can: (route: string) => boolean) {
                           buildAPIContext(extra),
                           "databaseRowTemplates.list",
                           T.DatabaseRowTemplatesListSchema,
-                          { collectionId: collection.id }
+                          { databaseId: database.id }
                         )
                       ).data,
                       existing.id,
@@ -745,16 +862,18 @@ function rowTemplateTools(server: McpServer, can: (route: string) => boolean) {
           "Deletes a row template of a database. Rows that were created from it are not affected. This cannot be undone.",
         annotations: deletes,
         inputSchema: z.object({
-          collectionId,
+          databaseId,
           rowTemplateId: z.string().describe("The id of the row template."),
         }),
       },
       withTracing("delete_database_row_template", async (input, extra) => {
         try {
-          const user = getActorFromContext(extra);
-          const { collection } = await loadDatabase(user, input.collectionId);
+          const { database } = await loadDatabaseWithProperties(
+            buildAPIContext(extra),
+            input.databaseId
+          );
           const existing = await DatabaseRowTemplate.findOne({
-            where: { id: input.rowTemplateId, collectionId: collection.id },
+            where: { id: input.rowTemplateId, databaseId: database.id },
             rejectOnEmpty: true,
           });
           await runDatabaseRoute(
@@ -787,7 +906,7 @@ function reportTools(server: McpServer) {
         'Calculates over the rows of a database, like the footer of a table: a count, sum, average, median, minimum, maximum, range, or a share of empty or checked values, per property. Rows can be narrowed with filters or a view. Which calculations apply depends on the property type; "count_all" with "title" counts the rows.',
       annotations: readOnly,
       inputSchema: z.object({
-        collectionId,
+        databaseId,
         viewId: optionalString().describe(
           "The id of a view whose saved filters are applied."
         ),
@@ -802,14 +921,14 @@ function reportTools(server: McpServer) {
     },
     withTracing("calculate_database_rows", async (input, extra) => {
       try {
-        const user = getActorFromContext(extra);
-        const { collection, properties, propertiesById } = await loadDatabase(
-          user,
-          input.collectionId
-        );
+        const { database, properties, propertiesById } =
+          await loadDatabaseWithProperties(
+            buildAPIContext(extra),
+            input.databaseId
+          );
         const query = await rowsQuery(
           input,
-          collection,
+          database,
           properties,
           propertiesById
         );
@@ -826,7 +945,7 @@ function reportTools(server: McpServer) {
           "databaseRows.calculate",
           T.DatabaseRowsCalculateSchema,
           {
-            collectionId: collection.id,
+            databaseId: database.id,
             filters: query.filters,
             filterOperator: query.filterOperator,
             calculations: Object.fromEntries(
@@ -860,7 +979,7 @@ function reportTools(server: McpServer) {
         "Returns the rows of a database as CSV text, with the title in the first column and one column per property, values written as they are shown. Rows can be narrowed and ordered with filters and sorts or a view. For large databases the export is cut off, which truncated reports.",
       annotations: readOnly,
       inputSchema: z.object({
-        collectionId,
+        databaseId,
         viewId: optionalString().describe(
           "The id of a view whose saved filters and sorts are applied."
         ),
@@ -878,14 +997,14 @@ function reportTools(server: McpServer) {
     },
     withTracing("export_database_rows", async (input, extra) => {
       try {
-        const user = getActorFromContext(extra);
-        const { collection, properties, propertiesById } = await loadDatabase(
-          user,
-          input.collectionId
-        );
+        const { database, properties, propertiesById } =
+          await loadDatabaseWithProperties(
+            buildAPIContext(extra),
+            input.databaseId
+          );
         const query = await rowsQuery(
           input,
-          collection,
+          database,
           properties,
           propertiesById
         );
@@ -894,7 +1013,7 @@ function reportTools(server: McpServer) {
           "databaseRows.export",
           T.DatabaseRowsExportSchema,
           {
-            collectionId: collection.id,
+            databaseId: database.id,
             ...query,
             propertyIds: input.properties?.map(
               (name) => findProperty(properties, name).id
@@ -920,6 +1039,7 @@ function reportTools(server: McpServer) {
 export function databaseManageTools(server: McpServer, scopes: string[]) {
   const can = (route: string) => AuthenticationHelper.canAccess(route, scopes);
 
+  databaseTools(server, can);
   propertyTools(server, can);
   viewTools(server, can);
   rowTemplateTools(server, can);

@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { CollectionPermission, DatabasePropertyType } from "@shared/types";
-import { buildCollection, buildDocument } from "@server/test/factories";
+import {
+  buildCollection,
+  buildDatabaseDocument,
+  buildDocument,
+} from "@server/test/factories";
 import { buildOAuthUser, callMcpTool } from "@server/test/McpHelper";
 import { getTestServer } from "@server/test/support";
 
@@ -14,10 +18,11 @@ type Row = {
 };
 
 /**
- * Creates a collection with a set of properties, owned by an admin who has
- * an access token for MCP.
+ * Creates a database with a set of properties, owned by an admin who has an
+ * access token for MCP.
  *
- * @returns the admin, the token, the collection and the created properties.
+ * @returns the admin, the token, the collection, the document of the database
+ * and the created properties.
  */
 async function buildDatabase() {
   const { user, accessToken } = await buildOAuthUser({ role: "admin" });
@@ -25,9 +30,14 @@ async function buildDatabase() {
     teamId: user.teamId,
     userId: user.id,
   });
+  const database = await buildDatabaseDocument({
+    teamId: user.teamId,
+    userId: user.id,
+    collectionId: collection.id,
+  });
   const create = async (body: Record<string, unknown>) => {
     const res = await server.post("/api/databaseProperties.create", user, {
-      body: { collectionId: collection.id, ...body },
+      body: { databaseId: database.id, ...body },
     });
     expect(res.status).toEqual(200);
     return (await res.json()).data as { id: string };
@@ -66,6 +76,7 @@ async function buildDatabase() {
     user,
     accessToken,
     collection,
+    database,
     properties: { status, points, due, owner, blocks, double },
   };
 }
@@ -85,20 +96,20 @@ function parse<T>(res: Awaited<ReturnType<typeof callMcpTool>>): T {
  * Creates a row through the tool.
  *
  * @param accessToken the token of the user who creates the row.
- * @param collectionId the collection to create the row in.
+ * @param databaseId the database to create the row in.
  * @param title the title of the row.
  * @param values the values of the row by property name.
  * @returns the created row.
  */
 async function createRow(
   accessToken: string,
-  collectionId: string,
+  databaseId: string,
   title: string,
   values: Record<string, unknown>
 ) {
   return parse<Row>(
     await callMcpTool(server, accessToken, "create_database_row", {
-      collectionId,
+      databaseId,
       title,
       values,
     })
@@ -107,7 +118,7 @@ async function createRow(
 
 describe("database tools", () => {
   it("list_database_properties returns properties and views", async () => {
-    const { accessToken, collection } = await buildDatabase();
+    const { accessToken, database } = await buildDatabase();
 
     const data = parse<{
       properties: {
@@ -119,7 +130,7 @@ describe("database tools", () => {
       views: { id: string; type: string }[];
     }>(
       await callMcpTool(server, accessToken, "list_database_properties", {
-        collectionId: collection.id,
+        databaseId: database.id,
       })
     );
 
@@ -141,10 +152,10 @@ describe("database tools", () => {
   });
 
   it("create_database_row stores values given by name", async () => {
-    const { user, accessToken, collection } = await buildDatabase();
-    const other = await createRow(accessToken, collection.id, "Other", {});
+    const { user, accessToken, database } = await buildDatabase();
+    const other = await createRow(accessToken, database.id, "Other", {});
 
-    const row = await createRow(accessToken, collection.id, "First", {
+    const row = await createRow(accessToken, database.id, "First", {
       status: "done",
       Points: 3,
       Due: "2026-03-01 → 2026-03-05",
@@ -163,13 +174,13 @@ describe("database tools", () => {
   });
 
   it("create_database_row rejects unknown properties and choices", async () => {
-    const { accessToken, collection } = await buildDatabase();
+    const { accessToken, database } = await buildDatabase();
 
     const unknown = await callMcpTool(
       server,
       accessToken,
       "create_database_row",
-      { collectionId: collection.id, title: "Row", values: { Nope: "x" } }
+      { databaseId: database.id, title: "Row", values: { Nope: "x" } }
     );
     expect(unknown?.result?.isError).toBe(true);
 
@@ -177,7 +188,7 @@ describe("database tools", () => {
       server,
       accessToken,
       "create_database_row",
-      { collectionId: collection.id, title: "Row", values: { Status: "Later" } }
+      { databaseId: database.id, title: "Row", values: { Status: "Later" } }
     );
     expect(choice?.result?.isError).toBe(true);
     expect(choice?.result?.content?.[0]?.text).toContain("Todo");
@@ -186,36 +197,36 @@ describe("database tools", () => {
       server,
       accessToken,
       "create_database_row",
-      { collectionId: collection.id, title: "Row", values: { Double: 4 } }
+      { databaseId: database.id, title: "Row", values: { Double: 4 } }
     );
     expect(computed?.result?.isError).toBe(true);
 
     const rows = parse<{ total: number }>(
       await callMcpTool(server, accessToken, "query_database_rows", {
-        collectionId: collection.id,
+        databaseId: database.id,
       })
     );
     expect(rows.total).toEqual(0);
   });
 
   it("query_database_rows filters and sorts by property name", async () => {
-    const { accessToken, collection } = await buildDatabase();
-    await createRow(accessToken, collection.id, "A", {
+    const { accessToken, database } = await buildDatabase();
+    await createRow(accessToken, database.id, "A", {
       Status: "Todo",
       Points: 5,
     });
-    await createRow(accessToken, collection.id, "B", {
+    await createRow(accessToken, database.id, "B", {
       Status: "Done",
       Points: 1,
     });
-    await createRow(accessToken, collection.id, "C", {
+    await createRow(accessToken, database.id, "C", {
       Status: "Todo",
       Points: 2,
     });
 
     const filtered = parse<{ total: number; rows: Row[] }>(
       await callMcpTool(server, accessToken, "query_database_rows", {
-        collectionId: collection.id,
+        databaseId: database.id,
         filters: [{ property: "Status", operator: "is", value: "Todo" }],
         sorts: [{ property: "Points", direction: "asc" }],
       })
@@ -226,7 +237,7 @@ describe("database tools", () => {
 
     const byTitle = parse<{ rows: Row[] }>(
       await callMcpTool(server, accessToken, "query_database_rows", {
-        collectionId: collection.id,
+        databaseId: database.id,
         filters: [{ property: "title", operator: "contains", value: "B" }],
       })
     );
@@ -234,7 +245,7 @@ describe("database tools", () => {
 
     const paged = parse<{ total: number; rows: Row[] }>(
       await callMcpTool(server, accessToken, "query_database_rows", {
-        collectionId: collection.id,
+        databaseId: database.id,
         sorts: [{ property: "title", direction: "desc" }],
         limit: 1,
         offset: 1,
@@ -245,8 +256,8 @@ describe("database tools", () => {
   });
 
   it("update_database_row sets and clears values", async () => {
-    const { accessToken, collection } = await buildDatabase();
-    const row = await createRow(accessToken, collection.id, "Row", {
+    const { accessToken, database } = await buildDatabase();
+    const row = await createRow(accessToken, database.id, "Row", {
       Status: "Todo",
       Points: 2,
     });
@@ -270,8 +281,8 @@ describe("database tools", () => {
   });
 
   it("does not let a reader write or an outsider read", async () => {
-    const { user, accessToken, collection } = await buildDatabase();
-    const row = await createRow(accessToken, collection.id, "Row", {});
+    const { user, accessToken, collection, database } = await buildDatabase();
+    const row = await createRow(accessToken, database.id, "Row", {});
 
     const priv = await buildCollection({
       teamId: user.teamId,
@@ -284,13 +295,18 @@ describe("database tools", () => {
       userId: user.id,
       collectionId: priv.id,
     });
+    const secretDatabase = await buildDatabaseDocument({
+      teamId: user.teamId,
+      userId: user.id,
+      collectionId: priv.id,
+    });
 
     const member = await buildOAuthUser({ teamId: user.teamId });
     const outside = await callMcpTool(
       server,
       member.accessToken,
       "query_database_rows",
-      { collectionId: priv.id }
+      { databaseId: secretDatabase.id }
     );
     expect(outside?.result?.isError).toBe(true);
     const outsideRow = await callMcpTool(
@@ -314,7 +330,7 @@ describe("database tools", () => {
       server,
       member.accessToken,
       "create_database_row",
-      { collectionId: collection.id, title: "No" }
+      { databaseId: database.id, title: "No" }
     );
     expect(create?.result?.isError).toBe(true);
 
@@ -324,5 +340,50 @@ describe("database tools", () => {
       })
     );
     expect(read.title).toEqual("Row");
+  });
+
+  it("treats sub-items as rows and rows of a nested database as separate", async () => {
+    const { user, accessToken, collection, database } = await buildDatabase();
+    const parent = await createRow(accessToken, database.id, "Parent", {});
+    const child = parse<Row & { databaseId: string; parentDocumentId: string }>(
+      await callMcpTool(server, accessToken, "create_database_row", {
+        databaseId: database.id,
+        title: "Child",
+        parentDocumentId: parent.id,
+      })
+    );
+    expect(child.databaseId).toEqual(database.id);
+    expect(child.parentDocumentId).toEqual(parent.id);
+
+    // A database nested under a row is not a row of the outer database.
+    const inner = await buildDatabaseDocument({
+      teamId: user.teamId,
+      userId: user.id,
+      collectionId: collection.id,
+      parentDocumentId: parent.id,
+    });
+    const innerRow = await createRow(accessToken, inner.id, "Inner", {});
+    const read = parse<Row & { databaseId: string }>(
+      await callMcpTool(server, accessToken, "get_database_row", {
+        documentId: innerRow.id,
+      })
+    );
+    expect(read.databaseId).toEqual(inner.id);
+
+    const rows = parse<{ total: number; rows: Row[] }>(
+      await callMcpTool(server, accessToken, "query_database_rows", {
+        databaseId: database.id,
+      })
+    );
+    expect(rows.rows.map((row) => row.title).sort()).toEqual([
+      "Child",
+      "Parent",
+    ]);
+
+    // A database document is not a row.
+    const notRow = await callMcpTool(server, accessToken, "get_database_row", {
+      documentId: inner.id,
+    });
+    expect(notRow?.result?.isError).toBe(true);
   });
 });

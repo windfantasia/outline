@@ -1,7 +1,7 @@
 import { findNodes, parser, serializer } from "../../test/editor";
 
 const url =
-  "https://app.outline.dev/collection/tasks-4qKaY2jQxk/database?view=4f8d7a0e-7c1a-4f0b-9a55-0f6a3c1d2e3f";
+  "https://app.outline.dev/doc/tasks-4qKaY2jQxk?view=4f8d7a0e-7c1a-4f0b-9a55-0f6a3c1d2e3f";
 
 it("reads a paragraph that only links to a database view as an embed", () => {
   const ast = parser.parse(`Before\n\n[${url}](${url})\n\nAfter`);
@@ -49,6 +49,35 @@ it("leaves a link in a list as a link", () => {
 it("leaves links to other pages as links", () => {
   const other = "https://app.outline.dev/collection/tasks-4qKaY2jQxk";
   const ast = parser.parse(`[${other}](${other})`);
+
+  expect(findNodes(ast?.toJSON(), "embed")).toHaveLength(0);
+});
+
+it("leaves a link to a document without a view as a link", () => {
+  const other = "https://app.outline.dev/doc/tasks-4qKaY2jQxk";
+  const ast = parser.parse(`[${other}](${other})`);
+
+  expect(findNodes(ast?.toJSON(), "embed")).toHaveLength(0);
+});
+
+it("leaves a link to a document with a view that is not an id as a link", () => {
+  const other = "https://app.outline.dev/doc/tasks-4qKaY2jQxk?view=table";
+  const ast = parser.parse(`[${other}](${other})`);
+
+  expect(findNodes(ast?.toJSON(), "embed")).toHaveLength(0);
+});
+
+it("reads a view address that has other query parameters as an embed", () => {
+  const other = `${url}&q=a`;
+  const ast = parser.parse(`[${other}](${other})`);
+
+  expect(findNodes(ast?.toJSON(), "embed")).toHaveLength(1);
+});
+
+it("leaves the former address of a view as a link", () => {
+  const old =
+    "https://app.outline.dev/collection/tasks-4qKaY2jQxk/database?view=4f8d7a0e-7c1a-4f0b-9a55-0f6a3c1d2e3f";
+  const ast = parser.parse(`[${old}](${old})`);
 
   expect(findNodes(ast?.toJSON(), "embed")).toHaveLength(0);
 });

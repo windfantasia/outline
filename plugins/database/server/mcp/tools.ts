@@ -33,7 +33,6 @@ import {
 } from "@server/mcp/util";
 import {
   Attachment,
-  Collection,
   Document,
   DocumentPropertyValue,
   User,
@@ -55,6 +54,8 @@ import {
 } from "../api/schema";
 import propertyValuesWriter from "../commands/propertyValuesWriter";
 import rowCreator, { assignRowNumbers } from "../commands/rowCreator";
+import { loadDatabase } from "../helpers/databaseAccess";
+import { databaseIdOf } from "../helpers/databaseScope";
 import { loadFormulaValues } from "../helpers/formulaValues";
 import { loadRelatedDocuments } from "../helpers/relatedDocuments";
 import { loadRollupValues } from "../helpers/rollupValues";
@@ -83,6 +84,26 @@ export const valuesSchema = z
     'The values to set, keyed by property name or id. Text, URL, email and phone take a string. Number takes a number. Checkbox takes true or false. Select and status take the name of a choice, multi-select a list of names. Date takes "YYYY-MM-DD", or "YYYY-MM-DD → YYYY-MM-DD" for a period. Person takes a list of user names or emails. Relation takes a list of document ids of the related rows. File takes a list of ids of attachments of the document of the row, so it can only be set on an existing row. null clears the value. Rollups, formulas, ids and created or updated properties cannot be set.'
   );
 
+/** The id of a database as tools take it. */
+export const databaseIdSchema = z
+  .string()
+  .describe("The id of the database, which is the id of its document.");
+
+/**
+ * Finds the database a row belongs to.
+ *
+ * @param document the document that is a row.
+ * @returns the id of the database.
+ * @throws ValidationError if the document is not a row of a database.
+ */
+async function databaseIdOfRow(document: Document): Promise<string> {
+  const databaseId = await databaseIdOf(document.id);
+  if (!databaseId) {
+    throw ValidationError("The document is not a row of a database");
+  }
+  return databaseId;
+}
+
 /** A row as a tool returns it. */
 type PresentedRow = {
   id: string;
@@ -97,7 +118,7 @@ type PresentedRow = {
 /**
  * Finds a property by its id or by its name, ignoring case.
  *
- * @param properties the properties of the collection.
+ * @param properties the properties of the database.
  * @param key the id or the name of the property.
  * @returns the property.
  * @throws ValidationError if no property matches.
@@ -135,7 +156,7 @@ export function presentProperty(property: DatabaseProperty) {
     type: property.type,
     ...(choices && { choices: choices.map((choice) => choice.name) }),
     ...(property.type === DatabasePropertyType.Relation && {
-      relatedCollectionId: DatabasePropertyHelper.relationTarget(property),
+      relatedDatabaseId: DatabasePropertyHelper.relationTarget(property),
     }),
     canSet: !DatabasePropertyHelper.isComputed(property.type),
   };
@@ -148,7 +169,7 @@ export function presentProperty(property: DatabaseProperty) {
  * named.
  *
  * @param ctx the context with the user the rows are read for.
- * @param properties the properties of the collection of the rows.
+ * @param properties the properties of the database of the rows.
  * @param documents the rows to present.
  * @returns the rows in the order they were given.
  */
@@ -285,7 +306,7 @@ export async function presentRows(
  * the values that are stored, by property id.
  *
  * @param ctx the context with the user who writes.
- * @param properties the properties of the collection.
+ * @param properties the properties of the database.
  * @param input the values by property name or id.
  * @returns the values by property id, null for a value to clear.
  * @throws ValidationError if a property does not exist, cannot be set, or a
@@ -417,21 +438,17 @@ export async function parseValues(
  * and that the properties do not have yet, as choices of those properties.
  *
  * @param ctx the context with the user, who must be able to change the
- * properties of the collection.
- * @param collectionId the id of the collection.
+ * properties of the database.
+ * @param databaseId the id of the database.
  * @param rows the rows that are about to be created.
  */
 async function addMissingChoices(
   ctx: Context,
-  collectionId: string,
+  databaseId: string,
   rows: { values?: Record<string, z.infer<typeof inputValue>> }[]
 ) {
-  const { user } = ctx.auth;
-  const collection = await Collection.findByPk(collectionId, {
-    userId: user.id,
-  });
-  authorize(user, "read", collection);
-  const { properties } = await loadRowsContext(collection);
+  const database = await loadDatabase(ctx, databaseId, "read");
+  const { properties } = await loadRowsContext(database.id);
 
   const missing = new Map<string, Map<string, string>>();
   for (const row of rows) {
@@ -562,7 +579,7 @@ export type FilterInput =
  * Converts the filters of a tool call, which name properties and choices, to
  * the filters rows are queried with.
  *
- * @param properties the properties of the collection.
+ * @param properties the properties of the database.
  * @param filters the filters as the tool received them.
  * @returns the filters by property id or document field.
  */
@@ -619,7 +636,7 @@ export function toFilters(
  * Converts the sorts of a tool call, which name properties, to the sorts rows
  * are queried with.
  *
- * @param properties the properties of the collection.
+ * @param properties the properties of the database.
  * @param sorts the sorts as the tool received them.
  * @returns the sorts by property id or document field.
  */
@@ -656,7 +673,7 @@ export function databaseRowTools(server: McpServer, scopes: string[]) {
       {
         title: "Query database rows",
         description:
-          'Lists the rows of the database of a collection with their property values, optionally filtered and sorted. Values are returned by property name, as they are shown: names of choices and people, and related rows with their id and title. Pass viewId to use the filters and sorts saved on a view. Filters given here replace those of the view. Properties are named by name or id; the document fields "title", "createdAt", "updatedAt" and "createdById" can be used as well.',
+          'Lists the rows of a database with their property values, optionally filtered and sorted. Values are returned by property name, as they are shown: names of choices and people, and related rows with their id and title. Pass viewId to use the filters and sorts saved on a view. Filters given here replace those of the view. Properties are named by name or id; the document fields "title", "createdAt", "updatedAt" and "createdById" can be used as well.',
         annotations: {
           destructiveHint: false,
           idempotentHint: true,
@@ -664,7 +681,7 @@ export function databaseRowTools(server: McpServer, scopes: string[]) {
           readOnlyHint: true,
         },
         inputSchema: z.object({
-          collectionId: z.string().describe("The id of the collection."),
+          databaseId: databaseIdSchema,
           viewId: optionalString().describe(
             "The id of a view whose saved filters and sorts are applied."
           ),
@@ -690,18 +707,14 @@ export function databaseRowTools(server: McpServer, scopes: string[]) {
       },
       withTracing("query_database_rows", async (input, extra) => {
         try {
-          const user = getActorFromContext(extra);
           const ctx = buildAPIContext(extra);
-          const collection = await Collection.findByPk(input.collectionId, {
-            userId: user.id,
-          });
-          authorize(user, "readDocument", collection);
+          const database = await loadDatabase(ctx, input.databaseId, "read");
 
-          const context = await loadRowsContext(collection, input.viewId);
+          const context = await loadRowsContext(database.id, input.viewId);
           const { properties, propertiesById, view } = context;
 
           const where = buildRowsWhere(
-            collection,
+            database.id,
             {
               filters: input.filters
                 ? toFilters(properties, input.filters)
@@ -749,7 +762,7 @@ export function databaseRowTools(server: McpServer, scopes: string[]) {
       {
         title: "Get database row",
         description:
-          'Reads the property values of one row of a database, which is a document in a collection. Values are returned by property name, as they are shown. Use the "fetch" tool to read the content of the document.',
+          'Reads the property values of one row of a database, which is a document nested under the document of the database. Values are returned by property name, as they are shown. Use the "fetch" tool to read the content of the document.',
         annotations: {
           destructiveHint: false,
           idempotentHint: true,
@@ -771,18 +784,10 @@ export function databaseRowTools(server: McpServer, scopes: string[]) {
           });
           authorize(user, "read", document);
 
-          const collection = document.collectionId
-            ? await Collection.findByPk(document.collectionId, {
-                userId: user.id,
-              })
-            : null;
-          if (!collection) {
-            throw ValidationError("The document is not in a collection");
-          }
-
-          const { properties } = await loadRowsContext(collection);
+          const databaseId = await databaseIdOfRow(document);
+          const { properties } = await loadRowsContext(databaseId);
           const [row] = await presentRows(ctx, properties, [document]);
-          return success({ collectionId: collection.id, ...row });
+          return success({ databaseId, ...row });
         } catch (message) {
           return error(message);
         }
@@ -796,7 +801,7 @@ export function databaseRowTools(server: McpServer, scopes: string[]) {
       {
         title: "Create database row",
         description:
-          'Creates a row in the database of a collection: a published document with property values. Use "list_database_properties" first to learn the property names and choices. Use "update_document" afterwards to write content into the row. A row template is only applied when rowTemplateId is given, also when the collection has a default template.',
+          'Creates a row in a database: a published document nested under the document of the database, with property values. Use "list_database_properties" first to learn the property names and choices. Use "update_document" afterwards to write content into the row. A row template is only applied when rowTemplateId is given, also when the database has a default template.',
         annotations: {
           destructiveHint: false,
           idempotentHint: false,
@@ -804,7 +809,7 @@ export function databaseRowTools(server: McpServer, scopes: string[]) {
           readOnlyHint: false,
         },
         inputSchema: z.object({
-          collectionId: z.string().describe("The id of the collection."),
+          databaseId: databaseIdSchema,
           title: z
             .string()
             .max(DatabaseValidation.maxTextLength)
@@ -812,7 +817,7 @@ export function databaseRowTools(server: McpServer, scopes: string[]) {
             .describe("The title of the row."),
           values: valuesSchema.optional(),
           parentDocumentId: optionalString().describe(
-            "The id of a row of the same collection to create this row under, as a sub-item."
+            "The id of a row of the same database to create this row under, as a sub-item. Defaults to the database, which makes a top-level row."
           ),
           rowTemplateId: optionalString().describe(
             'The id of a row template to start from, see "list_database_row_templates". Values given here win over those of the template.'
@@ -823,16 +828,13 @@ export function databaseRowTools(server: McpServer, scopes: string[]) {
         try {
           const user = getActorFromContext(extra);
           const ctx = buildAPIContext(extra);
-          const collection = await Collection.findByPk(input.collectionId, {
-            userId: user.id,
-          });
-          authorize(user, "readDocument", collection);
+          const database = await loadDatabase(ctx, input.databaseId, "read");
 
-          const { properties } = await loadRowsContext(collection);
+          const { properties } = await loadRowsContext(database.id);
           const res = await runDatabaseRoute<{
             data: { document: { id: string } };
           }>(ctx, "databaseRows.create", DatabaseRowsCreateSchema, {
-            collectionId: collection.id,
+            databaseId: database.id,
             title: input.title,
             parentDocumentId: input.parentDocumentId,
             rowTemplateId: input.rowTemplateId,
@@ -844,7 +846,7 @@ export function databaseRowTools(server: McpServer, scopes: string[]) {
             rejectOnEmpty: true,
           });
           const [row] = await presentRows(ctx, properties, [document]);
-          return success({ collectionId: collection.id, ...row });
+          return success({ databaseId: database.id, ...row });
         } catch (message) {
           return error(message);
         }
@@ -855,7 +857,7 @@ export function databaseRowTools(server: McpServer, scopes: string[]) {
       "create_database_rows",
       {
         title: "Create database rows",
-        description: `Creates several rows in the database of a collection at once, up to ${DatabaseValidation.maxImportBatch} per call. Either every row is created or none. Use this to import a table or a CSV file: create the properties first, then pass each line as a row.`,
+        description: `Creates several rows in a database at once, up to ${DatabaseValidation.maxImportBatch} per call. Either every row is created or none. Use this to import a table or a CSV file: create the properties first, then pass each line as a row.`,
         annotations: {
           destructiveHint: false,
           idempotentHint: false,
@@ -863,7 +865,7 @@ export function databaseRowTools(server: McpServer, scopes: string[]) {
           readOnlyHint: false,
         },
         inputSchema: z.object({
-          collectionId: z.string().describe("The id of the collection."),
+          databaseId: databaseIdSchema,
           rows: z
             .array(
               z.object({
@@ -891,27 +893,34 @@ export function databaseRowTools(server: McpServer, scopes: string[]) {
           if (input.createMissingChoices) {
             await addMissingChoices(
               buildAPIContext(extra),
-              input.collectionId,
+              input.databaseId,
               input.rows
             );
           }
           const created = await sequelize.transaction(async (transaction) => {
             ctx.transaction = transaction;
 
+            const database = await loadDatabase(ctx, input.databaseId, "read");
+            if (!database.collectionId) {
+              throw ValidationError("The database must be in a collection");
+            }
             const { collection } = await authorizeDocumentCreate(ctx, {
-              collectionId: input.collectionId,
+              collectionId: database.collectionId,
+              parentDocumentId: database.id,
             });
-            if (!collection || collection.id !== input.collectionId) {
-              throw ValidationError("collectionId must refer to a collection");
+            if (!collection) {
+              throw ValidationError("The database must be in a collection");
             }
 
-            const { properties } = await loadRowsContext(collection);
+            const { properties } = await loadRowsContext(database.id);
             const documents: Document[] = [];
             for (const [position, row] of input.rows.entries()) {
               try {
                 const { document } = await rowCreator(ctx, {
+                  databaseId: database.id,
                   collection,
                   title: row.title,
+                  parentDocumentId: database.id,
                   values: await parseValues(ctx, properties, row.values ?? {}),
                   assignNumbers: false,
                 });
@@ -925,15 +934,15 @@ export function databaseRowTools(server: McpServer, scopes: string[]) {
                 throw err;
               }
             }
-            await assignRowNumbers(ctx, collection);
-            return { collection, documents };
+            await assignRowNumbers(ctx, database.id);
+            return { databaseId: database.id, documents };
           });
 
           // Read with a context that is not bound to the finished transaction.
           const fresh = buildAPIContext(extra);
-          const { properties } = await loadRowsContext(created.collection);
+          const { properties } = await loadRowsContext(created.databaseId);
           return success({
-            collectionId: created.collection.id,
+            databaseId: created.databaseId,
             created: created.documents.length,
             rows: await presentRows(fresh, properties, created.documents),
           });
@@ -950,7 +959,7 @@ export function databaseRowTools(server: McpServer, scopes: string[]) {
       {
         title: "Update database row",
         description:
-          'Sets property values of a row of a database, which is a document in a collection. Only the properties given are changed, null clears a value. Use "update_document" to change the title or the content.',
+          'Sets property values of a row of a database, which is a document nested under the document of the database. Only the properties given are changed, null clears a value. Use "update_document" to change the title or the content.',
         annotations: {
           destructiveHint: true,
           idempotentHint: true,
@@ -973,16 +982,8 @@ export function databaseRowTools(server: McpServer, scopes: string[]) {
           });
           authorize(user, "update", document);
 
-          const collection = document.collectionId
-            ? await Collection.findByPk(document.collectionId, {
-                userId: user.id,
-              })
-            : null;
-          if (!collection) {
-            throw ValidationError("The document is not in a collection");
-          }
-
-          const { properties } = await loadRowsContext(collection);
+          const databaseId = await databaseIdOfRow(document);
+          const { properties } = await loadRowsContext(databaseId);
           const values = await parseValues(ctx, properties, input.values);
           await sequelize.transaction(async (transaction) => {
             ctx.transaction = transaction;
@@ -993,7 +994,7 @@ export function databaseRowTools(server: McpServer, scopes: string[]) {
           const [row] = await presentRows(buildAPIContext(extra), properties, [
             document,
           ]);
-          return success({ collectionId: collection.id, ...row });
+          return success({ databaseId, ...row });
         } catch (message) {
           return error(message);
         }
