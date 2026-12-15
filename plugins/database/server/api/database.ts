@@ -83,6 +83,7 @@ import {
   buildDateCondition,
   buildFilterConditions,
   buildOrder,
+  buildSearchCondition,
   parseRange,
   skipMissingProperties,
 } from "../helpers/rowQuery";
@@ -239,15 +240,17 @@ async function assertNameAvailable(
 }
 
 /**
- * Presents a database: its document, views and properties.
+ * Presents a database: its document, description, views and properties.
  *
  * @param document the document of the database.
+ * @param description the description of the database.
  * @param views the views of the database.
  * @param properties the properties of the database.
  * @returns the public representation of the database.
  */
 function presentDatabase(
   document: Document,
+  description: string | null,
   views: DatabaseView[],
   properties: DatabaseProperty[]
 ) {
@@ -259,6 +262,7 @@ function presentDatabase(
     title: document.title,
     icon: document.icon,
     url: document.path,
+    description,
     views: views.map(presentDatabaseView),
     properties: properties.map(presentDatabaseProperty),
   };
@@ -416,7 +420,7 @@ router.post(
       transaction
     );
     ctx.body = {
-      data: presentDatabase(document, views, properties),
+      data: presentDatabase(document, null, views, properties),
       policies: presentPolicies(user, [document]),
     };
   }
@@ -431,10 +435,47 @@ router.post(
     const { user } = ctx.auth;
 
     const document = await loadDatabase(ctx, id, "read");
-    const { views, properties } = await loadViewsAndProperties(document.id);
+    const [database, { views, properties }] = await Promise.all([
+      Database.findOne({
+        attributes: ["documentId", "description"],
+        where: { documentId: document.id, teamId: user.teamId },
+        rejectOnEmpty: true,
+      }),
+      loadViewsAndProperties(document.id),
+    ]);
 
     ctx.body = {
-      data: presentDatabase(document, views, properties),
+      data: presentDatabase(document, database.description, views, properties),
+      policies: presentPolicies(user, [document]),
+    };
+  }
+);
+
+router.post(
+  "databases.update",
+  auth(),
+  validate(T.DatabasesUpdateSchema),
+  transaction(),
+  async (ctx: Context<T.DatabasesUpdateReq>) => {
+    const { id, description } = ctx.input.body;
+    const { user } = ctx.auth;
+    const { transaction } = ctx;
+
+    const document = await loadDatabase(ctx, id, "update");
+    const database = await Database.findOne({
+      where: { documentId: document.id, teamId: user.teamId },
+      lock: { level: transaction.LOCK.UPDATE, of: Database },
+      rejectOnEmpty: true,
+      transaction,
+    });
+    await database.updateWithCtx(ctx, { description });
+
+    const { views, properties } = await loadViewsAndProperties(
+      document.id,
+      transaction
+    );
+    ctx.body = {
+      data: presentDatabase(document, database.description, views, properties),
       policies: presentPolicies(user, [document]),
     };
   }
@@ -451,6 +492,7 @@ router.post(
   async (ctx: Context<T.DatabasesListReq>) => {
     const { collectionId } = ctx.input.body;
     const { user } = ctx.auth;
+    const { transaction } = ctx;
 
     // Only the documents the user can read are found, in the collections
     // they can access.
@@ -481,6 +523,36 @@ router.post(
       ],
     });
 
+    // The descriptions and views of all databases are loaded at once rather
+    // than for each database.
+    const ids = documents.map((document) => document.id);
+    const [databases, views] = ids.length
+      ? await Promise.all([
+          Database.findAll({
+            attributes: ["documentId", "description"],
+            where: { documentId: ids, teamId: user.teamId },
+            transaction,
+          }),
+          DatabaseView.findAll({
+            where: { databaseId: ids },
+            order: indexOrder("database_view"),
+            transaction,
+          }),
+        ])
+      : [[], []];
+    const descriptions = new Map(
+      databases.map((database) => [database.documentId, database.description])
+    );
+    const viewsByDatabase = new Map<string, DatabaseView[]>();
+    for (const view of views) {
+      const list = viewsByDatabase.get(view.databaseId);
+      if (list) {
+        list.push(view);
+      } else {
+        viewsByDatabase.set(view.databaseId, [view]);
+      }
+    }
+
     ctx.body = {
       data: documents.map((document) => ({
         id: document.id,
@@ -489,6 +561,10 @@ router.post(
         title: document.title,
         icon: document.icon,
         url: document.path,
+        description: descriptions.get(document.id) ?? null,
+        views: (viewsByDatabase.get(document.id) ?? []).map(
+          presentDatabaseView
+        ),
       })),
     };
   }
@@ -1374,21 +1450,28 @@ export async function loadRowsContext(databaseId: string, viewId?: string) {
  * preview changes before they are saved. A saved condition may refer to a
  * property that was deleted since, those are skipped.
  *
+ * A search query narrows the rows further, in addition to the filters.
+ *
  * @param databaseId the database that holds the rows.
- * @param body the filters sent with the request.
+ * @param body the filters and the search query sent with the request.
  * @param context the properties and the saved view of the request.
  * @returns the condition to find the documents with.
  */
 export function buildRowsWhere(
   databaseId: string,
-  body: { filters?: DatabaseFilterItem[]; filterOperator?: "and" | "or" },
+  body: {
+    filters?: DatabaseFilterItem[];
+    filterOperator?: "and" | "or";
+    query?: string;
+  },
   context: Awaited<ReturnType<typeof loadRowsContext>>
 ): RowsWhere {
-  const { propertiesById, view } = context;
+  const { properties, propertiesById, view } = context;
   const filters =
     body.filters ??
     skipMissingProperties(view?.config.filters ?? [], propertiesById);
   const operator = body.filterOperator ?? view?.config.filterOperator ?? "and";
+  const search = buildSearchCondition(body.query, properties);
 
   return {
     [Op.and]: [
@@ -1401,6 +1484,7 @@ export function buildRowsWhere(
         sourceMetadata: { trial: { [Op.is]: null } },
       },
       ...buildFilterConditions(filters, propertiesById, operator),
+      ...(search ? [search] : []),
     ],
   };
 }

@@ -8,6 +8,7 @@ import styled, { useTheme } from "styled-components";
 import { s } from "@shared/styles";
 import {
   DatabasePropertyType,
+  DatabaseViewType,
   type DatabaseDateValue,
   type DatabasePropertyValue,
 } from "@shared/types";
@@ -17,6 +18,7 @@ import { InputSelect } from "~/components/InputSelect";
 import useMobile from "~/hooks/useMobile";
 import usePolicy from "~/hooks/usePolicy";
 import useStores from "~/hooks/useStores";
+import type { DatabaseProperty } from "~/stores/DatabaseStore";
 import { CalendarNoDate } from "./CalendarNoDate";
 import { daysOf, shiftDays, toDay } from "./calendarDates";
 import {
@@ -51,6 +53,8 @@ import {
 } from "./timelineDependencies";
 import { PeekLink } from "./PeekLink";
 import { isSelfRelation } from "./rollup";
+import { RowValues } from "./RowValues";
+import { timelineTableProperties, viewProperties } from "./viewProperties";
 import { TimelineGroupHeader } from "./TimelineGroupHeader";
 import {
   layoutTimeline,
@@ -120,6 +124,28 @@ const TimelineView = observer(function TimelineView_({
   };
   const zoom = zoomOf(settings.zoom);
   const showTable = settings.showTable !== false;
+  const barProperties = useMemo(
+    () =>
+      viewProperties(
+        properties,
+        DatabaseViewType.Timeline,
+        view.config.visiblePropertyIds
+      ),
+    [properties, view.config.visiblePropertyIds]
+  );
+  const tableProperties = useMemo(
+    () => timelineTableProperties(properties, settings.tablePropertyIds),
+    [properties, settings.tablePropertyIds]
+  );
+  // One list per column, so that the cells of rows get stable props.
+  const tableCells = useMemo(
+    () =>
+      tableProperties.map((property) => ({
+        id: property.id,
+        list: [property],
+      })),
+    [tableProperties]
+  );
 
   const dates = properties.filter(
     (property) => property.type === DatabasePropertyType.Date
@@ -673,51 +699,95 @@ const TimelineView = observer(function TimelineView_({
     <>
       <Frame>
         {showTable && (
-          <Titles>
-            {lines.map((line, index) => {
-              switch (line.kind) {
-                case "header":
-                  return (
-                    <TitleCell key={`header-${line.key}`} $plain>
-                      {groupHeader(line)}
-                    </TitleCell>
-                  );
-                case "columns":
-                  return (
-                    <TitleCell key={`columns-${index}`} $column>
-                      {t("Title")}
-                    </TitleCell>
-                  );
-                case "gap":
-                  return <TitleCell key={`gap-${index}`} $plain />;
-                case "add":
-                  return (
-                    <TitleCell key={`add-${index}`}>
-                      <TextButton
-                        type="button"
-                        onClick={() => handleAdd(today, today, line.value)}
-                      >
-                        {t("+ New")}
-                      </TextButton>
-                    </TitleCell>
-                  );
-                default: {
-                  const row = documents.get(line.id);
-                  return (
-                    <TitleCell key={line.id}>
-                      <PeekLink
-                        to={row?.path ?? ""}
-                        rowId={line.id}
-                        rowIds={orderedIds}
-                      >
-                        <DocumentIcon size={18} empty={row?.isEmpty} />
-                        <span>{row?.title || t("Untitled")}</span>
-                      </PeekLink>
-                    </TitleCell>
-                  );
-                }
-              }
-            })}
+          <Titles $columns={tableProperties.length}>
+            <TitleScroll>
+              <TitleLines>
+                {lines.map((line, index) => {
+                  switch (line.kind) {
+                    case "header":
+                      return (
+                        <TitleLine key={`header-${line.key}`}>
+                          <TitleCell $lead $plain>
+                            {groupHeader(line)}
+                          </TitleCell>
+                          {tableProperties.map((property) => (
+                            <PropertyCell key={property.id} $plain />
+                          ))}
+                        </TitleLine>
+                      );
+                    case "columns":
+                      return (
+                        <TitleLine key={`columns-${index}`}>
+                          <TitleCell $lead $column>
+                            {t("Title")}
+                          </TitleCell>
+                          {tableProperties.map((property) => (
+                            <PropertyCell
+                              key={property.id}
+                              $column
+                              title={property.name}
+                            >
+                              <span>{property.name}</span>
+                            </PropertyCell>
+                          ))}
+                        </TitleLine>
+                      );
+                    case "gap":
+                      return (
+                        <TitleLine key={`gap-${index}`}>
+                          <TitleCell $lead $plain />
+                          {tableProperties.map((property) => (
+                            <PropertyCell key={property.id} $plain />
+                          ))}
+                        </TitleLine>
+                      );
+                    case "add":
+                      return (
+                        <TitleLine key={`add-${index}`}>
+                          <TitleCell $lead>
+                            <TextButton
+                              type="button"
+                              onClick={() =>
+                                handleAdd(today, today, line.value)
+                              }
+                            >
+                              {t("+ New")}
+                            </TextButton>
+                          </TitleCell>
+                          {tableProperties.map((property) => (
+                            <PropertyCell key={property.id} />
+                          ))}
+                        </TitleLine>
+                      );
+                    default: {
+                      const row = documents.get(line.id);
+                      return (
+                        <TitleLine key={line.id}>
+                          <TitleCell $lead>
+                            <PeekLink
+                              to={row?.path ?? ""}
+                              rowId={line.id}
+                              rowIds={orderedIds}
+                            >
+                              <DocumentIcon size={18} empty={row?.isEmpty} />
+                              <span>{row?.title || t("Untitled")}</span>
+                            </PeekLink>
+                          </TitleCell>
+                          {tableCells.map(({ id, list }) => (
+                            <PropertyCell key={id}>
+                              <RowValues
+                                documentId={line.id}
+                                properties={list}
+                              />
+                            </PropertyCell>
+                          ))}
+                        </TitleLine>
+                      );
+                    }
+                  }
+                })}
+              </TitleLines>
+            </TitleScroll>
             <HideTable
               type="button"
               aria-label={t("Hide table")}
@@ -874,6 +944,7 @@ const TimelineView = observer(function TimelineView_({
                         disabled={!editable}
                         rowId={line.id}
                         rowIds={orderedIds}
+                        valueProperties={barProperties}
                         scroller={scroller}
                         onReveal={goToDay}
                         connect={
@@ -974,6 +1045,8 @@ type TimelineBarProps = {
   rowId: string;
   /** The ids of the rows in the order the view shows them. */
   rowIds: string[];
+  /** The properties whose values are shown after the title. */
+  valueProperties: DatabaseProperty[];
   /** The element the timeline is scrolled in. */
   scroller: React.RefObject<HTMLDivElement | null>;
   /** Called with the first day of the bar to bring it into sight. */
@@ -1013,6 +1086,7 @@ function TimelineBar({
   disabled,
   rowId,
   rowIds,
+  valueProperties,
   scroller,
   onReveal,
   connect,
@@ -1150,7 +1224,14 @@ function TimelineBar({
           : dragProps("move"))}
       >
         {!locked && <Handle $edge="start" {...dragProps("start")} />}
-        <BarTitle>{title}</BarTitle>
+        <BarTitle>
+          {title}
+          {valueProperties.length > 0 && (
+            <BarValues style={{ maxWidth: Math.max(0, width - 24) }}>
+              <RowValues documentId={rowId} properties={valueProperties} />
+            </BarValues>
+          )}
+        </BarTitle>
         {!locked && <Handle $edge="end" {...dragProps("end")} />}
         {connect && !isMobile && <ConnectDot connect={connect} />}
       </BarBox>
@@ -1163,10 +1244,14 @@ const Frame = styled.div`
   margin-bottom: 8px;
 `;
 
-const Titles = styled.div`
+/** The width of a column of a property in the table, in pixels. */
+const propertyColumnWidth = 120;
+
+const Titles = styled.div<{ $columns: number }>`
   position: relative;
-  flex: 0 0 ${titleWidth}px;
+  flex: 0 0 ${(props) => titleWidth + props.$columns * propertyColumnWidth}px;
   min-width: 0;
+  max-width: 50%;
   border-right: 1px solid ${s("divider")};
 
   ${mobileQuery} {
@@ -1176,7 +1261,70 @@ const Titles = styled.div`
   }
 `;
 
-const TitleCell = styled.div<{ $plain?: boolean; $column?: boolean }>`
+/** The table scrolls sideways when its columns are wider than the title. */
+const TitleScroll = styled.div`
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+`;
+
+const TitleLines = styled.div`
+  width: max-content;
+  min-width: 100%;
+`;
+
+const TitleLine = styled.div`
+  display: flex;
+`;
+
+const PropertyCell = styled.div<{ $plain?: boolean; $column?: boolean }>`
+  flex: 0 0 ${propertyColumnWidth}px;
+  height: ${rowHeight}px;
+  min-width: 0;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  border-bottom: 1px solid
+    ${(props) => (props.$plain ? "transparent" : props.theme.divider)};
+  font-size: 13px;
+  font-weight: ${(props) => (props.$column ? 400 : 500)};
+  color: ${s("textTertiary")};
+
+  > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  > div {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+`;
+
+const TitleCell = styled.div<{
+  $plain?: boolean;
+  $column?: boolean;
+  $lead?: boolean;
+}>`
+  ${(props) =>
+    props.$lead
+      ? `
+    flex: 0 0 ${titleWidth - 1}px;
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    box-sizing: border-box;
+    background: ${props.theme.background};
+
+    ${mobileQuery} {
+      flex-basis: ${mobileTitleWidth - 1}px;
+    }
+  `
+      : ""}
   height: ${rowHeight}px;
   padding: 0 8px;
   display: flex;
@@ -1240,6 +1388,7 @@ const HideTable = styled(TextButton)`
   position: absolute;
   top: 5px;
   right: 4px;
+  z-index: 2;
   font-size: 16px;
   line-height: 18px;
 `;
@@ -1445,6 +1594,27 @@ const BarTitle = styled.span`
   color: ${s("text")};
   white-space: nowrap;
   pointer-events: none;
+`;
+
+/** The values of other properties after the title of a bar, cut when too long. */
+const BarValues = styled.span`
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 8px;
+  overflow: hidden;
+  vertical-align: top;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 400;
+  color: ${s("textSecondary")};
+
+  > div {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 12px;
+  }
 `;
 
 type AddLineProps = {

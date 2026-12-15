@@ -23,9 +23,11 @@ import {
   useDropToReorderUserMembership,
   useDropToReparentDocument,
 } from "../hooks/useDragAndDrop";
+import { isDatabaseRowActive } from "./databaseViewRows";
 import SidebarExpansionContext, {
   useSidebarExpansionState,
 } from "./SidebarExpansionContext";
+import { useDatabaseRowState } from "../hooks/useDatabaseRowState";
 import { useSidebarLabelAndIcon } from "../hooks/useSidebarLabelAndIcon";
 import { DocumentTree } from "./DocumentTree";
 import DocumentRow from "./DocumentRow";
@@ -194,12 +196,29 @@ function SharedWithMeLink({ membership, depth = 0 }: Props) {
   const [reorderProps, dropToReorderRef] =
     useDropToReorderUserMembership(getIndex);
 
+  const { isDatabase, hasViews, isRowOpen } = useDatabaseRowState(
+    documentId ?? "",
+    sidebarContext
+  );
   const isActive = React.useCallback(
     (
       match: match | null,
       location: Location<{ sidebarContext?: SidebarContextType }>
-    ) => !!match && location.state?.sidebarContext === sidebarContext,
-    [sidebarContext]
+    ) => {
+      const isAtDocument =
+        !!match && location.state?.sidebarContext === sidebarContext;
+
+      if (!isDatabase) {
+        return isAtDocument;
+      }
+      return isDatabaseRowActive({
+        isAtDatabase: isAtDocument,
+        isRowOpen,
+        isExpanded: expanded && !isDragging,
+        hasViews,
+      });
+    },
+    [sidebarContext, isDatabase, isRowOpen, expanded, isDragging, hasViews]
   );
 
   const displayChildDocuments = expanded && !isDragging;
@@ -213,13 +232,21 @@ function SharedWithMeLink({ membership, depth = 0 }: Props) {
               url: document.path,
               title: document.title,
               sidebarContext,
-              collapsedChildren: displayChildDocuments
-                ? undefined
-                : membershipDocuments,
+              // The documents below a database are not shown in the sidebar.
+              collapsedChildren:
+                displayChildDocuments || isDatabase
+                  ? undefined
+                  : membershipDocuments,
             },
           ]
         : [],
-    [document, sidebarContext, displayChildDocuments, membershipDocuments]
+    [
+      document,
+      sidebarContext,
+      displayChildDocuments,
+      membershipDocuments,
+      isDatabase,
+    ]
   );
   useSidebarNavigation(parentRef, getNavigationItems);
 
@@ -237,7 +264,8 @@ function SharedWithMeLink({ membership, depth = 0 }: Props) {
     : undefined;
 
   const childDocuments = membershipDocuments ?? [];
-  const hasChildren = childDocuments.length > 0;
+  // A database can be expanded to show its views, without documents.
+  const hasChildren = childDocuments.length > 0 || hasViews;
 
   const unreadBadge =
     document.unreadNotifications.filter(

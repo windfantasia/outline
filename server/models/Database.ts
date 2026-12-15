@@ -62,6 +62,10 @@ class Database extends Model<
   @Column(DataType.UUID)
   createdById: string | null;
 
+  /** A short plain text description of the database. */
+  @Column(DataType.TEXT)
+  description: string | null;
+
   get modelId() {
     return this.documentId;
   }

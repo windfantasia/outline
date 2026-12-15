@@ -1,0 +1,616 @@
+import {
+  DatabaseCalculation,
+  DatabaseFilterOperator,
+  DatabasePropertyType,
+  DatabaseViewType,
+  type DatabasePropertyOptions,
+} from "@shared/types";
+import {
+  Collection,
+  Database,
+  DatabaseProperty,
+  DatabaseRowTemplate,
+  DatabaseView,
+  Document,
+  DocumentPropertyValue,
+  type User,
+} from "@server/models";
+import DuplicateCollectionDocumentsTask from "@server/queues/tasks/DuplicateCollectionDocumentsTask";
+import {
+  buildAttachment,
+  buildCollection,
+  buildDatabaseDocument,
+  buildDocument,
+  buildUser,
+} from "@server/test/factories";
+import { withContext } from "@server/test/support";
+import propertyValuesWriter from "plugins/database/server/commands/propertyValuesWriter";
+import { assignUniqueIds } from "plugins/database/server/commands/uniqueIdAssigner";
+import documentDuplicator from "./documentDuplicator";
+
+async function buildProperty(
+  database: Document,
+  type: DatabasePropertyType,
+  index: string,
+  options: DatabasePropertyOptions = {}
+) {
+  return DatabaseProperty.create({
+    databaseId: database.id,
+    teamId: database.teamId,
+    name: `${type} ${index}`,
+    type,
+    index,
+    options,
+  });
+}
+
+async function buildRow(database: Document, user: User, parent?: Document) {
+  return buildDocument({
+    userId: user.id,
+    teamId: user.teamId,
+    collectionId: database.collectionId,
+    parentDocumentId: (parent ?? database).id,
+  });
+}
+
+async function setValue(
+  row: Document,
+  property: DatabaseProperty,
+  value: string | number | string[]
+) {
+  return DocumentPropertyValue.create({
+    documentId: row.id,
+    propertyId: property.id,
+    databaseId: property.databaseId,
+    teamId: row.teamId,
+    value,
+    valueText: typeof value === "string" ? value : null,
+    valueNumber: typeof value === "number" ? value : null,
+    valueIds: Array.isArray(value) ? value : null,
+  });
+}
+
+async function duplicate(
+  user: User,
+  document: Document,
+  options: { recursive?: boolean; parentDocumentId?: string } = {}
+) {
+  const collection = await Collection.findByPk(document.collectionId ?? "");
+  return withContext(user, (ctx) =>
+    documentDuplicator(ctx, { document, collection, ...options })
+  );
+}
+
+/** Everything stored for the given databases and documents, as JSON. */
+async function snapshot(databaseIds: string[], documentIds: string[]) {
+  const order: [string, string][] = [["id", "ASC"]];
+  const [properties, views, templates, values] = await Promise.all([
+    DatabaseProperty.findAll({ where: { databaseId: databaseIds }, order }),
+    DatabaseView.findAll({ where: { databaseId: databaseIds }, order }),
+    DatabaseRowTemplate.findAll({ where: { databaseId: databaseIds }, order }),
+    DocumentPropertyValue.findAll({
+      where: { documentId: documentIds },
+      order,
+    }),
+  ]);
+  return JSON.stringify(
+    [properties, views, templates, values].map((list) =>
+      list.map((item) => item.toJSON())
+    )
+  );
+}
+
+function byNumber(a: number | null | undefined, b: number | null | undefined) {
+  return (a ?? 0) - (b ?? 0);
+}
+
+async function valuesOf(documentId: string) {
+  const values = await DocumentPropertyValue.findAll({ where: { documentId } });
+  return new Map(values.map((value) => [value.propertyId, value]));
+}
+
+describe("databaseDuplicator", () => {
+  it("should copy a database with its rows and remap every id", async () => {
+    const user = await buildUser();
+    const database = await buildDatabaseDocument({
+      userId: user.id,
+      teamId: user.teamId,
+    });
+    await Database.update(
+      { description: "Tasks of the team" },
+      { where: { documentId: database.id } }
+    );
+    const text = await buildProperty(database, DatabasePropertyType.Text, "a");
+    const number = await buildProperty(
+      database,
+      DatabasePropertyType.Number,
+      "b"
+    );
+    const select = await buildProperty(
+      database,
+      DatabasePropertyType.Select,
+      "c",
+      { choices: [{ id: "4a3e0b8e-2f43-4d3c-9b1e-0d5b0a1c2e3f", name: "One" }] }
+    );
+    const relation = await buildProperty(
+      database,
+      DatabasePropertyType.Relation,
+      "d",
+      { relationDatabaseId: database.id }
+    );
+    const rollup = await buildProperty(
+      database,
+      DatabasePropertyType.Rollup,
+      "e",
+      {
+        rollupRelationPropertyId: relation.id,
+        rollupTargetPropertyId: text.id,
+        rollupCalculation: DatabaseCalculation.CountAll,
+      }
+    );
+    const formula = await buildProperty(
+      database,
+      DatabasePropertyType.Formula,
+      "f",
+      { formula: `prop("${number.id}") * 2 + length(prop("${text.id}"))` }
+    );
+    const uniqueId = await buildProperty(
+      database,
+      DatabasePropertyType.UniqueId,
+      "g",
+      { prefix: "T" }
+    );
+    const date = await buildProperty(database, DatabasePropertyType.Date, "h");
+
+    const row1 = await buildRow(database, user);
+    const row2 = await buildRow(database, user);
+    await setValue(row1, text, "first");
+    await setValue(row1, number, 1);
+    await setValue(row1, select, [select.options.choices?.[0].id ?? ""]);
+    await setValue(row1, relation, [row2.id]);
+    await setValue(row2, text, "second");
+    await assignUniqueIds(database.id, [uniqueId]);
+
+    await DatabaseView.create({
+      databaseId: database.id,
+      teamId: database.teamId,
+      name: "Board",
+      type: DatabaseViewType.Board,
+      index: "a",
+      config: {
+        filters: [
+          {
+            operator: "or",
+            filters: [
+              {
+                propertyId: text.id,
+                operator: DatabaseFilterOperator.Contains,
+                value: "f",
+              },
+              {
+                operator: "and",
+                filters: [
+                  {
+                    propertyId: relation.id,
+                    operator: DatabaseFilterOperator.Contains,
+                    value: row2.id,
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+        sorts: [{ propertyId: number.id, direction: "desc" }],
+        groupByPropertyId: select.id,
+        visiblePropertyIds: [text.id, number.id, formula.id],
+        columnWidths: { [text.id]: 120, title: 300 },
+        calculations: { [number.id]: DatabaseCalculation.Sum },
+        datePropertyId: date.id,
+        timeline: {
+          dependencyPropertyId: relation.id,
+          sectionPropertyId: select.id,
+        },
+      },
+    });
+    await DatabaseRowTemplate.create({
+      databaseId: database.id,
+      teamId: database.teamId,
+      name: "Template",
+      values: { [text.id]: "from template", [relation.id]: [row1.id] },
+      index: "a",
+    });
+
+    const originalProperties = [
+      text,
+      number,
+      select,
+      relation,
+      rollup,
+      formula,
+      uniqueId,
+      date,
+    ];
+    const originalIds = [
+      database.id,
+      row1.id,
+      row2.id,
+      ...originalProperties.map((property) => property.id),
+    ];
+    const before = await snapshot([database.id], [row1.id, row2.id]);
+
+    const response = await duplicate(user, database, { recursive: true });
+
+    expect(response).toHaveLength(3);
+    const copy = response[0];
+    expect((await Database.findByPk(copy.id))?.description).toEqual(
+      "Tasks of the team"
+    );
+
+    const properties = await DatabaseProperty.findAll({
+      where: { databaseId: copy.id },
+      order: [["index", "ASC"]],
+    });
+    expect(properties.map((property) => property.name)).toEqual(
+      originalProperties.map((property) => property.name)
+    );
+    const [
+      copyText,
+      copyNumber,
+      copySelect,
+      copyRelation,
+      copyRollup,
+      copyFormula,
+      copyUniqueId,
+    ] = properties;
+    expect(copySelect.options.choices).toEqual(select.options.choices);
+    expect(copyRelation.options.relationDatabaseId).toEqual(copy.id);
+    expect(copyRollup.options.rollupRelationPropertyId).toEqual(
+      copyRelation.id
+    );
+    expect(copyRollup.options.rollupTargetPropertyId).toEqual(copyText.id);
+    expect(copyFormula.options.formula).toEqual(
+      `prop("${copyNumber.id}") * 2 + length(prop("${copyText.id}"))`
+    );
+    expect(copyUniqueId.options.prefix).toEqual("T");
+
+    const views = await DatabaseView.findAll({
+      where: { databaseId: copy.id },
+    });
+    const templates = await DatabaseRowTemplate.findAll({
+      where: { databaseId: copy.id },
+    });
+    expect(views).toHaveLength(1);
+    expect(templates).toHaveLength(1);
+    expect(views[0].config.groupByPropertyId).toEqual(copySelect.id);
+    expect(views[0].config.columnWidths).toEqual({
+      [copyText.id]: 120,
+      title: 300,
+    });
+    expect(templates[0].values[copyText.id]).toEqual("from template");
+
+    // No id of the original is left in the settings of the copy.
+    const settings = JSON.stringify([
+      properties.map((property) => property.options),
+      views.map((view) => view.config),
+      templates.map((template) => template.values),
+    ]);
+    for (const id of originalIds) {
+      expect(settings).not.toContain(id);
+    }
+
+    const copyRow1 = response.find((document) => document.title === row1.title);
+    const copyRow2 = response.find((document) => document.title === row2.title);
+    expect(copyRow1?.parentDocumentId).toEqual(copy.id);
+    const row1Values = await valuesOf(copyRow1?.id ?? "");
+    const row2Values = await valuesOf(copyRow2?.id ?? "");
+    expect(row1Values.get(copyText.id)?.value).toEqual("first");
+    expect(row1Values.get(copyNumber.id)?.valueNumber).toEqual(1);
+    expect(row1Values.get(copySelect.id)?.valueIds).toEqual(
+      select.options.choices?.map((choice) => choice.id)
+    );
+    expect(row1Values.get(copyRelation.id)?.valueIds).toEqual([copyRow2?.id]);
+    expect(row1Values.get(copyRelation.id)?.databaseId).toEqual(copy.id);
+    expect(row2Values.get(copyText.id)?.value).toEqual("second");
+
+    // Unique ids of the copy are numbered from one.
+    const numbers = [
+      row1Values.get(copyUniqueId.id)?.valueNumber,
+      row2Values.get(copyUniqueId.id)?.valueNumber,
+    ].sort(byNumber);
+    expect(numbers).toEqual([1, 2]);
+
+    expect(await snapshot([database.id], [row1.id, row2.id])).toEqual(before);
+  });
+
+  it("should copy only the structure without recursive", async () => {
+    const user = await buildUser();
+    const database = await buildDatabaseDocument({
+      userId: user.id,
+      teamId: user.teamId,
+    });
+    const text = await buildProperty(database, DatabasePropertyType.Text, "a");
+    await DatabaseView.create({
+      databaseId: database.id,
+      teamId: database.teamId,
+      name: "Table",
+      type: DatabaseViewType.Table,
+      index: "a",
+      config: { visiblePropertyIds: [text.id] },
+    });
+    const row = await buildRow(database, user);
+    await setValue(row, text, "value");
+
+    const response = await duplicate(user, database);
+
+    expect(response).toHaveLength(1);
+    const copy = response[0];
+    expect(await Database.count({ where: { documentId: copy.id } })).toEqual(1);
+    const properties = await DatabaseProperty.findAll({
+      where: { databaseId: copy.id },
+    });
+    expect(properties).toHaveLength(1);
+    const views = await DatabaseView.findAll({
+      where: { databaseId: copy.id },
+    });
+    expect(views[0].config.visiblePropertyIds).toEqual([properties[0].id]);
+    expect(
+      await Document.count({ where: { parentDocumentId: copy.id } })
+    ).toEqual(0);
+    expect(
+      await DocumentPropertyValue.count({ where: { databaseId: copy.id } })
+    ).toEqual(0);
+  });
+
+  describe("two way relations", () => {
+    async function buildPair() {
+      const user = await buildUser();
+      const parent = await buildDocument({
+        userId: user.id,
+        teamId: user.teamId,
+      });
+      const first = await buildDatabaseDocument({
+        userId: user.id,
+        teamId: user.teamId,
+        collectionId: parent.collectionId,
+        parentDocumentId: parent.id,
+      });
+      const second = await buildDatabaseDocument({
+        userId: user.id,
+        teamId: user.teamId,
+        collectionId: parent.collectionId,
+        parentDocumentId: parent.id,
+      });
+      const firstRelation = await buildProperty(
+        first,
+        DatabasePropertyType.Relation,
+        "a",
+        { relationDatabaseId: second.id }
+      );
+      const secondRelation = await buildProperty(
+        second,
+        DatabasePropertyType.Relation,
+        "a",
+        { relationDatabaseId: first.id, relatedPropertyId: firstRelation.id }
+      );
+      await firstRelation.update({
+        options: {
+          relationDatabaseId: second.id,
+          relatedPropertyId: secondRelation.id,
+        },
+      });
+      const firstRow = await buildRow(first, user);
+      const secondRow = await buildRow(second, user);
+      await setValue(firstRow, firstRelation, [secondRow.id]);
+      await setValue(secondRow, secondRelation, [firstRow.id]);
+      return {
+        user,
+        parent,
+        first,
+        second,
+        firstRelation,
+        secondRelation,
+        firstRow,
+        secondRow,
+      };
+    }
+
+    it("should pair the copies when both databases are duplicated", async () => {
+      const { user, parent, first, second, firstRow, secondRow } =
+        await buildPair();
+
+      const response = await duplicate(user, parent, { recursive: true });
+
+      const copyFirst = response.find((d) => d.title === first.title);
+      const copySecond = response.find((d) => d.title === second.title);
+      const copyFirstRow = response.find((d) => d.title === firstRow.title);
+      const copySecondRow = response.find((d) => d.title === secondRow.title);
+      const [copyFirstRelation] = await DatabaseProperty.findAll({
+        where: { databaseId: copyFirst?.id ?? "" },
+      });
+      const [copySecondRelation] = await DatabaseProperty.findAll({
+        where: { databaseId: copySecond?.id ?? "" },
+      });
+      expect(copyFirstRelation.options).toEqual({
+        relationDatabaseId: copySecond?.id,
+        relatedPropertyId: copySecondRelation.id,
+      });
+      expect(copySecondRelation.options).toEqual({
+        relationDatabaseId: copyFirst?.id,
+        relatedPropertyId: copyFirstRelation.id,
+      });
+      expect(
+        (await valuesOf(copyFirstRow?.id ?? "")).get(copyFirstRelation.id)
+          ?.valueIds
+      ).toEqual([copySecondRow?.id]);
+      expect(
+        (await valuesOf(copySecondRow?.id ?? "")).get(copySecondRelation.id)
+          ?.valueIds
+      ).toEqual([copyFirstRow?.id]);
+    });
+
+    it("should make the copy one way when one database is duplicated", async () => {
+      const { user, first, second, secondRelation, firstRow, secondRow } =
+        await buildPair();
+      const before = await snapshot([second.id], [secondRow.id]);
+
+      const response = await duplicate(user, first, { recursive: true });
+
+      const copy = response[0];
+      const copyRow = response.find((d) => d.title === firstRow.title);
+      const [copyRelation] = await DatabaseProperty.findAll({
+        where: { databaseId: copy.id },
+      });
+      expect(copyRelation.options).toEqual({ relationDatabaseId: second.id });
+      expect(
+        (await valuesOf(copyRow?.id ?? "")).get(copyRelation.id)?.valueIds
+      ).toEqual([secondRow.id]);
+
+      await secondRelation.reload();
+      expect(secondRelation.options.relatedPropertyId).toBeDefined();
+      expect(await snapshot([second.id], [secondRow.id])).toEqual(before);
+    });
+  });
+
+  it("should copy the values of a row duplicated in its database", async () => {
+    const user = await buildUser();
+    const database = await buildDatabaseDocument({
+      userId: user.id,
+      teamId: user.teamId,
+    });
+    const text = await buildProperty(database, DatabasePropertyType.Text, "a");
+    const uniqueId = await buildProperty(
+      database,
+      DatabasePropertyType.UniqueId,
+      "b"
+    );
+    const row = await buildRow(database, user);
+    const child = await buildRow(database, user, row);
+    await buildRow(database, user);
+    await setValue(row, text, "row");
+    await setValue(child, text, "child");
+    await assignUniqueIds(database.id, [uniqueId]);
+
+    const response = await duplicate(user, row, {
+      recursive: true,
+      parentDocumentId: database.id,
+    });
+
+    expect(response).toHaveLength(2);
+    const [copyRow, copyChild] = response;
+    const rowValues = await valuesOf(copyRow.id);
+    const childValues = await valuesOf(copyChild.id);
+    expect(rowValues.get(text.id)?.value).toEqual("row");
+    expect(rowValues.get(text.id)?.databaseId).toEqual(database.id);
+    expect(childValues.get(text.id)?.value).toEqual("child");
+    expect(
+      [
+        rowValues.get(uniqueId.id)?.valueNumber,
+        childValues.get(uniqueId.id)?.valueNumber,
+      ].sort(byNumber)
+    ).toEqual([4, 5]);
+    expect(
+      await DatabaseProperty.count({ where: { databaseId: database.id } })
+    ).toEqual(2);
+  });
+
+  it("should keep the files of a duplicated row writable", async () => {
+    const user = await buildUser();
+    const database = await buildDatabaseDocument({
+      userId: user.id,
+      teamId: user.teamId,
+    });
+    const files = await buildProperty(database, DatabasePropertyType.File, "a");
+    const row = await buildRow(database, user);
+    const attachment = await buildAttachment({
+      teamId: user.teamId,
+      userId: user.id,
+      documentId: row.id,
+    });
+    const file = {
+      id: attachment.id,
+      name: attachment.name,
+      contentType: attachment.contentType,
+      size: Number(attachment.size),
+    };
+    await withContext(user, (ctx) =>
+      propertyValuesWriter(ctx, {
+        document: row,
+        values: { [files.id]: [file] },
+      })
+    );
+
+    const [copy] = await duplicate(user, row, {
+      parentDocumentId: database.id,
+    });
+    expect((await valuesOf(copy.id)).get(files.id)?.valueIds).toEqual([
+      attachment.id,
+    ]);
+
+    const [stored] = await withContext(user, (ctx) =>
+      propertyValuesWriter(ctx, {
+        document: copy,
+        values: { [files.id]: [{ ...file, name: "renamed" }] },
+      })
+    );
+    expect(stored.valueIds).toEqual([attachment.id]);
+  });
+
+  it("should not copy the values of a row duplicated outside its database", async () => {
+    const user = await buildUser();
+    const database = await buildDatabaseDocument({
+      userId: user.id,
+      teamId: user.teamId,
+    });
+    const text = await buildProperty(database, DatabasePropertyType.Text, "a");
+    const row = await buildRow(database, user);
+    await setValue(row, text, "row");
+
+    const [copy] = await duplicate(user, row);
+
+    expect(copy.parentDocumentId).toBeNull();
+    expect((await valuesOf(copy.id)).size).toEqual(0);
+  });
+
+  it("should copy databases when a collection is duplicated", async () => {
+    const user = await buildUser();
+    const original = await buildCollection({
+      userId: user.id,
+      teamId: user.teamId,
+    });
+    const collection = await buildCollection({
+      userId: user.id,
+      teamId: user.teamId,
+    });
+    const database = await buildDatabaseDocument({
+      userId: user.id,
+      teamId: user.teamId,
+      collectionId: original.id,
+    });
+    const text = await buildProperty(database, DatabasePropertyType.Text, "a");
+    const row = await buildRow(database, user);
+    await setValue(row, text, "row");
+
+    await new DuplicateCollectionDocumentsTask().perform({
+      collectionId: collection.id,
+      originalCollectionId: original.id,
+      actorId: user.id,
+      ip: null,
+    });
+
+    const documents = await Document.findAll({
+      where: { collectionId: collection.id },
+    });
+    const copy = documents.find((document) => !document.parentDocumentId);
+    const copyRow = documents.find((document) => !!document.parentDocumentId);
+    expect(await Database.count({ where: { documentId: copy?.id } })).toEqual(
+      1
+    );
+    const [copyText] = await DatabaseProperty.findAll({
+      where: { databaseId: copy?.id },
+    });
+    expect(copyText.id).not.toEqual(text.id);
+    expect((await valuesOf(copyRow?.id ?? "")).get(copyText.id)?.value).toEqual(
+      "row"
+    );
+  });
+});

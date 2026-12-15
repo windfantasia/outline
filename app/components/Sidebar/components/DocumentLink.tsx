@@ -30,7 +30,9 @@ import {
   useDropToReorderDocument,
   useDropToReparentDocument,
 } from "../hooks/useDragAndDrop";
+import { useDatabaseRowState } from "../hooks/useDatabaseRowState";
 import { useSidebarExpansion } from "./SidebarExpansionContext";
+import { isDatabaseRowActive } from "./databaseViewRows";
 import DocumentRow from "./DocumentRow";
 import DropCursor from "./DropCursor";
 import { childDepthFor, indentForDepth } from "./SidebarLink";
@@ -73,7 +75,7 @@ const DocumentLink = observer(function DocumentLink({
   hasChildren,
   trailingAncestors,
 }: Props) {
-  const { documents, database } = useStores();
+  const { documents } = useStores();
   const { t } = useTranslation();
   const history = useHistory();
   const can = usePolicy(node.id);
@@ -135,6 +137,11 @@ const DocumentLink = observer(function DocumentLink({
     editableTitleRef.current?.setIsEditing(true);
   }, []);
 
+  const { isDatabase, hasViews, isRowOpen } = useDatabaseRowState(
+    node.id,
+    sidebarContext
+  );
+
   const toPath = React.useMemo(
     () => ({
       pathname: node.url,
@@ -153,14 +160,21 @@ const DocumentLink = observer(function DocumentLink({
         sidebarContext?: SidebarContextType;
       }>
     ) => {
-      if (sidebarContext !== location.state?.sidebarContext) {
-        return false;
+      const isAtDocument =
+        sidebarContext === location.state?.sidebarContext &&
+        ((document && location.pathname.endsWith(document.urlId)) || !!match);
+
+      if (!isDatabase) {
+        return isAtDocument;
       }
-      return (
-        (document && location.pathname.endsWith(document.urlId)) || !!match
-      );
+      return isDatabaseRowActive({
+        isAtDatabase: isAtDocument,
+        isRowOpen,
+        isExpanded: expanded,
+        hasViews,
+      });
     },
-    [sidebarContext, document]
+    [sidebarContext, document, isDatabase, isRowOpen, expanded, hasViews]
   );
 
   const [menuOpen, handleMenuOpen, handleMenuClose] = useBoolean();
@@ -174,12 +188,6 @@ const DocumentLink = observer(function DocumentLink({
   const color = document?.color || node.color;
   const initial = document?.initial || node.title.charAt(0).toUpperCase();
   const isEmpty = document?.isEmpty;
-  // A database is told apart from other documents by its icon, unless it was
-  // given one of its own.
-  const isDatabase = useComputed(
-    () => database.isDatabase(node.id),
-    [database, node.id]
-  );
 
   // Rows at the top level of a section show the default icon, so that they
   // align with the other rows in the sidebar.

@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { DatabaseFilterItem, DatabaseSort } from "@shared/types";
 import useStores from "~/hooks/useStores";
 import { showError } from "./common";
+import { useDatabaseSearch } from "./DatabaseSearchContext";
 import useStructureKey from "./useStructureKey";
 
 type Query = {
+  query?: string;
   filters: DatabaseFilterItem[];
   filterOperator?: "and" | "or";
   sorts: DatabaseSort[];
@@ -41,7 +43,8 @@ export default function useAllRows(
   const [loaded, setLoaded] = useState(false);
   const [version, setVersion] = useState(0);
   const request = useRef(0);
-  const key = JSON.stringify(query);
+  const search = useDatabaseSearch();
+  const key = JSON.stringify(search ? { ...query, query: search } : query);
   // Results of formulas are calculated again when a formula changes.
   const formulaRevision = database.formulaRevision;
   // Rows are loaded again when documents are added to or removed from the

@@ -47,6 +47,7 @@ import {
   filterOperatorSchema,
   filtersSchema,
   findProperty,
+  searchQuerySchema,
   sortsSchema,
   toFilters,
   toSorts,
@@ -131,6 +132,7 @@ async function rowsQuery(
     filters?: z.infer<typeof filtersSchema>;
     filterOperator?: "and" | "or";
     sorts?: z.infer<typeof sortsSchema>;
+    query?: string;
   },
   database: Document,
   properties: DatabaseProperty[],
@@ -150,6 +152,7 @@ async function rowsQuery(
         ? skipMissingProperties(view.config.filters, propertiesById)
         : undefined,
     filterOperator: input.filterOperator ?? view?.config.filterOperator,
+    query: input.query,
     sorts: input.sorts
       ? toSorts(properties, input.sorts)
       : view?.config.sorts?.filter(
@@ -912,6 +915,7 @@ function reportTools(server: McpServer) {
         ),
         filters: filtersSchema.optional(),
         filterOperator: filterOperatorSchema.optional(),
+        query: searchQuerySchema.optional(),
         calculations: z
           .record(z.string().max(200), z.enum(DatabaseCalculation))
           .describe(
@@ -948,6 +952,7 @@ function reportTools(server: McpServer) {
             databaseId: database.id,
             filters: query.filters,
             filterOperator: query.filterOperator,
+            query: query.query,
             calculations: Object.fromEntries(
               columns.map(({ name, key }) => [key, input.calculations[name]])
             ),
@@ -985,6 +990,7 @@ function reportTools(server: McpServer) {
         ),
         filters: filtersSchema.optional(),
         filterOperator: filterOperatorSchema.optional(),
+        query: searchQuerySchema.optional(),
         sorts: sortsSchema.optional(),
         properties: z
           .array(propertyRef)

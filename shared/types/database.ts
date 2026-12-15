@@ -325,6 +325,11 @@ export type DatabaseViewConfig = {
     autoShift?: boolean;
     /** The property the timeline rows are split into sections by. */
     sectionPropertyId?: string;
+    /**
+     * The properties shown as columns of the table beside the timeline, in
+     * order. When unset only the title is shown.
+     */
+    tablePropertyIds?: string[];
   };
   /** How a row is opened, and when unset it is side. */
   openIn?: "side" | "center" | "full";

@@ -12,6 +12,7 @@ import {
   Collection,
   Database,
   DatabaseProperty,
+  DatabaseView,
   Document,
   DocumentPropertyValue,
 } from "@server/models";
@@ -4263,5 +4264,305 @@ describe("#databases.list", () => {
     expect((await res.json()).data.map((d: { id: string }) => d.id)).toEqual([
       database.id,
     ]);
+  });
+});
+
+describe("#databases.list views and descriptions", () => {
+  it("should return the views in order and the description", async () => {
+    const { admin, database } = await buildDatabase();
+    await Database.update(
+      { description: "Tasks of the team" },
+      { where: { documentId: database.id } }
+    );
+    for (const [name, index] of [
+      ["Later", "b"],
+      ["Earlier", "a"],
+    ]) {
+      const res = await server.post("/api/databaseViews.create", admin, {
+        body: {
+          databaseId: database.id,
+          name,
+          type: DatabaseViewType.Table,
+          index,
+        },
+      });
+      expect(res.status).toEqual(200);
+    }
+
+    const res = await server.post("/api/databases.list", admin, {
+      body: { collectionId: database.collectionId },
+    });
+    const body = await res.json();
+    expect(res.status).toEqual(200);
+    expect(body.data.length).toEqual(1);
+    expect(body.data[0].description).toEqual("Tasks of the team");
+    expect(body.data[0].views.map((v: { name: string }) => v.name)).toEqual([
+      "Earlier",
+      "Later",
+    ]);
+  });
+
+  it("should not query more as there are more databases", async () => {
+    /**
+     * Lists the databases of a new admin who has a number of them, counting
+     * the queries that are made.
+     *
+     * @param count the number of databases.
+     * @returns the number of queries.
+     */
+    const countQueries = async (count: number) => {
+      const { admin, database } = await buildDatabase();
+      for (let i = 1; i < count; i++) {
+        await buildDatabaseDocument({
+          teamId: admin.teamId,
+          userId: admin.id,
+          collectionId: database.collectionId,
+        });
+      }
+      const views = vi.spyOn(DatabaseView, "findAll");
+      const databases = vi.spyOn(Database, "findAll");
+      try {
+        const res = await server.post("/api/databases.list", admin, {
+          body: {},
+        });
+        expect((await res.json()).data.length).toEqual(count);
+        return views.mock.calls.length + databases.mock.calls.length;
+      } finally {
+        views.mockRestore();
+        databases.mockRestore();
+      }
+    };
+
+    const one = await countQueries(1);
+    const three = await countQueries(3);
+    expect(one).toEqual(2);
+    expect(three).toEqual(one);
+  });
+
+  it("should return no description for a new database", async () => {
+    const { admin, database } = await buildDatabase();
+
+    const res = await server.post("/api/databases.list", admin, {
+      body: { collectionId: database.collectionId },
+    });
+    const body = await res.json();
+    expect(body.data[0].description).toBeNull();
+    expect(body.data[0].views).toEqual([]);
+  });
+});
+
+describe("#databases.update", () => {
+  it("should require authentication", async () => {
+    const res = await server.post("/api/databases.update", { body: {} });
+    expect(res.status).toEqual(401);
+  });
+
+  it("should set the description of a database", async () => {
+    const { admin, database } = await buildDatabase();
+    const member = await buildUser({ teamId: admin.teamId });
+
+    const res = await server.post("/api/databases.update", member, {
+      body: { id: database.id, description: "  What the team works on  " },
+    });
+    const body = await res.json();
+    expect(res.status).toEqual(200);
+    expect(body.data.description).toEqual("What the team works on");
+
+    const info = await server.post("/api/databases.info", admin, {
+      body: { id: database.id },
+    });
+    expect((await info.json()).data.description).toEqual(
+      "What the team works on"
+    );
+  });
+
+  it("should remove the description with null", async () => {
+    const { admin, database } = await buildDatabase();
+    await Database.update(
+      { description: "Old" },
+      { where: { documentId: database.id } }
+    );
+
+    const res = await server.post("/api/databases.update", admin, {
+      body: { id: database.id, description: null },
+    });
+    expect(res.status).toEqual(200);
+    expect((await res.json()).data.description).toBeNull();
+    const stored = await Database.findByPk(database.id);
+    expect(stored?.description).toBeNull();
+  });
+
+  it("should not allow a read only user to change the description", async () => {
+    const { admin, database } = await buildDatabase();
+    const viewer = await buildViewer({ teamId: admin.teamId });
+
+    const res = await server.post("/api/databases.update", viewer, {
+      body: { id: database.id, description: "Changed" },
+    });
+    expect(res.status).toEqual(403);
+  });
+
+  it("should not allow a user of another team to change the description", async () => {
+    const { database } = await buildDatabase();
+    const outsider = await buildUser();
+
+    const res = await server.post("/api/databases.update", outsider, {
+      body: { id: database.id, description: "Changed" },
+    });
+    expect(res.status).toEqual(403);
+  });
+
+  it("should reject a description that is too long", async () => {
+    const { admin, database } = await buildDatabase();
+
+    const res = await server.post("/api/databases.update", admin, {
+      body: { id: database.id, description: "a".repeat(1001) },
+    });
+    expect(res.status).toEqual(400);
+  });
+});
+
+describe("#databaseRows.query with a search", () => {
+  /**
+   * Creates a database with a text and a select property, and rows whose
+   * titles and values hold characters that are wildcards in SQL.
+   */
+  async function buildSearchRows() {
+    const { admin, database } = await buildDatabase();
+    const [urgent, later] = [randomUUID(), randomUUID()];
+    const notes = await createProperty(admin, {
+      databaseId: database.id,
+      name: "Notes",
+      type: DatabasePropertyType.Text,
+    });
+    const status = await createProperty(admin, {
+      databaseId: database.id,
+      name: "Status",
+      type: DatabasePropertyType.Select,
+      options: {
+        choices: [
+          { id: urgent, name: "Urgent" },
+          { id: later, name: "Later" },
+        ],
+      },
+    });
+
+    const build = (title: string) =>
+      buildDocument({
+        title,
+        teamId: admin.teamId,
+        userId: admin.id,
+        collectionId: database.collectionId,
+        parentDocumentId: database.id,
+      });
+    const alpha = await build("Alpha report");
+    const beta = await build("Beta");
+    const gamma = await build("Gamma");
+    await build("1000 items");
+    await build("under_score");
+    await build("back\\slash");
+
+    await updateValues(admin, beta.id, { [notes.id]: "Takes 100% effort" });
+    await updateValues(admin, gamma.id, { [status.id]: urgent });
+    await updateValues(admin, alpha.id, { [status.id]: later });
+
+    return { admin, database, status, urgent };
+  }
+
+  const search = async (
+    user: User,
+    body: Record<string, unknown>
+  ): Promise<string[]> => {
+    const res = await server.post("/api/databaseRows.query", user, { body });
+    expect(res.status).toEqual(200);
+    const json = await res.json();
+    return json.data.documents
+      .map((document: { title: string }) => document.title)
+      .sort();
+  };
+
+  it("should find rows by title, text value and choice name", async () => {
+    const { admin, database } = await buildSearchRows();
+    const databaseId = database.id;
+
+    expect(await search(admin, { databaseId, query: "report" })).toEqual([
+      "Alpha report",
+    ]);
+    expect(await search(admin, { databaseId, query: "EFFORT" })).toEqual([
+      "Beta",
+    ]);
+    expect(await search(admin, { databaseId, query: "urg" })).toEqual([
+      "Gamma",
+    ]);
+    expect(await search(admin, { databaseId, query: "   " })).toHaveLength(6);
+  });
+
+  it("should match wildcards only as themselves", async () => {
+    const { admin, database } = await buildSearchRows();
+    const databaseId = database.id;
+
+    expect(await search(admin, { databaseId, query: "100%" })).toEqual([
+      "Beta",
+    ]);
+    expect(await search(admin, { databaseId, query: "a_p" })).toEqual([]);
+    expect(await search(admin, { databaseId, query: "r_s" })).toEqual([
+      "under_score",
+    ]);
+    expect(await search(admin, { databaseId, query: "k\\s" })).toEqual([
+      "back\\slash",
+    ]);
+  });
+
+  it("should combine the search with the filters", async () => {
+    const { admin, database, status, urgent } = await buildSearchRows();
+    const filters = [
+      {
+        propertyId: status.id,
+        operator: DatabaseFilterOperator.Is,
+        value: urgent,
+      },
+    ];
+
+    expect(
+      await search(admin, { databaseId: database.id, filters, query: "gam" })
+    ).toEqual(["Gamma"]);
+    expect(
+      await search(admin, { databaseId: database.id, filters, query: "alpha" })
+    ).toEqual([]);
+  });
+
+  it("should apply the search to calculations", async () => {
+    const { admin, database } = await buildSearchRows();
+
+    const res = await server.post("/api/databaseRows.calculate", admin, {
+      body: {
+        databaseId: database.id,
+        query: "a",
+        calculations: { title: "count_all" },
+      },
+    });
+    expect(res.status).toEqual(200);
+    // Alpha report, Beta, Gamma and back\slash have an "a" in their title,
+    // and Alpha report is also Later.
+    expect((await res.json()).data.title).toEqual(4);
+  });
+
+  it("should not search the rows of a database the user cannot read", async () => {
+    const { database } = await buildSearchRows();
+    const outsider = await buildUser();
+
+    const res = await server.post("/api/databaseRows.query", outsider, {
+      body: { databaseId: database.id, query: "alpha" },
+    });
+    expect(res.status).toEqual(403);
+  });
+
+  it("should reject a query that is too long", async () => {
+    const { admin, database } = await buildDatabase();
+
+    const res = await server.post("/api/databaseRows.query", admin, {
+      body: { databaseId: database.id, query: "a".repeat(201) },
+    });
+    expect(res.status).toEqual(400);
   });
 });

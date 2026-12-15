@@ -111,10 +111,30 @@ export default async function propertyValuesWriter(
   }
 
   if (fileIds.size) {
+    // A file the document already holds stays valid, such as a file of a
+    // duplicated row, which refers to an attachment of the original row.
+    const heldIds = (
+      await DocumentPropertyValue.findAll({
+        attributes: ["valueIds"],
+        where: {
+          documentId: document.id,
+          teamId: document.teamId,
+          propertyId: properties
+            .filter((property) => property.type === DatabasePropertyType.File)
+            .map((property) => property.id),
+        },
+        transaction,
+      })
+    ).flatMap((value) => value.valueIds ?? []);
+
     // The name, type and size come from the attachments rather than from the
     // request, which only decides which attachments the value holds.
     const attachments = await Attachment.findAll({
-      where: { id: [...fileIds], teamId: user.teamId, documentId: document.id },
+      where: {
+        id: [...fileIds],
+        teamId: user.teamId,
+        [Op.or]: [{ documentId: document.id }, { id: heldIds }],
+      },
       transaction,
     });
     const attachmentsById = new Map(attachments.map((a) => [a.id, a]));

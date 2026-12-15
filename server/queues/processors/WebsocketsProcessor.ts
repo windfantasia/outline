@@ -9,6 +9,7 @@ import {
   GroupMembership,
   GroupUser,
   Pin,
+  Database,
   DatabaseProperty,
   DatabaseView,
   DocumentPropertyValue,
@@ -630,6 +631,22 @@ export default class WebsocketsProcessor {
         return socketio
           .to(`user-${event.actorId}`)
           .emit(event.name, presentImport(importModel));
+      }
+
+      case "databases.update": {
+        const database = await Database.findByPk(event.modelId, {
+          attributes: ["documentId", "description"],
+        });
+        const channel = database
+          ? await this.getDatabaseChannel(database.documentId)
+          : undefined;
+        if (!database || !channel) {
+          return;
+        }
+        return socketio.to(channel).emit(event.name, {
+          id: database.documentId,
+          description: database.description,
+        });
       }
 
       case "database_properties.create":

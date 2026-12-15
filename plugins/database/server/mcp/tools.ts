@@ -556,6 +556,13 @@ export const filterOperatorSchema = z
     "Whether rows must match all filters (and, the default) or any (or)."
   );
 
+export const searchQuerySchema = z
+  .string()
+  .max(200)
+  .describe(
+    "Only rows whose title, text, url, email or phone value, or chosen select or status names contain this text, ignoring case."
+  );
+
 export const sortsSchema = z
   .array(
     z.object({
@@ -687,6 +694,7 @@ export function databaseRowTools(server: McpServer, scopes: string[]) {
           ),
           filters: filtersSchema.optional(),
           filterOperator: filterOperatorSchema.optional(),
+          query: searchQuerySchema.optional(),
           sorts: sortsSchema.optional(),
           offset: z.coerce
             .number()
@@ -720,6 +728,7 @@ export function databaseRowTools(server: McpServer, scopes: string[]) {
                 ? toFilters(properties, input.filters)
                 : undefined,
               filterOperator: input.filterOperator,
+              query: input.query,
             },
             context
           );

@@ -30,7 +30,9 @@ import {
   useDropToCreateStar,
   useDropToReorderStar,
 } from "../hooks/useDragAndDrop";
+import { useDatabaseRowState } from "../hooks/useDatabaseRowState";
 import { useSidebarLabelAndIcon } from "../hooks/useSidebarLabelAndIcon";
+import { isDatabaseRowActive } from "./databaseViewRows";
 import SidebarExpansionContext, {
   useSidebarExpansionState,
 } from "./SidebarExpansionContext";
@@ -109,7 +111,12 @@ const StarredDocumentLink = observer(function StarredDocumentLink({
   const childDocuments = documentCollection
     ? documentCollection.getChildrenForDocument(document.id)
     : emptyChildDocuments;
-  const hasChildDocuments = childDocuments.length > 0;
+  const { isDatabase, hasViews, isRowOpen } = useDatabaseRowState(
+    document.id,
+    sidebarContext
+  );
+  // A database can be expanded to show its views, without documents.
+  const hasChildDocuments = childDocuments.length > 0 || hasViews;
   const displayChildDocuments = expanded && !isDragging;
   const parentRef = React.useRef<HTMLDivElement>(null);
 
@@ -120,10 +127,18 @@ const StarredDocumentLink = observer(function StarredDocumentLink({
         url: document.path,
         title: document.title,
         sidebarContext,
-        collapsedChildren: displayChildDocuments ? undefined : childDocuments,
+        // The documents below a database are not shown in the sidebar.
+        collapsedChildren:
+          displayChildDocuments || isDatabase ? undefined : childDocuments,
       },
     ],
-    [document, sidebarContext, displayChildDocuments, childDocuments]
+    [
+      document,
+      sidebarContext,
+      displayChildDocuments,
+      childDocuments,
+      isDatabase,
+    ]
   );
   useSidebarNavigation(parentRef, getNavigationItems);
   const expansion = useSidebarExpansionState(childDocuments);
@@ -193,14 +208,28 @@ const StarredDocumentLink = observer(function StarredDocumentLink({
       match: match | null,
       location: Location<{ sidebarContext?: SidebarContextType }>
     ) => {
-      if (location.state?.sidebarContext !== sidebarContext) {
-        return false;
+      const isAtDocument =
+        location.state?.sidebarContext === sidebarContext &&
+        (!!match || (!!document && location.pathname.endsWith(document.urlId)));
+
+      if (!isDatabase) {
+        return isAtDocument;
       }
-      return (
-        !!match || (!!document && location.pathname.endsWith(document.urlId))
-      );
+      return isDatabaseRowActive({
+        isAtDatabase: isAtDocument,
+        isRowOpen,
+        isExpanded: displayChildDocuments,
+        hasViews,
+      });
     },
-    [sidebarContext, document]
+    [
+      sidebarContext,
+      document,
+      isDatabase,
+      isRowOpen,
+      displayChildDocuments,
+      hasViews,
+    ]
   );
 
   const menu = (

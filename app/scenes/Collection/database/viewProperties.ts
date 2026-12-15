@@ -22,6 +22,21 @@ export function boardGroupProperty<
 }
 
 /**
+ * Returns the properties shown as columns of the table beside a timeline.
+ *
+ * @param properties the properties of the collection in schema order.
+ * @param tableIds the saved ids of the properties to show, in order.
+ * @returns the properties to show in the saved order, ignoring ids of deleted
+ * properties, or none when no ids are saved.
+ */
+export function timelineTableProperties<T extends { id: string }>(
+  properties: T[],
+  tableIds?: string[]
+): T[] {
+  return tableIds ? visibleProperties(properties, tableIds) : [];
+}
+
+/**
  * Returns the properties a view shows for each row, in display order.
  *
  * A saved list of ids decides what is shown and in which order. Without one a

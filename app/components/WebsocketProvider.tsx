@@ -849,6 +849,13 @@ function useDatabaseHandlers() {
       }
     });
 
+    socket.on(
+      "databases.update",
+      (event: { id: string; description: string | null }) => {
+        database.applyDatabaseUpdate(event);
+      }
+    );
+
     socket.on("database_properties.create", (event: DatabaseProperty) => {
       database.addProperty(event);
     });

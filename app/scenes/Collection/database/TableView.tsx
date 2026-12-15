@@ -69,6 +69,7 @@ import { TableGroupHeader } from "./TableGroupHeader";
 import { groupRowValues, groupRows, isGroupable } from "./tableGroups";
 import useStructureKey from "./useStructureKey";
 import { flattenTree, type TreeEntry } from "./tableTree";
+import { useDatabaseSearch } from "./DatabaseSearchContext";
 import useAllRows, { maxRows } from "./useAllRows";
 import type { ViewProps } from "./common";
 
@@ -145,7 +146,9 @@ const TableView = observer(function TableView_({
     [properties, config?.visiblePropertyIds]
   );
 
-  const queryKey = JSON.stringify([filters, filterOperator, sorts]);
+  const search = useDatabaseSearch();
+  const query = search || undefined;
+  const queryKey = JSON.stringify([filters, filterOperator, sorts, query]);
   // Results of formulas are calculated again when a formula changes.
   const formulaRevision = database.formulaRevision;
   // Rows are loaded again when documents are added to or removed from the
@@ -160,6 +163,7 @@ const TableView = observer(function TableView_({
           filters,
           filterOperator,
           sorts,
+          query,
           offset,
           limit: pageSize,
         });
@@ -240,14 +244,19 @@ const TableView = observer(function TableView_({
     filterOperator,
     activeCalculations,
     refresh,
+    query,
   ]);
 
   // The footer is calculated again a moment after the last change.
   useEffect(() => {
-    const [calcFilters, calcOperator, calcs] = JSON.parse(calculateKey) as [
+    const [calcFilters, calcOperator, calcs, , calcQuery] = JSON.parse(
+      calculateKey
+    ) as [
       typeof filters,
       typeof filterOperator | null,
       Record<string, DatabaseCalculation>,
+      number,
+      string | null,
     ];
     if (Object.keys(calcs).length === 0) {
       setResults({});
@@ -261,6 +270,7 @@ const TableView = observer(function TableView_({
           // An operator that is not set comes back from JSON as null.
           filterOperator: calcOperator ?? undefined,
           calculations: calcs,
+          query: calcQuery ?? undefined,
         })
         .then((res) => {
           if (!cancelled) {

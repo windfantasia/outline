@@ -8,10 +8,6 @@ import styled from "styled-components";
 import type { NavigationNode } from "@shared/types";
 import { isMobile } from "@shared/utils/browser";
 import { sortNavigationNodes } from "@shared/utils/collections";
-import {
-  flattenExpandedTree,
-  type FlattenedTreeNode,
-} from "@shared/utils/tree";
 import type Collection from "~/models/Collection";
 import type Document from "~/models/Document";
 import type GroupMembership from "~/models/GroupMembership";
@@ -20,11 +16,13 @@ import { useActiveSidebarContext } from "~/hooks/useActiveSidebarContext";
 import { useComputed } from "~/hooks/useComputed";
 import useStores from "~/hooks/useStores";
 import { useScrollMargin } from "../hooks/useScrollMargin";
+import { DatabaseViewLink } from "./DatabaseViewLink";
 import DocumentLink from "./DocumentLink";
 import { useDraggedItemId, useSidebarScrollElement } from "./DragActiveContext";
 import { isActiveSidebarContext, useSidebarContext } from "./SidebarContext";
 import { useSidebarExpansion } from "./SidebarExpansionContext";
 import { useSidebarNavigation } from "./SidebarNavigation";
+import { flattenSidebarTree, type SidebarTreeRow } from "./databaseViewRows";
 
 // Approximate rendered row height, rows are measured once mounted.
 const ROW_HEIGHT = 30;
@@ -63,7 +61,7 @@ export const DocumentTree = observer(function DocumentTree({
   membership,
   prefetchDocument,
 }: Props) {
-  const { documents } = useStores();
+  const { documents, database } = useStores();
   const expansion = useSidebarExpansion();
   const sidebarContext = useSidebarContext();
   const activeSidebarContext = useActiveSidebarContext();
@@ -84,11 +82,13 @@ export const DocumentTree = observer(function DocumentTree({
   const rows = useComputed(
     () =>
       withChildDepth(
-        flattenExpandedTree({
+        flattenSidebarTree({
           nodes,
           depth,
           parentId,
           isExpanded: (nodeId) => expansion.isExpanded(nodeId),
+          isDatabase: (documentId) => database.isDatabase(documentId),
+          getViews: (databaseId) => database.viewsFor(databaseId),
           getChildren: (node) => {
             // Show an unpublished draft below its parent while it is open.
             if (
@@ -107,23 +107,31 @@ export const DocumentTree = observer(function DocumentTree({
         }),
         depth
       ),
-    [nodes, depth, parentId, collection, expansion, activeDraft]
+    [nodes, depth, parentId, collection, expansion, activeDraft, database]
   );
 
   // Scoped to this tree so that a navigation re-renders only the trees whose
   // active row changes.
   const activeIndex = useComputed(() => {
     const activeId = documents.active?.id;
-    return activeId ? rows.findIndex((row) => row.node.id === activeId) : -1;
+    return activeId
+      ? rows.findIndex(
+          (row) => row.kind === "document" && row.node.id === activeId
+        )
+      : -1;
   }, [rows, documents]);
   const activeParentId = useComputed(() => {
     const parentId = documents.active?.parentDocumentId;
-    return parentId && rows.some((row) => row.node.id === parentId)
+    return parentId &&
+      rows.some((row) => row.kind === "document" && row.node.id === parentId)
       ? parentId
       : undefined;
   }, [rows, documents]);
   const draggedIndex = React.useMemo(
-    () => rows.findIndex((row) => row.node.id === draggedItemId),
+    () =>
+      rows.findIndex(
+        (row) => row.kind === "document" && row.node.id === draggedItemId
+      ),
     [rows, draggedItemId]
   );
 
@@ -151,7 +159,7 @@ export const DocumentTree = observer(function DocumentTree({
     [scrollElement]
   );
   const getItemKey = React.useCallback(
-    (index: number) => rows[index].node.id,
+    (index: number) => rows[index].key,
     [rows]
   );
 
@@ -180,10 +188,11 @@ export const DocumentTree = observer(function DocumentTree({
   const isActiveRowRendered = virtualItems.some(
     (item) => item.index === activeIndex
   );
+  const activeRow = activeIndex === -1 ? undefined : rows[activeIndex];
   const activeNodeId =
-    activeIndex === -1 ? undefined : rows[activeIndex].node.id;
+    activeRow?.kind === "document" ? activeRow.node.id : undefined;
   const activeHasChildren =
-    activeIndex !== -1 && rows[activeIndex].node.children.length > 0;
+    activeRow?.kind === "document" && activeRow.node.children.length > 0;
 
   // Only scroll the tree that matches the navigation context so a document
   // rendered in multiple contexts (collections/starred/shared) doesn't jump to
@@ -223,15 +232,23 @@ export const DocumentTree = observer(function DocumentTree({
 
   const getNavigationItems = React.useCallback(
     () =>
-      rows.map((row) => ({
-        id: row.node.id,
-        url: row.node.url,
-        title: row.node.title,
-        sidebarContext,
-        collapsedChildren: expansion.isExpanded(row.node.id)
-          ? undefined
-          : row.node.children,
-      })),
+      rows.flatMap((row) =>
+        row.kind === "document"
+          ? [
+              {
+                id: row.node.id,
+                url: row.node.url,
+                title: row.node.title,
+                sidebarContext,
+                // The documents below a database are not shown in the sidebar.
+                collapsedChildren:
+                  expansion.isExpanded(row.node.id) || row.isDatabase
+                    ? undefined
+                    : row.node.children,
+              },
+            ]
+          : []
+      ),
     [rows, expansion, sidebarContext]
   );
   useSidebarNavigation(containerRef, getNavigationItems);
@@ -240,15 +257,20 @@ export const DocumentTree = observer(function DocumentTree({
   // as expanded when a child is added again.
   React.useEffect(() => {
     for (const row of rows) {
+      // A database can be expanded without documents, to show its views. It
+      // may not be known as a database yet while it is the open document.
       if (
+        row.kind === "document" &&
         !row.node.children.length &&
+        !row.hasViews &&
         row.node.id !== activeParentId &&
+        row.node.id !== activeNodeId &&
         expansion.isExpanded(row.node.id)
       ) {
         expansion.collapse(row.node.id);
       }
     }
-  }, [rows, expansion, activeParentId]);
+  }, [rows, expansion, activeParentId, activeNodeId]);
 
   // Rows outside of the rendered range are replaced by spacers of the same
   // height, so that the rows keep their place in the normal document flow.
@@ -263,18 +285,26 @@ export const DocumentTree = observer(function DocumentTree({
       <React.Fragment key={item.key}>
         {gap > 0 && <div style={{ height: gap }} />}
         <Row data-index={item.index} ref={virtualizer.measureElement}>
-          <DocumentLink
-            node={row.node}
-            collection={collection}
-            membership={membership}
-            prefetchDocument={prefetchDocument}
-            isDraft={row.node.isDraft}
-            depth={row.depth}
-            index={row.index}
-            parentId={row.parentId}
-            hasChildren={row.hasChildren}
-            trailingAncestors={row.trailingAncestors}
-          />
+          {row.kind === "view" ? (
+            <DatabaseViewLink
+              view={row.view}
+              databaseId={row.databaseId}
+              depth={row.depth}
+            />
+          ) : (
+            <DocumentLink
+              node={row.node}
+              collection={collection}
+              membership={membership}
+              prefetchDocument={prefetchDocument}
+              isDraft={row.node.isDraft}
+              depth={row.depth}
+              index={row.index}
+              parentId={row.parentId}
+              hasChildren={row.hasChildren}
+              trailingAncestors={row.trailingAncestors}
+            />
+          )}
         </Row>
       </React.Fragment>
     );
@@ -305,18 +335,22 @@ const Row = styled.div`
  * @returns the rows with adjusted depths.
  */
 function withChildDepth(
-  rows: FlattenedTreeNode[],
+  rows: SidebarTreeRow[],
   depth: number
-): FlattenedTreeNode[] {
+): SidebarTreeRow[] {
   if (depth !== 0) {
     return rows;
   }
 
-  const adjust = (row: FlattenedTreeNode): FlattenedTreeNode =>
+  const adjust = <T extends { depth: number }>(row: T): T =>
     row.depth === 0 ? row : { ...row, depth: row.depth + 1 };
 
-  return rows.map((row) => ({
-    ...adjust(row),
-    trailingAncestors: row.trailingAncestors.map(adjust),
-  }));
+  return rows.map((row) =>
+    row.kind === "view"
+      ? adjust(row)
+      : {
+          ...adjust(row),
+          trailingAncestors: row.trailingAncestors.map(adjust),
+        }
+  );
 }

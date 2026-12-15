@@ -424,6 +424,81 @@ export function buildFilterConditions(
   return conditions.map((condition) => Sequelize.literal(condition));
 }
 
+/** The types of properties whose stored text is searched. */
+const searchedTextTypes: DatabasePropertyType[] = [
+  DatabasePropertyType.Text,
+  DatabasePropertyType.Url,
+  DatabasePropertyType.Email,
+  DatabasePropertyType.Phone,
+];
+
+/** The types of properties whose choice names are searched. */
+const searchedChoiceTypes: DatabasePropertyType[] = [
+  DatabasePropertyType.Select,
+  DatabasePropertyType.Status,
+  DatabasePropertyType.MultiSelect,
+];
+
+/**
+ * Builds the condition that selects documents matching a search of a
+ * database: the title, the value of a text, url, email or phone property, or
+ * the name of a chosen select, status or multi-select choice contains the
+ * query, ignoring case. Wildcards in the query match only themselves.
+ *
+ * @param query the text to search for.
+ * @param properties the properties of the database.
+ * @returns the SQL condition, or undefined when the query is blank.
+ */
+export function buildSearchCondition(
+  query: string | undefined,
+  properties: DatabaseProperty[]
+): Literal | undefined {
+  const text = query?.trim();
+  if (!text) {
+    return undefined;
+  }
+
+  const matches = `ILIKE ${escape(QueryHelper.likeContains(text))} ESCAPE '\\'`;
+  const lowerText = text.toLowerCase();
+  const parts = [`"document"."title" ${matches}`];
+
+  const textPropertyIds = properties
+    .filter((property) => searchedTextTypes.includes(property.type))
+    .map((property) => escape(property.id));
+  if (textPropertyIds.length) {
+    parts.push(
+      `EXISTS (SELECT 1 FROM "document_property_values" AS "v" WHERE "v"."documentId" = "document"."id" AND "v"."propertyId" IN (${textPropertyIds.join(
+        ", "
+      )}) AND "v"."valueText" ${matches})`
+    );
+  }
+
+  // Values hold the ids of choices, so the choices whose name matches are
+  // found first and the values are searched for their ids.
+  for (const property of properties) {
+    if (!searchedChoiceTypes.includes(property.type)) {
+      continue;
+    }
+    const choiceIds = (property.options?.choices ?? [])
+      .filter(
+        (choice) =>
+          DatabasePropertyHelper.isUUID(choice.id) &&
+          choice.name.toLowerCase().includes(lowerText)
+      )
+      .map((choice) => escape(choice.id));
+    if (choiceIds.length) {
+      parts.push(
+        exists(
+          property.id,
+          `"v"."valueIds" && ARRAY[${choiceIds.join(", ")}]::uuid[]`
+        )
+      );
+    }
+  }
+
+  return Sequelize.literal(`(${parts.join(" OR ")})`);
+}
+
 /**
  * Builds the condition that selects documents by the period their value of a
  * date property covers.

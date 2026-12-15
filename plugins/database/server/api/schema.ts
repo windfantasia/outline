@@ -145,6 +145,12 @@ const calculations = z
 
 const sorts = z.array(SortSchema).max(DatabaseValidation.maxConditions);
 
+/** A search of the rows. A blank query searches nothing. */
+const query = z.string().trim().max(200).optional();
+
+/** The longest description a database can have. */
+const maxDescriptionLength = 1000;
+
 const ViewConfigSchema = z.object({
   filters: filters.optional(),
   filterOperator: filterOperator.optional(),
@@ -170,6 +176,10 @@ const ViewConfigSchema = z.object({
       dependencyPropertyId: z.uuid().optional(),
       autoShift: z.boolean().optional(),
       sectionPropertyId: z.uuid().optional(),
+      tablePropertyIds: z
+        .array(z.uuid())
+        .max(DatabaseValidation.maxProperties)
+        .optional(),
     })
     .optional(),
   openIn: z.enum(["side", "center", "full"]).optional(),
@@ -241,6 +251,21 @@ export const DatabasesListSchema = BaseSchema.extend({
 });
 
 export type DatabasesListReq = z.infer<typeof DatabasesListSchema>;
+
+export const DatabasesUpdateSchema = BaseSchema.extend({
+  body: z.object({
+    id: z.uuid(),
+    /** A short plain text description, a blank one or null removes it. */
+    description: z
+      .string()
+      .trim()
+      .max(maxDescriptionLength)
+      .nullable()
+      .transform((value) => value || null),
+  }),
+});
+
+export type DatabasesUpdateReq = z.infer<typeof DatabasesUpdateSchema>;
 
 export const DatabasePropertiesListSchema = BaseSchema.extend({
   body: z.object({
@@ -351,6 +376,8 @@ export const DatabaseRowsQuerySchema = BaseSchema.extend({
       range: RangeSchema.optional(),
       /** Only rows that have no date are returned. */
       withoutDate: z.boolean().optional(),
+      /** Only rows whose title, text or choice names contain this text. */
+      query,
     })
     .refine((val) => !(val.range && val.withoutDate), {
       error: "range and withoutDate cannot be used together",
@@ -368,6 +395,8 @@ export const DatabaseRowsCalculateSchema = BaseSchema.extend({
     filters: filters.optional(),
     /** How the filters are combined, defaults to that of the view. */
     filterOperator: filterOperator.optional(),
+    /** Only rows whose title, text or choice names contain this text. */
+    query,
     /** The calculation to compute, by property id or "title". */
     calculations,
   }),
@@ -402,6 +431,8 @@ export const DatabaseRowsExportSchema = BaseSchema.extend({
     filterOperator: filterOperator.optional(),
     /** Sorts to apply, as in the view being exported. */
     sorts: sorts.optional(),
+    /** Only rows whose title, text or choice names contain this text. */
+    query,
     /** The properties to write as columns, in order. Defaults to all. */
     propertyIds: z
       .array(z.uuid())

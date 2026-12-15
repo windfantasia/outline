@@ -2,7 +2,7 @@ import { chunk } from "es-toolkit/compat";
 import { Op, QueryTypes } from "sequelize";
 import { sleep } from "@shared/utils/timers";
 import Logger from "@server/logging/Logger";
-import { Document, Attachment } from "@server/models";
+import { Document, Attachment, DocumentPropertyValue } from "@server/models";
 import { DocumentHelper } from "@server/models/helpers/DocumentHelper";
 import { ProsemirrorHelper } from "@server/models/helpers/ProsemirrorHelper";
 import DeleteAttachmentTask from "@server/queues/tasks/DeleteAttachmentTask";
@@ -33,14 +33,28 @@ export default async function documentPermanentDeleter(documents: Document[]) {
       DocumentHelper.toProsemirror(document)
     );
 
+    // Find the ids held by the property values of the document, which include
+    // the attachments of its file values. Ids of other kinds of values, such as
+    // users, are not ids of attachments and are not found below.
+    const idsInValues = (
+      await DocumentPropertyValue.findAll({
+        attributes: ["valueIds"],
+        where: { documentId: document.id, teamId: document.teamId },
+      })
+    ).flatMap((value) => value.valueIds ?? []);
+
     // Find attachments owned by this team that were uploaded to this document
-    // or are referenced in its text, skipping those already handled in this batch.
+    // or are referenced in its text or values, skipping those already handled
+    // in this batch.
     const attachmentIds = (
       await Attachment.findAll({
         attributes: ["id"],
         where: {
           teamId: document.teamId,
-          [Op.or]: [{ documentId: document.id }, { id: attachmentIdsInText }],
+          [Op.or]: [
+            { documentId: document.id },
+            { id: [...new Set([...attachmentIdsInText, ...idsInValues])] },
+          ],
         },
       })
     )
@@ -50,8 +64,29 @@ export default async function documentPermanentDeleter(documents: Document[]) {
       checkedAttachmentIds.add(attachmentId)
     );
 
+    // A file value of a document outside this batch, such as a duplicate of
+    // the document, refers to the same attachment as the original value.
+    const attachmentIdsInOtherValues = new Set(
+      attachmentIds.length
+        ? (
+            await DocumentPropertyValue.findAll({
+              attributes: ["valueIds"],
+              where: {
+                teamId: document.teamId,
+                documentId: { [Op.notIn]: documentIds },
+                valueIds: { [Op.overlap]: attachmentIds },
+              },
+            })
+          ).flatMap((value) => value.valueIds ?? [])
+        : []
+    );
+
     await Promise.all(
       attachmentIds.map(async (attachmentId) => {
+        if (attachmentIdsInOtherValues.has(attachmentId)) {
+          return;
+        }
+
         // Check if the attachment is referenced in any documents outside this
         // batch – this is needed as it's easy to copy and paste content between
         // documents. An uploaded attachment may end up referenced in multiple

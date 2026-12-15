@@ -1,5 +1,5 @@
 import { DatabaseViewType } from "@shared/types";
-import { viewProperties } from "./viewProperties";
+import { timelineTableProperties, viewProperties } from "./viewProperties";
 
 const properties = [{ id: "a" }, { id: "b" }, { id: "c" }];
 const ids = (list: { id: string }[]) => list.map((property) => property.id);
@@ -40,5 +40,21 @@ describe("viewProperties", () => {
     expect(
       ids(viewProperties(properties, DatabaseViewType.Board, ["b", "c"], "b"))
     ).toEqual(["c"]);
+  });
+});
+
+describe("timelineTableProperties", () => {
+  it("shows no columns when none are saved", () => {
+    expect(timelineTableProperties(properties)).toEqual([]);
+  });
+
+  it("follows the saved order and ignores deleted and repeated ids", () => {
+    expect(
+      ids(timelineTableProperties(properties, ["c", "gone", "a", "c"]))
+    ).toEqual(["c", "a"]);
+  });
+
+  it("shows no columns for an empty list", () => {
+    expect(timelineTableProperties(properties, [])).toEqual([]);
   });
 });

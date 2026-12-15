@@ -31,6 +31,7 @@ import type {
   UserPasskey,
   WebhookSubscription,
   Pin,
+  Database,
   DatabaseProperty,
   DatabaseView,
   Star,
@@ -430,6 +431,12 @@ export type TeamEvent = BaseEvent<Team> & {
   name: "teams.create" | "teams.update" | "teams.delete" | "teams.destroy";
 };
 
+export type DatabaseEvent = BaseEvent<Database> & {
+  name: "databases.update";
+  /** The id of the database, which is the id of its document. */
+  modelId: string;
+};
+
 export type DatabasePropertyEvent = BaseEvent<DatabaseProperty> & {
   name:
     | "database_properties.create"
@@ -602,6 +609,7 @@ export type Event =
   | DocumentMovedEvent
   | DocumentGroupEvent
   | PinEvent
+  | DatabaseEvent
   | DatabasePropertyEvent
   | DatabaseViewEvent
   | DocumentPropertiesEvent

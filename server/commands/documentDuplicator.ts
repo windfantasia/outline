@@ -6,6 +6,7 @@ import type { DocumentReference } from "@server/models/helpers/ProsemirrorHelper
 import { ProsemirrorHelper } from "@server/models/helpers/ProsemirrorHelper";
 import type { Context } from "@server/types";
 import { generateUrlId } from "@server/utils/url";
+import databaseDuplicator from "./databaseDuplicator";
 import documentCreator from "./documentCreator";
 
 type Props = {
@@ -337,6 +338,16 @@ async function duplicateRoots(
       publish: publish ?? !!roots[index].document.publishedAt,
     });
   }
+
+  // Databases and the values of rows are copied once every duplicate exists,
+  // so that references between them can be remapped to the copies.
+  const documentIds = new Map<string, string>();
+  const collectIds = (item: DuplicateItem) => {
+    documentIds.set(item.original.id, item.id);
+    item.children.forEach(collectIds);
+  };
+  items.forEach(collectIds);
+  await databaseDuplicator(ctx, { documentIds });
 
   return newDocuments;
 }

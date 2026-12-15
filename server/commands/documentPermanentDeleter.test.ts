@@ -1,9 +1,16 @@
 import { subDays } from "date-fns";
+import { DatabasePropertyType } from "@shared/types";
 import { errToString } from "@shared/utils/error";
 import { parser } from "@server/editor";
-import { Attachment, Document } from "@server/models";
+import {
+  Attachment,
+  DatabaseProperty,
+  Document,
+  DocumentPropertyValue,
+} from "@server/models";
 import {
   buildAttachment,
+  buildDatabaseDocument,
   buildDocument,
   buildDraftDocument,
 } from "@server/test/factories";
@@ -245,6 +252,78 @@ describe("documentPermanentDeleter", () => {
     expect(schedule).toHaveBeenCalledWith(
       expect.objectContaining({ attachmentId: attachment.id })
     );
+  });
+
+  describe("file values", () => {
+    async function buildFileValue(document: Document, attachment: Attachment) {
+      const database = await buildDatabaseDocument({
+        teamId: document.teamId,
+      });
+      const property = await DatabaseProperty.create({
+        databaseId: database.id,
+        teamId: document.teamId,
+        name: "Files",
+        type: DatabasePropertyType.File,
+        index: "a",
+      });
+      return DocumentPropertyValue.create({
+        documentId: document.id,
+        propertyId: property.id,
+        databaseId: database.id,
+        teamId: document.teamId,
+        value: [attachment.id],
+        valueText: attachment.name,
+        valueIds: [attachment.id],
+      });
+    }
+
+    it("should not destroy attachments held by a file value of another document", async () => {
+      const document = await buildDocument({
+        publishedAt: subDays(new Date(), 90),
+        deletedAt: subDays(new Date(), 60),
+      });
+      const duplicate = await buildDocument({ teamId: document.teamId });
+      const held = await buildAttachment({
+        teamId: document.teamId,
+        documentId: document.id,
+      });
+      const unused = await buildAttachment({
+        teamId: document.teamId,
+        documentId: document.id,
+      });
+      await buildFileValue(document, held);
+      await buildFileValue(duplicate, held);
+
+      await documentPermanentDeleter([document]);
+
+      expect(schedule).toHaveBeenCalledTimes(1);
+      expect(schedule).toHaveBeenCalledWith({
+        attachmentId: unused.id,
+        teamId: document.teamId,
+      });
+    });
+
+    it("should destroy attachments held only by file values in the batch", async () => {
+      const original = await buildDocument();
+      const document = await buildDocument({
+        teamId: original.teamId,
+        publishedAt: subDays(new Date(), 90),
+        deletedAt: subDays(new Date(), 60),
+      });
+      const attachment = await buildAttachment({
+        teamId: original.teamId,
+        documentId: original.id,
+      });
+      await buildFileValue(document, attachment);
+
+      await documentPermanentDeleter([document]);
+
+      expect(schedule).toHaveBeenCalledTimes(1);
+      expect(schedule).toHaveBeenCalledWith({
+        attachmentId: attachment.id,
+        teamId: document.teamId,
+      });
+    });
   });
 
   it("should only schedule deletion of attachments owned by the document's team", async () => {

@@ -199,6 +199,8 @@ function ViewTab({
 }: ViewTabProps) {
   const { t } = useTranslation();
   const { database, dialogs, documents } = useStores();
+  const layouts = useViewLayouts();
+  const icon = layouts.find((layout) => layout.type === view.type)?.icon;
   const manage = !readOnly && !embedded;
   const { attributes, listeners, setNodeRef, transform, transition } =
     useSortable({ id: view.id, disabled: !manage });
@@ -277,6 +279,7 @@ function ViewTab({
           {...attributes}
           {...listeners}
         >
+          {icon && <TabIcon aria-hidden>{icon}</TabIcon>}
           {view.name}
         </Tab>
       </PopoverAnchor>
@@ -376,6 +379,9 @@ const Tabs = styled.div`
 `;
 
 const Tab = styled.button<{ $active?: boolean }>`
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   border: 0;
   padding: 4px 10px;
   border-radius: 4px;
@@ -390,6 +396,16 @@ const Tab = styled.button<{ $active?: boolean }>`
 
   &:hover {
     background: ${s("backgroundSecondary")};
+  }
+`;
+
+const TabIcon = styled.span`
+  display: inline-flex;
+  flex-shrink: 0;
+
+  svg {
+    width: 16px;
+    height: 16px;
   }
 `;
 

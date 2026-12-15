@@ -29,7 +29,7 @@ import {
 } from "~/components/primitives/Popover";
 import type { DatabaseProperty } from "~/stores/DatabaseStore";
 import { TextButton } from "./common";
-import { viewProperties } from "./viewProperties";
+import { timelineTableProperties, viewProperties } from "./viewProperties";
 
 type Props = {
   /** The layout of the view the properties are of. */
@@ -44,11 +44,16 @@ type Props = {
   readOnly: boolean;
   /** Called with the ids of the properties to show, in display order. */
   onChange: (visibleIds: string[]) => void;
+  /** The saved ids of the properties shown in the table of a timeline, in order. */
+  tableVisibleIds?: string[];
+  /** Called with the ids of the properties to show in the table of a timeline. */
+  onTableChange?: (tableIds: string[]) => void;
 };
 
 /**
  * A button that opens a popover to show, hide and reorder the properties of a
- * table, list, gallery or board.
+ * table, list, gallery, board or timeline. A timeline has two lists, one of the
+ * properties shown on its bars and one of those shown in its table.
  * Shown properties are dragged to reorder them, the eye shows or hides one.
  */
 export function PropertiesPanel({
@@ -58,19 +63,82 @@ export function PropertiesPanel({
   visibleIds,
   readOnly,
   onChange,
+  tableVisibleIds,
+  onTableChange,
 }: Props) {
   const { t } = useTranslation();
   const isMobile = useMobile();
+  const isTimeline = viewType === DatabaseViewType.Timeline;
+
+  return (
+    <Popover>
+      <PopoverTrigger>
+        <TextButton type="button" aria-label={t("Properties")}>
+          {isMobile ? <EyeIcon size={20} /> : t("Properties")}
+        </TextButton>
+      </PopoverTrigger>
+      <PopoverContent width={260} align="end" aria-label={t("Properties")}>
+        {isTimeline && <GroupTitle>{t("Timeline")}</GroupTitle>}
+        <PropertyList
+          shown={viewProperties(properties, viewType, visibleIds, excludeId)}
+          properties={properties}
+          excludeId={excludeId}
+          titles={sectionTitles(viewType, t)}
+          readOnly={readOnly}
+          onChange={onChange}
+        />
+        {isTimeline && onTableChange && (
+          <>
+            <GroupTitle>{t("Table")}</GroupTitle>
+            <PropertyList
+              shown={timelineTableProperties(properties, tableVisibleIds)}
+              properties={properties}
+              titles={{
+                shown: t("Shown in table"),
+                hidden: t("Hidden in table"),
+              }}
+              readOnly={readOnly}
+              onChange={onTableChange}
+            />
+          </>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+type PropertyListProps = {
+  /** The properties shown, in display order. */
+  shown: DatabaseProperty[];
+  /** The properties of the collection in schema order. */
+  properties: DatabaseProperty[];
+  /** The id of a property that is never listed. */
+  excludeId?: string;
+  /** The titles of the sections of shown and hidden properties. */
+  titles: { shown: string; hidden: string };
+  readOnly: boolean;
+  /** Called with the ids of the properties to show, in display order. */
+  onChange: (ids: string[]) => void;
+};
+
+/** The shown properties, which can be reordered, followed by the hidden ones. */
+function PropertyList({
+  shown,
+  properties,
+  excludeId,
+  titles,
+  readOnly,
+  onChange,
+}: PropertyListProps) {
+  const { t } = useTranslation();
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } })
   );
 
-  const shown = viewProperties(properties, viewType, visibleIds, excludeId);
   const shownIds = new Set(shown.map((property) => property.id));
   const hidden = properties.filter(
     (property) => property.id !== excludeId && !shownIds.has(property.id)
   );
-  const titles = sectionTitles(viewType, t);
 
   const handleDragEnd = ({ active, over }: DragEndEvent) => {
     if (!over || active.id === over.id) {
@@ -92,79 +160,77 @@ export function PropertiesPanel({
   };
 
   return (
-    <Popover>
-      <PopoverTrigger>
-        <TextButton type="button" aria-label={t("Properties")}>
-          {isMobile ? <EyeIcon size={20} /> : t("Properties")}
-        </TextButton>
-      </PopoverTrigger>
-      <PopoverContent width={260} align="end" aria-label={t("Properties")}>
-        <SectionHeader>
-          <SectionTitle>{titles.shown}</SectionTitle>
-          {!readOnly && shown.length > 0 && (
-            <TextButton type="button" onClick={() => onChange([])}>
-              {t("Hide all")}
-            </TextButton>
-          )}
-        </SectionHeader>
-        <DndContext
-          sensors={sensors}
-          modifiers={[restrictToVerticalAxis]}
-          collisionDetection={closestCenter}
-          onDragEnd={handleDragEnd}
-        >
-          <SortableContext
-            items={shown.map((property) => property.id)}
-            strategy={verticalListSortingStrategy}
-          >
-            {shown.map((property) => (
-              <PropertyRow
-                key={property.id}
-                property={property}
-                shown
-                readOnly={readOnly}
-                onToggle={() => toggle(property, false)}
-              />
-            ))}
-          </SortableContext>
-        </DndContext>
-        {hidden.length > 0 && (
-          <>
-            <SectionHeader>
-              <SectionTitle>{titles.hidden}</SectionTitle>
-              {!readOnly && (
-                <TextButton
-                  type="button"
-                  onClick={() =>
-                    onChange([
-                      ...shown.map((property) => property.id),
-                      ...hidden.map((property) => property.id),
-                    ])
-                  }
-                >
-                  {t("Show all")}
-                </TextButton>
-              )}
-            </SectionHeader>
-            {hidden.map((property) => (
-              <PropertyRow
-                key={property.id}
-                property={property}
-                shown={false}
-                readOnly={readOnly}
-                onToggle={() => toggle(property, true)}
-              />
-            ))}
-          </>
+    <>
+      <SectionHeader>
+        <SectionTitle>{titles.shown}</SectionTitle>
+        {!readOnly && shown.length > 0 && (
+          <TextButton type="button" onClick={() => onChange([])}>
+            {t("Hide all")}
+          </TextButton>
         )}
-      </PopoverContent>
-    </Popover>
+      </SectionHeader>
+      <DndContext
+        sensors={sensors}
+        modifiers={[restrictToVerticalAxis]}
+        collisionDetection={closestCenter}
+        onDragEnd={handleDragEnd}
+      >
+        <SortableContext
+          items={shown.map((property) => property.id)}
+          strategy={verticalListSortingStrategy}
+        >
+          {shown.map((property) => (
+            <PropertyRow
+              key={property.id}
+              property={property}
+              shown
+              readOnly={readOnly}
+              onToggle={() => toggle(property, false)}
+            />
+          ))}
+        </SortableContext>
+      </DndContext>
+      {hidden.length > 0 && (
+        <>
+          <SectionHeader>
+            <SectionTitle>{titles.hidden}</SectionTitle>
+            {!readOnly && (
+              <TextButton
+                type="button"
+                onClick={() =>
+                  onChange([
+                    ...shown.map((property) => property.id),
+                    ...hidden.map((property) => property.id),
+                  ])
+                }
+              >
+                {t("Show all")}
+              </TextButton>
+            )}
+          </SectionHeader>
+          {hidden.map((property) => (
+            <PropertyRow
+              key={property.id}
+              property={property}
+              shown={false}
+              readOnly={readOnly}
+              onToggle={() => toggle(property, true)}
+            />
+          ))}
+        </>
+      )}
+    </>
   );
 }
 
 /** The titles of the shown and hidden sections for a layout. */
 function sectionTitles(type: DatabaseViewType, t: TFunction) {
   switch (type) {
+    case DatabaseViewType.Timeline:
+      return {
+        shown: t("Shown on bars"),
+        hidden: t("Hidden on bars"),
+      };
     case DatabaseViewType.List:
       return { shown: t("Shown in list"), hidden: t("Hidden in list") };
     case DatabaseViewType.Gallery:
@@ -230,6 +296,13 @@ const SectionHeader = styled.div`
   align-items: center;
   justify-content: space-between;
   margin: 4px 0;
+`;
+
+const GroupTitle = styled.div`
+  margin: 4px 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: ${s("text")};
 `;
 
 const SectionTitle = styled.div`

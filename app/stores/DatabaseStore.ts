@@ -53,7 +53,12 @@ export type DatabaseSummary = {
   icon: string | null;
   /** The path of the database document in the app. */
   url: string;
+  /** A short plain text description of the database. */
+  description: string | null;
 };
+
+/** A database as the API lists it, with its views. */
+type ListedDatabase = DatabaseSummary & { views?: DatabaseView[] };
 
 /** The value a document holds for a property, as sent by the API. */
 type PresentedValue = {
@@ -84,6 +89,8 @@ type RowsQuery = {
   range?: { start: string; end: string };
   /** Only rows without a value of the date property are returned. */
   withoutDate?: boolean;
+  /** Only rows whose title, text or choice names contain this text. */
+  query?: string;
   offset?: number;
   limit?: number;
 };
@@ -328,13 +335,16 @@ export default class DatabaseStore {
       "/databases.list",
       collectionId ? { collectionId } : {}
     );
-    const items: DatabaseSummary[] = res.data;
-    runInAction(() => {
-      for (const item of items) {
-        this.databases.set(item.id, item);
-      }
-    });
-    return items;
+    const listed: ListedDatabase[] = res.data;
+    return runInAction(() =>
+      listed.map(({ views, ...summary }) => {
+        this.databases.set(summary.id, summary);
+        if (views) {
+          this.views.set(summary.id, [...views].sort(byIndex));
+        }
+        return summary;
+      })
+    );
   }
 
   /**
@@ -373,8 +383,13 @@ export default class DatabaseStore {
     this.discovering.add(databaseId);
     try {
       const res = await client.post("/databases.info", { id: databaseId });
-      const { views: _views, properties: _properties, ...summary } = res.data;
-      runInAction(() => this.databases.set(databaseId, summary));
+      const { views, properties: _properties, ...summary } = res.data;
+      runInAction(() => {
+        this.databases.set(databaseId, summary);
+        if (Array.isArray(views)) {
+          this.views.set(databaseId, [...views].sort(byIndex));
+        }
+      });
     } catch (err) {
       // The database may be gone already, or not be accessible to the user.
       Logger.debug("store", "Could not load a new database", {
@@ -411,6 +426,59 @@ export default class DatabaseStore {
       this.settledCollections.has(collectionId) ||
       this.settledCollections.has("all")
     );
+  }
+
+  /**
+   * Updates the description of a database. The change is shown immediately
+   * and reverted if the request fails.
+   *
+   * @param databaseId the database to update.
+   * @param attrs the description, null removes it.
+   * @throws the error of the request when it fails.
+   */
+  async updateDatabase(
+    databaseId: string,
+    attrs: { description: string | null }
+  ): Promise<void> {
+    const previous = this.databases.get(databaseId);
+    if (previous) {
+      runInAction(() =>
+        this.databases.set(databaseId, { ...previous, ...attrs })
+      );
+    }
+    try {
+      const res = await client.post("/databases.update", {
+        id: databaseId,
+        ...attrs,
+      });
+      this.applyDatabaseUpdate({
+        id: databaseId,
+        description: res.data.description ?? null,
+      });
+    } catch (err) {
+      if (previous) {
+        runInAction(() => this.databases.set(databaseId, previous));
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Applies a change of the attributes of a database, from a response or a
+   * websocket message. Databases that are not loaded are ignored.
+   *
+   * @param change the database and its new description.
+   */
+  @action
+  applyDatabaseUpdate(change: { id: string; description: string | null }) {
+    const database = this.databases.get(change.id);
+    if (!database) {
+      return;
+    }
+    this.databases.set(change.id, {
+      ...database,
+      description: change.description,
+    });
   }
 
   /**
@@ -640,6 +708,8 @@ export default class DatabaseStore {
     query: {
       filters?: DatabaseFilterItem[];
       filterOperator?: "and" | "or";
+      /** Only rows whose title, text or choice names contain this text. */
+      query?: string;
       calculations: Record<string, DatabaseCalculation>;
     }
   ) {

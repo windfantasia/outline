@@ -191,6 +191,9 @@ function fromViewConfig(config: DatabaseViewConfig, properties: Properties) {
       ),
       autoShift: config.timeline.autoShift,
       sectionProperty: nameOf(properties, config.timeline.sectionPropertyId),
+      tableProperties: config.timeline.tablePropertyIds?.map((id) =>
+        nameOf(properties, id)
+      ),
     },
     gallery: config.gallery,
     calendar: config.calendar,
@@ -268,6 +271,13 @@ export const viewConfigFields = {
         .nullable()
         .optional()
         .describe("The property the timeline is divided into sections by."),
+      tableProperties: z
+        .array(propertyRef)
+        .max(DatabaseValidation.maxProperties)
+        .optional()
+        .describe(
+          "The properties shown as columns of the table beside the bars, in order. The title is always shown."
+        ),
     })
     .optional()
     .describe("Settings of a timeline view."),
@@ -349,12 +359,16 @@ export function toViewConfig(
     config.openIn = input.openIn;
   }
   if (input.timeline) {
-    const { dependencyProperty, sectionProperty, ...rest } = input.timeline;
+    const { dependencyProperty, sectionProperty, tableProperties, ...rest } =
+      input.timeline;
     config.timeline = {
       ...config.timeline,
       ...Object.fromEntries(
         Object.entries(rest).filter(([, value]) => value !== undefined)
       ),
+      tablePropertyIds: tableProperties
+        ? tableProperties.map(idOf)
+        : config.timeline?.tablePropertyIds,
       dependencyPropertyId: optionalId(
         dependencyProperty,
         config.timeline?.dependencyPropertyId
