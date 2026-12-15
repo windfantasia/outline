@@ -313,6 +313,8 @@ router.post(
       icon,
       viewName,
       datePropertyName,
+      statusPropertyName,
+      statusChoiceNames,
     } = ctx.input.body;
     const viewType = ctx.input.body.viewType ?? DatabaseViewType.Table;
     const { user } = ctx.auth;
@@ -366,10 +368,43 @@ router.post(
       });
     }
 
+    // The columns of a board are the choices of a property.
+    let statusProperty: DatabaseProperty | undefined;
+    if (viewType === DatabaseViewType.Board) {
+      const [todo, inProgress, done] = statusChoiceNames ?? [
+        "Not started",
+        "In progress",
+        "Done",
+      ];
+      statusProperty = await DatabaseProperty.createWithCtx(ctx, {
+        name: statusPropertyName ?? "Status",
+        type: DatabasePropertyType.Status,
+        options: normalizeOptions(DatabasePropertyType.Status, {
+          choices: [
+            { id: randomUUID(), name: todo, color: "#4e5ba6", group: "todo" },
+            {
+              id: randomUUID(),
+              name: inProgress,
+              color: "#2f9e6f",
+              group: "in_progress",
+            },
+            { id: randomUUID(), name: done, color: "#d98a1f", group: "done" },
+          ],
+        }),
+        index: fractionalIndex(null, null),
+        databaseId: document.id,
+        teamId: document.teamId,
+        createdById: user.id,
+      });
+    }
+
     await DatabaseView.createWithCtx(ctx, {
       name: viewName ?? defaultViewName(viewType),
       type: viewType,
-      config: dateProperty ? { datePropertyId: dateProperty.id } : {},
+      config: {
+        ...(dateProperty ? { datePropertyId: dateProperty.id } : {}),
+        ...(statusProperty ? { groupByPropertyId: statusProperty.id } : {}),
+      },
       index: fractionalIndex(null, null),
       databaseId: document.id,
       teamId: document.teamId,

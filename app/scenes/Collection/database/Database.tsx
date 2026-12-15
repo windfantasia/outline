@@ -247,7 +247,8 @@ const Database = observer(function Database_({
     return null;
   }
 
-  if (properties.length === 0) {
+  // A view also works with only the titles of the rows.
+  if (properties.length === 0 && !view) {
     return (
       <EmptyState>
         <p>{t("Add a property to use the pages in this database as rows.")}</p>

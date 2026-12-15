@@ -160,6 +160,8 @@ function useDatabaseViewMenuItems(embeds: EmbedDescriptor[]): MenuItem[] {
           viewType: type,
           viewName: name,
           datePropertyName: t("Date"),
+          statusPropertyName: t("Status"),
+          statusChoiceNames: [t("Not started"), t("In progress"), t("Done")],
         });
         const view = created.views[0];
         if (!view) {

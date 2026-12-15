@@ -131,6 +131,13 @@ export default class DatabaseStore {
   private databaseCollections = new Set<string>();
 
   /**
+   * The collections for which a request by fetchDatabasesIfNeeded has ended,
+   * also when it failed.
+   */
+  @observable
+  private settledCollections = new Set<string>();
+
+  /**
    * The database each document is a row of, by document id. Null for a
    * document known not to be a row.
    */
@@ -344,7 +351,23 @@ export default class DatabaseStore {
     } catch (err) {
       runInAction(() => this.databaseCollections.delete(key));
       throw err;
+    } finally {
+      runInAction(() => this.settledCollections.add(key));
     }
+  }
+
+  /**
+   * Whether it is known which documents of a collection are databases, or
+   * loading them has failed and is not waited for.
+   *
+   * @param collectionId the collection.
+   * @returns false while the databases were not loaded yet.
+   */
+  hasSettledDatabases(collectionId: string): boolean {
+    return (
+      this.settledCollections.has(collectionId) ||
+      this.settledCollections.has("all")
+    );
   }
 
   /**
@@ -363,6 +386,8 @@ export default class DatabaseStore {
     viewType?: DatabaseViewType;
     viewName?: string;
     datePropertyName?: string;
+    statusPropertyName?: string;
+    statusChoiceNames?: [string, string, string];
   }): Promise<
     DatabaseSummary & {
       documentId: string;

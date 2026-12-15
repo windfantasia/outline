@@ -202,7 +202,7 @@ function databaseTools(server: McpServer, can: (route: string) => boolean) {
       {
         title: "Create database",
         description:
-          'Creates a database: a published document in a collection, which has no content of its own and shows its rows in views. Rows are created under it with "create_database_row". Nest it under another document with parentDocumentId, which must be in the same collection. The first view is a table unless viewType is given; a calendar or a timeline also gets a date property.',
+          'Creates a database: a published document in a collection, which has no content of its own and shows its rows in views. Rows are created under it with "create_database_row". Nest it under another document with parentDocumentId, which must be in the same collection. The first view is a table unless viewType is given; a calendar or a timeline also gets a date property, and a board a status property.',
         annotations: creates,
         inputSchema: z.object({
           collectionId: z

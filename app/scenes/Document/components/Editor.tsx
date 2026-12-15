@@ -111,6 +111,17 @@ function DocumentEditor(props: Props) {
     !rest.template &&
     document instanceof Document &&
     database.isDatabase(document.id);
+  // Whether the document is a database is not known until the databases of its
+  // collection are loaded. The editor is kept transparent until then, so that
+  // it does not flash before a database is displayed. A database has no content
+  // of its own, so documents with content are displayed right away.
+  const databasePending =
+    !!collectionId &&
+    !shareId &&
+    !rest.template &&
+    document instanceof Document &&
+    document.isEmpty &&
+    !database.hasSettledDatabases(collectionId);
   const commentingEnabled = !!team?.commentingEnabled;
 
   const iconColor = document.color ?? (first(colorPalette) as string);
@@ -317,6 +328,7 @@ function DocumentEditor(props: Props) {
             }
             extensions={extensions}
             editorStyle={editorStyle}
+            style={databasePending ? { opacity: 0 } : undefined}
             {...rest}
             canComment={commentingEnabled && can.comment}
           />

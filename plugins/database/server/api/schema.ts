@@ -210,6 +210,13 @@ export const DatabasesCreateSchema = BaseSchema.extend({
      * defaults to "Date".
      */
     datePropertyName: name.optional(),
+    /**
+     * The name of the status property created for a board, defaults to
+     * "Status".
+     */
+    statusPropertyName: name.optional(),
+    /** The names of its choices: to do, in progress and done. */
+    statusChoiceNames: z.tuple([name, name, name]).optional(),
   }),
 });
 
