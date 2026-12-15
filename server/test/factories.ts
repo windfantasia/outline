@@ -51,6 +51,7 @@ import {
   OAuthAuthentication,
   Relationship,
   Template,
+  Database,
 } from "@server/models";
 import { RelationshipType } from "@server/models/Relationship";
 import { SearchQuerySource } from "@server/models/SearchQuery";
@@ -457,6 +458,30 @@ export async function buildDocument(
     await collection?.addDocumentToStructure(document, 0);
   }
 
+  return document;
+}
+
+/**
+ * Creates a database: a published document in a collection that is marked as
+ * a database, whose child documents are its rows.
+ *
+ * @param overrides the attributes of the document, a collection is created
+ * when none is given.
+ * @returns the document of the database, whose id is the id of the database.
+ */
+export async function buildDatabaseDocument(
+  overrides: Partial<Document> & { userId?: string } = {}
+) {
+  const document = await buildDocument({
+    text: "",
+    fullWidth: true,
+    ...overrides,
+  });
+  await Database.create({
+    documentId: document.id,
+    teamId: document.teamId,
+    createdById: document.createdById,
+  });
   return document;
 }
 
