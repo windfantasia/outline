@@ -1,6 +1,6 @@
 import { noop } from "es-toolkit/compat";
 import { observer } from "mobx-react";
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import styled from "styled-components";
 import type Collection from "~/models/Collection";
@@ -49,8 +49,18 @@ function CollectionLinkChildren({
   // Documents sit one level below the collection, with a minimum that leaves
   // room for their own disclosure to the left of the label.
   const childDepth = childDepthProp ?? Math.max(depth + 1, 2);
-  const { documents } = useStores();
+  const { documents, database } = useStores();
   const { t } = useTranslation();
+
+  // The databases of the collection are marked with an icon among its
+  // documents, failing to load them only leaves the icon out.
+  useEffect(() => {
+    if (expanded) {
+      void database
+        .fetchDatabasesIfNeeded(collection.id)
+        .catch(() => undefined);
+    }
+  }, [database, collection.id, expanded]);
   // Scoped to this collection so that other collections do not re-render when
   // the active document changes.
   const activeDocument = useComputed(() => {

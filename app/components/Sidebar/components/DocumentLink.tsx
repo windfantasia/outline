@@ -1,5 +1,6 @@
 import type { Location } from "history";
 import { observer } from "mobx-react";
+import { DatabaseIcon } from "outline-icons";
 import * as React from "react";
 import { useTranslation } from "react-i18next";
 import type { match } from "react-router";
@@ -72,7 +73,7 @@ const DocumentLink = observer(function DocumentLink({
   hasChildren,
   trailingAncestors,
 }: Props) {
-  const { documents } = useStores();
+  const { documents, database } = useStores();
   const { t } = useTranslation();
   const history = useHistory();
   const can = usePolicy(node.id);
@@ -173,6 +174,12 @@ const DocumentLink = observer(function DocumentLink({
   const color = document?.color || node.color;
   const initial = document?.initial || node.title.charAt(0).toUpperCase();
   const isEmpty = document?.isEmpty;
+  // A database is told apart from other documents by its icon, unless it was
+  // given one of its own.
+  const isDatabase = useComputed(
+    () => database.isDatabase(node.id),
+    [database, node.id]
+  );
 
   // Rows at the top level of a section show the default icon, so that they
   // align with the other rows in the sidebar.
@@ -180,10 +187,12 @@ const DocumentLink = observer(function DocumentLink({
     () =>
       icon ? (
         <Icon value={icon} color={color} initial={initial} />
+      ) : isDatabase ? (
+        <DatabaseIcon />
       ) : depth === 0 ? (
         <DocumentIcon empty={isEmpty} />
       ) : undefined,
-    [icon, color, initial, depth, isEmpty]
+    [icon, color, initial, depth, isEmpty, isDatabase]
   );
 
   const [{ isDragging }, drag] = useDragDocument(
