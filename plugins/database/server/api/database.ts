@@ -444,6 +444,10 @@ router.post(
   "databases.list",
   auth(),
   validate(T.DatabasesListSchema),
+  // The collections a user can access are cached for a while, except in a
+  // transaction. A database in a collection that was just created would be
+  // missing from the list, and the app would show it as an empty document.
+  transaction(),
   async (ctx: Context<T.DatabasesListReq>) => {
     const { collectionId } = ctx.input.body;
     const { user } = ctx.auth;

@@ -4229,6 +4229,20 @@ describe("#databases.list", () => {
     ).toEqual([database.id, second.id].sort());
   });
 
+  it("should list a database in a collection that was just created", async () => {
+    const { admin } = await buildDatabase();
+    // The collections the user can access are cached by this.
+    await admin.collectionIds();
+
+    const recent = await buildOtherDatabase(admin);
+    const res = await server.post("/api/databases.list", admin, {
+      body: { collectionId: recent.collectionId },
+    });
+    expect((await res.json()).data.map((d: { id: string }) => d.id)).toEqual([
+      recent.id,
+    ]);
+  });
+
   it("should leave out databases of collections the user cannot read", async () => {
     const { admin, database } = await buildDatabase();
     const hiddenCollection = await buildCollection({
