@@ -246,6 +246,13 @@ const CollectionScene = observer(function CollectionScene_() {
                 <Empty collection={collection} />
               ) : !collection.isArchived ? (
                 <>
+                  {/* Databases were a tab of the collection before they became
+                      documents, links to it open the documents instead. */}
+                  <Route path={`${collectionPath(collection)}/database`}>
+                    <Redirect
+                      to={collectionPath(collection, CollectionTab.Recent)}
+                    />
+                  </Route>
                   <Route
                     path={collectionPath(
                       collection,
