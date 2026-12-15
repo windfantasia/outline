@@ -1,7 +1,7 @@
 import { traceFunction } from "@server/logging/tracing";
 import { ParamRequiredError, ValidationError } from "@server/errors";
 import { Transaction } from "sequelize";
-import { Collection, Document, Revision } from "@server/models";
+import { Collection, Database, Document, Revision } from "@server/models";
 import { authorize } from "@server/policies";
 import type { Context } from "@server/types";
 
@@ -95,6 +95,13 @@ async function documentRestorer(
       save: true,
       transaction,
     });
+  }
+
+  // The rows of a database are its nested documents, without them a restored
+  // database would be empty. This comes first so that the rows are added to
+  // the structure of the collection together with the database.
+  if (document.deletedAt) {
+    await Database.restoreNestedDocuments(ctx, document, destCollection.id);
   }
 
   // restore a previously archived or deleted document

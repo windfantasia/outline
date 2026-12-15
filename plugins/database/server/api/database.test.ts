@@ -3972,6 +3972,41 @@ describe("#databases.create", () => {
     );
   });
 
+  it("should create a status property for a board view", async () => {
+    const admin = await buildAdmin();
+    const collection = await buildCollection({
+      teamId: admin.teamId,
+      userId: admin.id,
+    });
+
+    const res = await server.post("/api/databases.create", admin, {
+      body: {
+        collectionId: collection.id,
+        viewType: DatabaseViewType.Board,
+        statusPropertyName: "Stage",
+        statusChoiceNames: ["Open", "Doing", "Closed"],
+      },
+    });
+    const body = await res.json();
+
+    expect(res.status).toEqual(200);
+    expect(body.data.properties.length).toEqual(1);
+    const [property] = body.data.properties;
+    expect(property.name).toEqual("Stage");
+    expect(property.type).toEqual(DatabasePropertyType.Status);
+    expect(
+      property.options.choices.map((c: { name: string; group: string }) => [
+        c.name,
+        c.group,
+      ])
+    ).toEqual([
+      ["Open", "todo"],
+      ["Doing", "in_progress"],
+      ["Closed", "done"],
+    ]);
+    expect(body.data.views[0].config.groupByPropertyId).toEqual(property.id);
+  });
+
   it("should nest the database under a document of the collection", async () => {
     const { admin, database } = await buildDatabase();
     const parent = await buildDocument({
@@ -4053,6 +4088,72 @@ describe("#databases.info", () => {
       body: { id: row.id },
     });
     expect(res.status).toEqual(404);
+  });
+});
+
+describe("restoring a database", () => {
+  it("should restore the rows that were deleted with it", async () => {
+    const { admin, database } = await buildDatabase();
+    const build = (parentDocumentId: string) =>
+      buildDocument({
+        teamId: admin.teamId,
+        userId: admin.id,
+        collectionId: database.collectionId,
+        parentDocumentId,
+      });
+    const row = await build(database.id);
+    const subItem = await build(row.id);
+    const trashed = await build(database.id);
+    const trashedChild = await build(trashed.id);
+    const post = (path: string, id: string) =>
+      server.post(path, admin, { body: { id } });
+
+    expect((await post("/api/documents.delete", trashed.id)).status).toBe(200);
+    expect((await post("/api/documents.delete", database.id)).status).toBe(200);
+    expect(await Document.count({ where: { id: [row.id, subItem.id] } })).toBe(
+      0
+    );
+    expect((await post("/api/documents.restore", database.id)).status).toBe(
+      200
+    );
+
+    const restored = await Document.findAll({
+      where: { id: [row.id, subItem.id, trashed.id, trashedChild.id] },
+    });
+    expect(restored.map((document) => document.id).sort()).toEqual(
+      [row.id, subItem.id].sort()
+    );
+
+    const collection = await server.post("/api/collections.documents", admin, {
+      body: { id: database.collectionId },
+    });
+    const node = (await collection.json()).data.find(
+      (item: { id: string }) => item.id === database.id
+    );
+    expect(node.children.map((item: { id: string }) => item.id)).toEqual([
+      row.id,
+    ]);
+    expect(node.children[0].children[0].id).toEqual(subItem.id);
+  });
+
+  it("should not restore the nested documents of other documents", async () => {
+    const { admin, database } = await buildDatabase();
+    const parent = await buildDocument({
+      teamId: admin.teamId,
+      userId: admin.id,
+      collectionId: database.collectionId,
+    });
+    const child = await buildDocument({
+      teamId: admin.teamId,
+      userId: admin.id,
+      collectionId: database.collectionId,
+      parentDocumentId: parent.id,
+    });
+    for (const path of ["/api/documents.delete", "/api/documents.restore"]) {
+      await server.post(path, admin, { body: { id: parent.id } });
+    }
+    expect(await Document.findByPk(parent.id)).toBeTruthy();
+    expect(await Document.findByPk(child.id)).toBeNull();
   });
 });
 
