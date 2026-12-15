@@ -175,7 +175,9 @@ const CalendarView = observer(function CalendarView_({
   if (!dateProperty) {
     return (
       <Message>
-        {t("Add a date property in the table view to show rows on a calendar.")}
+        {t(
+          "Add a date property in the view options to show rows on a calendar."
+        )}
       </Message>
     );
   }

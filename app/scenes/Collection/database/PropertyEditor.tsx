@@ -15,7 +15,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { BackIcon, CloseIcon } from "outline-icons";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import styled from "styled-components";
 import { s } from "@shared/styles";
@@ -44,13 +44,15 @@ type Props = {
   property: DatabaseProperty;
   /** Called to go back to the menu of the property. */
   onBack: () => void;
+  /** Whether the name can be edited as well, when no menu offers that. */
+  showName?: boolean;
 };
 
 /**
  * The settings of a property that depend on its type, such as the choices of
  * a select. Changes are saved as they are made.
  */
-export function PropertyEditor({ property, onBack }: Props) {
+export function PropertyEditor({ property, onBack, showName }: Props) {
   const { t } = useTranslation();
   const { database } = useStores();
   const options = property.options;
@@ -115,6 +117,8 @@ export function PropertyEditor({ property, onBack }: Props) {
         </NudeButton>
         <Title>{t("Edit property")}</Title>
       </Header>
+
+      {showName && <NameField key={property.id} property={property} />}
 
       <Field>
         <Label>{t("Type")}</Label>
@@ -205,6 +209,48 @@ export function PropertyEditor({ property, onBack }: Props) {
         />
       )}
     </Panel>
+  );
+}
+
+/** An input for the name of a property, saved as it is left. */
+function NameField({ property }: { property: DatabaseProperty }) {
+  const { t } = useTranslation();
+  const { database } = useStores();
+  const [draft, setDraft] = useState(property.name);
+  const latest = useRef({ draft, property });
+  useEffect(() => {
+    latest.current = { draft, property };
+  });
+
+  const commit = () => {
+    const current = latest.current;
+    const name = current.draft.trim();
+    if (name && name !== current.property.name) {
+      database.updateProperty(current.property, { name }).catch(showError);
+    }
+  };
+
+  // Closing the popover removes the field without a blur event.
+  // oxlint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => commit, []);
+
+  return (
+    <Field>
+      <Label>{t("Name")}</Label>
+      <TextField
+        value={draft}
+        maxLength={DatabaseValidation.maxNameLength}
+        aria-label={t("Property name")}
+        onFocus={(ev) => ev.currentTarget.select()}
+        onChange={(ev) => setDraft(ev.target.value)}
+        onBlur={commit}
+        onKeyDown={(ev) => {
+          if (ev.key === "Enter") {
+            ev.currentTarget.blur();
+          }
+        }}
+      />
+    </Field>
   );
 }
 

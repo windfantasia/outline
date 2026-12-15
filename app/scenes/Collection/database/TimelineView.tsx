@@ -235,7 +235,9 @@ const TimelineView = observer(function TimelineView_({
   if (!dateProperty) {
     return (
       <Message>
-        {t("Add a date property in the table view to show rows on a timeline.")}
+        {t(
+          "Add a date property in the view options to show rows on a timeline."
+        )}
       </Message>
     );
   }

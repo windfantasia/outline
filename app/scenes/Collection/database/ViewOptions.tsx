@@ -1,4 +1,4 @@
-import { ExportIcon, ImportIcon, MoreIcon } from "outline-icons";
+import { EditIcon, ExportIcon, ImportIcon, MoreIcon } from "outline-icons";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -33,7 +33,9 @@ import { client } from "~/utils/ApiClient";
 import { download } from "~/utils/download";
 import { CsvImportDialog } from "./CsvImportDialog";
 import { ToolbarButton, showError } from "./common";
+import { PropertiesEditor } from "./PropertiesEditor";
 import { selfRelationProperties } from "./rollup";
+import { setPropertyVisible } from "./tableColumns";
 import { isGroupable } from "./tableGroups";
 import type { Zoom } from "./timelineScale";
 import { viewProperties } from "./viewProperties";
@@ -68,7 +70,7 @@ type Props = {
  * is grouped by, the date property of a calendar and timeline, the timeline
  * color, the property it is grouped by, dependencies, auto shift and zoom, the card preview and size of a
  * gallery, and the sub-items and grouping of a table, and how pages are
- * opened from rows.
+ * opened from rows. The properties of the database are edited here as well.
  */
 export function ViewOptions({
   view,
@@ -83,6 +85,9 @@ export function ViewOptions({
   const { t } = useTranslation();
   const { dialogs } = useStores();
   const [open, setOpen] = useState(false);
+  // The page of the popover that edits the properties, or one of them.
+  const [propertiesOpen, setPropertiesOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string>();
   const fileInput = useRef<HTMLInputElement>(null);
   const { config } = view;
 
@@ -306,6 +311,29 @@ export function ViewOptions({
       );
   }
 
+  const handleOpenChange = (next: boolean) => {
+    if (next) {
+      setPropertiesOpen(false);
+      setEditingId(undefined);
+    }
+    setOpen(next);
+  };
+
+  const handlePropertyCreated = (id: string) => {
+    // A view with a list of properties shows the new one as well.
+    if (config.visiblePropertyIds) {
+      onChange({
+        visiblePropertyIds: setPropertyVisible(
+          properties,
+          config.visiblePropertyIds,
+          id,
+          true
+        ),
+      });
+    }
+    setEditingId(id);
+  };
+
   const handleExport = async () => {
     setOpen(false);
     const shown =
@@ -365,56 +393,81 @@ export function ViewOptions({
   };
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger>
         <ToolbarButton type="button" aria-label={t("View options")}>
           <MoreIcon size={20} />
         </ToolbarButton>
       </PopoverTrigger>
       <PopoverContent width={260} align="end" aria-label={t("View options")}>
-        {!readOnly && (
+        {propertiesOpen && !readOnly ? (
+          <PropertiesEditor
+            databaseId={view.databaseId}
+            properties={properties}
+            editingId={editingId}
+            onEdit={setEditingId}
+            onCreated={handlePropertyCreated}
+            onBack={() => setPropertiesOpen(false)}
+            onClose={() => setOpen(false)}
+          />
+        ) : (
           <>
-            {content}
-            <Field>
-              <InputSelect
-                label={t("Open pages in")}
-                value={config.openIn ?? "side"}
-                options={openInOptions}
-                onChange={(openIn) =>
-                  onChange({ openIn: openIn as DatabaseViewConfig["openIn"] })
-                }
-              />
-            </Field>
-          </>
-        )}
-        <MenuButton type="button" onClick={() => void handleExport()}>
-          <MenuIconWrapper aria-hidden>
-            <ExportIcon size={20} />
-          </MenuIconWrapper>
-          <MenuLabel>{t("Export CSV")}</MenuLabel>
-        </MenuButton>
-        {!readOnly && (
-          <>
-            <MenuButton
-              type="button"
-              onClick={() => fileInput.current?.click()}
-            >
+            {!readOnly && (
+              <>
+                {content}
+                <Field>
+                  <InputSelect
+                    label={t("Open pages in")}
+                    value={config.openIn ?? "side"}
+                    options={openInOptions}
+                    onChange={(openIn) =>
+                      onChange({
+                        openIn: openIn as DatabaseViewConfig["openIn"],
+                      })
+                    }
+                  />
+                </Field>
+                <MenuButton
+                  type="button"
+                  onClick={() => setPropertiesOpen(true)}
+                >
+                  <MenuIconWrapper aria-hidden>
+                    <EditIcon size={20} />
+                  </MenuIconWrapper>
+                  <MenuLabel>{t("Edit properties")}</MenuLabel>
+                </MenuButton>
+              </>
+            )}
+            <MenuButton type="button" onClick={() => void handleExport()}>
               <MenuIconWrapper aria-hidden>
-                <ImportIcon size={20} />
+                <ExportIcon size={20} />
               </MenuIconWrapper>
-              <MenuLabel>{t("Merge with CSV")}</MenuLabel>
+              <MenuLabel>{t("Export CSV")}</MenuLabel>
             </MenuButton>
-            <input
-              ref={fileInput}
-              type="file"
-              accept=".csv,text/csv"
-              hidden
-              onChange={(ev) => {
-                const file = ev.target.files?.[0];
-                ev.target.value = "";
-                void handleFile(file);
-              }}
-            />
+            {!readOnly && (
+              <>
+                <MenuButton
+                  type="button"
+                  onClick={() => fileInput.current?.click()}
+                >
+                  <MenuIconWrapper aria-hidden>
+                    <ImportIcon size={20} />
+                  </MenuIconWrapper>
+                  <MenuLabel>{t("Merge with CSV")}</MenuLabel>
+                </MenuButton>
+                <input
+                  ref={fileInput}
+                  type="file"
+                  accept=".csv,text/csv"
+                  hidden
+                  onChange={(ev) => {
+                    const file = ev.target.files?.[0];
+                    ev.target.value = "";
+                    void handleFile(file);
+                  }}
+                />
+              </>
+            )}
           </>
         )}
       </PopoverContent>

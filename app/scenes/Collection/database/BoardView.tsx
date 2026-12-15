@@ -74,7 +74,9 @@ const BoardView = observer(function BoardView_({
   if (!groupBy) {
     return (
       <Message>
-        {t("Add a select property in the table view to group rows on a board.")}
+        {t(
+          "Add a select property in the view options to group rows on a board."
+        )}
       </Message>
     );
   }
