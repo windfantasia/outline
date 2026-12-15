@@ -19,6 +19,7 @@ import type { JSONValue } from "@shared/types/prosemirror";
 import { client } from "~/utils/ApiClient";
 import Logger from "~/utils/Logger";
 import type Document from "~/models/Document";
+import { resolveRowTemplateId } from "./databaseRowTemplates";
 import type RootStore from "./RootStore";
 
 /** A property defined on a database. */
@@ -242,12 +243,24 @@ export default class DatabaseStore {
   }
 
   /**
-   * Returns the views of a database.
+   * Returns the views of a database that are listed among its tabs, which
+   * leaves out the linked views that belong to embeds in documents.
    *
    * @param databaseId the database to return views of.
    * @returns the views in display order, empty until they are fetched.
    */
   viewsFor(databaseId: string): DatabaseView[] {
+    return this.allViewsFor(databaseId).filter((view) => !view.config.linked);
+  }
+
+  /**
+   * Returns every view of a database, including the linked views that belong
+   * to embeds in documents.
+   *
+   * @param databaseId the database to return views of.
+   * @returns the views in display order, empty until they are fetched.
+   */
+  allViewsFor(databaseId: string): DatabaseView[] {
     return this.views.get(databaseId) ?? [];
   }
 
@@ -507,13 +520,48 @@ export default class DatabaseStore {
     }
   > {
     const res = await client.post("/databases.create", attrs);
-    const { views, properties, ...summary } = res.data;
-    runInAction(() => {
-      this.databases.set(summary.id, summary);
-      this.views.set(summary.id, [...views].sort(byIndex));
-      this.properties.set(summary.id, [...properties].sort(byIndex));
-    });
+    this.addDatabase(res.data);
     return res.data;
+  }
+
+  /**
+   * Turns a document into a database. The body of the document moves to the
+   * first row, and the database is added to the store so that the document
+   * is shown as a database right away.
+   *
+   * @param documentId the document to turn into a database.
+   * @returns the database with its views and properties, and the id of the
+   * row the body moved to, null when the document had no body.
+   */
+  async convertToDatabase(documentId: string): Promise<
+    DatabaseSummary & {
+      documentId: string;
+      views: DatabaseView[];
+      properties: DatabaseProperty[];
+      rowDocumentId: string | null;
+    }
+  > {
+    const res = await client.post("/databases.convert", { documentId });
+    this.addDatabase(res.data);
+    return res.data;
+  }
+
+  /**
+   * Adds a database that was just created, with its views and properties.
+   *
+   * @param data the database as the API presents it.
+   */
+  @action
+  private addDatabase(
+    data: DatabaseSummary & {
+      views: DatabaseView[];
+      properties: DatabaseProperty[];
+    }
+  ) {
+    const { views, properties, ...summary } = data;
+    this.databases.set(summary.id, summary);
+    this.views.set(summary.id, [...views].sort(byIndex));
+    this.properties.set(summary.id, [...properties].sort(byIndex));
   }
 
   /**
@@ -872,42 +920,58 @@ export default class DatabaseStore {
     propertyId: string,
     value: DatabasePropertyValue | null
   ) {
-    const key = valueKey(documentId, propertyId);
-    const previous = this.values.get(key);
+    await this.setValues(documentId, { [propertyId]: value });
+  }
 
-    runInAction(() => {
-      if (value === null) {
+  /**
+   * Writes the values of several properties on a document in one request, so
+   * that all of them are stored or none. The values are shown immediately and
+   * reverted if the server rejects them.
+   *
+   * @param documentId the document to write on.
+   * @param values the new values by property id, where null clears a value.
+   */
+  async setValues(
+    documentId: string,
+    values: Record<string, DatabasePropertyValue | null>
+  ) {
+    const apply = (key: string, value?: DatabasePropertyValue | null) => {
+      if (value === null || value === undefined) {
         this.values.delete(key);
       } else {
         this.values.set(key, value);
       }
+    };
+    const entries = Object.entries(values).map(([propertyId, value]) => {
+      const key = valueKey(documentId, propertyId);
+      return { key, value, previous: this.values.get(key) };
     });
+
+    runInAction(() => entries.forEach(({ key, value }) => apply(key, value)));
 
     try {
       const res = await client.post("/documentProperties.update", {
         documentId,
-        values: { [propertyId]: value },
+        values,
       });
       this.applyChange(res.data);
     } catch (err) {
-      runInAction(() => {
-        if (previous === undefined) {
-          this.values.delete(key);
-        } else {
-          this.values.set(key, previous);
-        }
-      });
+      runInAction(() =>
+        entries.forEach(({ key, previous }) => apply(key, previous))
+      );
       throw err;
     }
   }
 
   /**
    * Creates a published row in a database together with its values.
-   * The row starts from the default row template of the database, unless
-   * another template is given, or null for an empty row.
+   * The row starts from the template given for it, or null for an empty row.
+   * When none is given, it starts from the template of the view it is created
+   * in, and otherwise from the default row template of the database.
    *
    * @param databaseId the database to add the row to.
-   * @param attrs the title, values and row template of the row.
+   * @param attrs the title, values and row template of the row, and the view
+   * it is created in.
    * @returns the id of the created document.
    */
   async createRow(
@@ -917,13 +981,21 @@ export default class DatabaseStore {
       /** The row to create the new row below, as a sub-item. The database document itself when unset. */
       parentDocumentId?: string;
       values?: Record<string, DatabasePropertyValue>;
-      /** The row template to start from, null for none, the default if unset. */
+      /** The row template to start from, null for none, that of the view or the default if unset. */
       rowTemplateId?: string | null;
+      /** The view the row is created in, whose row template applies. */
+      viewId?: string;
     } = {}
   ): Promise<string> {
-    const { rowTemplateId: given, ...rest } = attrs;
-    const rowTemplateId =
-      given === undefined ? this.defaultRowTemplateFor(databaseId)?.id : given;
+    const { rowTemplateId: given, viewId, ...rest } = attrs;
+    const view = viewId
+      ? this.allViewsFor(databaseId).find((item) => item.id === viewId)
+      : undefined;
+    const rowTemplateId = resolveRowTemplateId(
+      given,
+      view?.config.defaultRowTemplateId,
+      this.rowTemplatesFor(databaseId)
+    );
     const res = await client.post("/databaseRows.create", {
       databaseId,
       ...rest,
@@ -989,7 +1061,7 @@ export default class DatabaseStore {
    */
   @action
   addView(view: DatabaseView) {
-    const others = this.viewsFor(view.databaseId).filter(
+    const others = this.allViewsFor(view.databaseId).filter(
       (v) => v.id !== view.id
     );
     this.views.set(view.databaseId, [...others, view].sort(byIndex));
@@ -1005,7 +1077,7 @@ export default class DatabaseStore {
   removeView(databaseId: string, viewId: string) {
     this.views.set(
       databaseId,
-      this.viewsFor(databaseId).filter((v) => v.id !== viewId)
+      this.allViewsFor(databaseId).filter((v) => v.id !== viewId)
     );
   }
 

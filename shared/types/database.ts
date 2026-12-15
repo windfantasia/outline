@@ -312,7 +312,7 @@ export type DatabaseViewConfig = {
      * The period in sight, and when unset it is month. Views stored earlier
      * can hold "day", which is displayed as month.
      */
-    zoom?: "day" | "week" | "biweek" | "month" | "quarter" | "year";
+    zoom?: "hours" | "day" | "week" | "biweek" | "month" | "quarter" | "year";
     /** Whether the table of titles is shown, and when unset it is. */
     showTable?: boolean;
     showWeekends?: boolean;
@@ -330,13 +330,30 @@ export type DatabaseViewConfig = {
      * order. When unset only the title is shown.
      */
     tablePropertyIds?: string[];
+    /**
+     * The sections that are hidden, by section id: the id of a choice, or
+     * "none" for the rows without a value.
+     */
+    hiddenSectionIds?: string[];
+    /**
+     * The order of the sections, by section id as in hiddenSectionIds.
+     * Sections that are not listed follow in the order of their property.
+     */
+    sectionOrder?: string[];
   };
+  /** Settings of the board. */
+  board?: DatabaseBoardConfig;
   /** How a row is opened, and when unset it is side. */
   openIn?: "side" | "center" | "full";
   /** Settings of the gallery. */
   gallery?: {
-    /** What the card preview shows, and when unset it is content. */
-    preview?: "content" | "none";
+    /**
+     * What the card preview shows, and when unset it is content. "files"
+     * shows the first image of the file property previewPropertyId.
+     */
+    preview?: "content" | "files" | "none";
+    /** The file property whose first image is the preview of a card. */
+    previewPropertyId?: string;
     /** The size of a card, and when unset it is medium. */
     cardSize?: "small" | "medium" | "large";
   };
@@ -345,4 +362,51 @@ export type DatabaseViewConfig = {
     /** The period displayed, and when unset it is month. */
     mode?: "month" | "week";
   };
+  /**
+   * Rules that color rows, at most maxDatabaseColorRules. The first rule whose
+   * condition a row matches gives the row its color.
+   */
+  colorRules?: DatabaseColorRule[];
+  /**
+   * Whether the view belongs to an embed in the text of a document. A linked
+   * view is not listed among the tabs and in the sidebar.
+   */
+  linked?: boolean;
+  /**
+   * The row template new rows of the view start from. When unset it is the
+   * default template of the database, null starts from an empty page, and a
+   * template that was deleted falls back to the default of the database.
+   */
+  defaultRowTemplateId?: string | null;
+};
+
+/** The id of the group of rows that have no value for the grouping property. */
+export const DatabaseNoValueGroupId = "none";
+
+/** Settings of a board view. */
+export type DatabaseBoardConfig = {
+  /**
+   * The groups that are hidden, by group id: the id of a choice, or "none"
+   * for the rows without a value.
+   */
+  hiddenGroupIds?: string[];
+  /** Whether groups without rows are hidden. */
+  hideEmptyGroups?: boolean;
+  /** The groups that are collapsed, by group id as in hiddenGroupIds. */
+  collapsedGroupIds?: string[];
+  /**
+   * The select or status property the groups are split into sub groups by,
+   * which is not the property of groupByPropertyId.
+   */
+  subGroupPropertyId?: string;
+  /** The sub groups that are collapsed, by group id as in hiddenGroupIds. */
+  collapsedSubGroupIds?: string[];
+};
+
+/** A rule that colors the rows that match a condition. */
+export type DatabaseColorRule = {
+  /** The condition rows must match. */
+  filter: DatabaseFilter;
+  /** The color of the rows, one of the colors of the choices as a hex value. */
+  color: string;
 };

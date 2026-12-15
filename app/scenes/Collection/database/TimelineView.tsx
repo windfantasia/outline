@@ -1,4 +1,4 @@
-import { addDays, differenceInCalendarDays, parseISO } from "date-fns";
+import { addDays, differenceInCalendarDays, format, parseISO } from "date-fns";
 import { observer } from "mobx-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -18,7 +18,7 @@ import { InputSelect } from "~/components/InputSelect";
 import useMobile from "~/hooks/useMobile";
 import usePolicy from "~/hooks/usePolicy";
 import useStores from "~/hooks/useStores";
-import type { DatabaseProperty } from "~/stores/DatabaseStore";
+import type { DatabaseProperty, DatabaseView } from "~/stores/DatabaseStore";
 import { CalendarNoDate } from "./CalendarNoDate";
 import { daysOf, shiftDays, toDay } from "./calendarDates";
 import {
@@ -29,19 +29,25 @@ import {
   type ViewProps,
 } from "./common";
 import {
+  applyDelta,
   dateToX,
   dayWidths,
-  dragToDays,
-  dragUnits,
+  dragDelta,
+  dragToValue,
   extendRange,
-  xToDate,
-  resizeDays,
+  isTimed,
   scaleUnits,
   segments,
+  spanOf,
+  stepDelta,
   stepPeriod,
   timelineRange,
+  timeOfDayX,
+  xToDate,
   zoomOf,
   zooms,
+  type Delta,
+  type Segment,
   type Zoom,
 } from "./timelineScale";
 import {
@@ -56,9 +62,15 @@ import { isSelfRelation } from "./rollup";
 import { RowValues } from "./RowValues";
 import { timelineTableProperties, viewProperties } from "./viewProperties";
 import { TimelineGroupHeader } from "./TimelineGroupHeader";
+import { TimelineGroupsPanel } from "./TimelineGroupsPanel";
+import { rowColor, rowColorBackground } from "./rowColors";
 import {
   layoutTimeline,
+  moveSection,
+  noSectionKey,
+  orderedSectionKeys,
   scaleLines,
+  toggleHidden,
   type TimelineLine,
 } from "./timelineSections";
 import { openInTop, useRowPeek } from "./RowPeekContext";
@@ -200,6 +212,14 @@ const TimelineView = observer(function TimelineView_({
     }
   }
 
+  const choiceIds = sectionProperty
+    ? (sectionProperty.options.choices ?? []).map((choice) => choice.id)
+    : undefined;
+  const sectionKeys = orderedSectionKeys(
+    choiceIds ?? [],
+    settings.sectionOrder
+  );
+  const hiddenSections = new Set(settings.hiddenSectionIds);
   const { lines, rowLine } = layoutTimeline({
     rows: placed.map((id) => {
       const value = sectionProperty
@@ -211,10 +231,10 @@ const TimelineView = observer(function TimelineView_({
         section: typeof first === "string" && first ? first : null,
       };
     }),
-    choices: sectionProperty
-      ? (sectionProperty.options.choices ?? []).map((choice) => choice.id)
-      : undefined,
+    choices: choiceIds,
     collapsed,
+    hidden: hiddenSections,
+    order: settings.sectionOrder,
     table: showTable,
     editable: can.createChildDocument,
     hideEmpty: filters.length > 0,
@@ -245,26 +265,35 @@ const TimelineView = observer(function TimelineView_({
   const locale = i18n.language.replace("_", "-");
   const [topUnit, bottomUnit] = scaleUnits[zoom];
   const scale = useMemo(() => {
-    const format = (options: Intl.DateTimeFormatOptions) => {
+    const formatDay = (options: Intl.DateTimeFormatOptions) => {
       const formatter = new Intl.DateTimeFormat(locale, options);
-      return (day: string) => formatter.format(parseISO(day));
+      return (segment: Segment) => formatter.format(parseISO(segment.day));
     };
+    const hourFormatter = new Intl.DateTimeFormat(locale, { hour: "numeric" });
+    const dayNumber = (segment: Segment) =>
+      String(Number(segment.day.slice(8)));
     const labels = {
-      year: format({ year: "numeric" }),
+      year: formatDay({ year: "numeric" }),
       month:
         topUnit === "month"
-          ? format({ year: "numeric", month: "long" })
-          : format({ month: "short" }),
-      week: (day: string) => String(Number(day.slice(8))),
-      day: (day: string) => String(Number(day.slice(8))),
+          ? formatDay({ year: "numeric", month: "long" })
+          : formatDay({ month: "short" }),
+      week: dayNumber,
+      day: dayNumber,
+      hour: (segment: Segment) =>
+        hourFormatter.format(new Date(2000, 0, 1, segment.hour ?? 0)),
+    };
+    const topLabels = {
+      ...labels,
+      day: formatDay({ weekday: "short", month: "short", day: "numeric" }),
     };
     return {
       top: segments(range.start, range.end, zoom, topUnit).map((segment) => ({
         ...segment,
-        label: labels[topUnit](segment.day),
+        label: topLabels[topUnit](segment),
       })),
       bottom: segments(range.start, range.end, zoom, bottomUnit).map(
-        (segment) => ({ ...segment, label: labels[bottomUnit](segment.day) })
+        (segment) => ({ ...segment, label: labels[bottomUnit](segment) })
       ),
       // Weekends are too narrow to tell apart when zoomed out.
       weekends:
@@ -277,7 +306,10 @@ const TimelineView = observer(function TimelineView_({
   }, [locale, range.start, range.end, zoom, topUnit, bottomUnit]);
 
   const width = dateToX(range.end, range.start, zoom) + dayWidths[zoom];
-  const todayX = dateToX(today, range.start, zoom);
+  // Days are marked in the middle, the hours zoom marks the time of day.
+  const todayX =
+    dateToX(today, range.start, zoom) +
+    (zoom === "hours" ? timeOfDayX(new Date(), zoom) : dayWidths[zoom] / 2);
 
   // Where the timeline is scrolled to, to stay there when the scale changes.
   const position = useRef({ left: 0, zoom, start: range.start });
@@ -290,7 +322,13 @@ const TimelineView = observer(function TimelineView_({
     );
 
   const scrollToDay = (day: string, behavior: ScrollBehavior) => {
-    const left = Math.max(dateToX(day, range.start, zoom) - scrollMargin, 0);
+    // At the hours zoom a day is wide, so today is scrolled to the time of day.
+    const inDay =
+      zoom === "hours" && day === today ? timeOfDayX(new Date(), zoom) : 0;
+    const left = Math.max(
+      dateToX(day, range.start, zoom) + inDay - scrollMargin,
+      0
+    );
     scroller.current?.scrollTo({ left, behavior });
     if (behavior === "auto") {
       position.current.left = left;
@@ -523,11 +561,11 @@ const TimelineView = observer(function TimelineView_({
 
   /** The middle of the left and right ends of the bar of a dated row. */
   const anchorsOf = (line: number, value: DatabaseDateValue) => {
-    const { start, end } = daysOf(value);
+    const span = spanOf(value, range.start, zoom);
     const y = (line - scaleLines) * rowHeight + rowHeight / 2;
     return {
-      left: { x: dateToX(start, range.start, zoom), y },
-      right: { x: dateToX(end, range.start, zoom) + dayWidths[zoom], y },
+      left: { x: span.left, y },
+      right: { x: span.left + span.width, y },
     };
   };
 
@@ -598,24 +636,29 @@ const TimelineView = observer(function TimelineView_({
 
   const allowRange = dateProperty.options.allowRange !== false;
 
-  /** Creates a row on the given days, in the section of a line if it has one. */
+  // Only a property that includes a time gets values with one by dragging.
+  const withTime = dateProperty.options.includeTime === true;
+
+  /** Limits a drawn date value to what the date property allows. */
+  const allowed = (value: DatabaseDateValue): DatabaseDateValue =>
+    allowRange ? value : { ...value, end: value.start };
+
+  /** Creates a row on the given dates, in the section of a line if it has one. */
   const handleAdd = async (
-    start: string,
-    end: string,
+    value: DatabaseDateValue,
     section: string | null
   ) => {
     try {
       const values: Record<string, DatabasePropertyValue> = {
-        [dateProperty.id]: {
-          start,
-          end: allowRange ? end : start,
-          time: false,
-        },
+        [dateProperty.id]: allowed(value),
       };
       if (sectionProperty && section !== null) {
         values[sectionProperty.id] = section;
       }
-      const id = await database.createRow(databaseDocument.id, { values });
+      const id = await database.createRow(databaseDocument.id, {
+        values,
+        viewId: view.id,
+      });
       addRow(id);
     } catch (err) {
       showError(err);
@@ -658,12 +701,34 @@ const TimelineView = observer(function TimelineView_({
   };
 
   const zoomLabels: Record<Zoom, string> = {
+    hours: t("Hours"),
     week: t("Week"),
     biweek: t("2 weeks"),
     month: t("Month"),
     quarter: t("Quarter"),
     year: t("Year"),
   };
+
+  /** Returns the handler that moves a section, undefined when it cannot move. */
+  const moveHandler = (key: string, direction: 1 | -1) => {
+    const next = moveSection(sectionKeys, key, direction, hiddenSections);
+    return can.update && next !== sectionKeys
+      ? () => changeSettings({ sectionOrder: next })
+      : undefined;
+  };
+
+  const groupItems = sectionProperty
+    ? sectionKeys.map((key) => ({
+        key,
+        name:
+          key === noSectionKey
+            ? t("No {{ property }}", { property: sectionProperty.name })
+            : (sectionProperty.options.choices?.find(
+                (choice) => choice.id === key
+              )?.name ?? t("Unknown")),
+        hidden: hiddenSections.has(key),
+      }))
+    : [];
 
   const groupHeader = (line: Extract<TimelineLine, { kind: "header" }>) => (
     <TimelineGroupHeader
@@ -675,6 +740,19 @@ const TimelineView = observer(function TimelineView_({
       count={line.count}
       collapsed={line.collapsed}
       onToggle={() => toggleSection(line.key)}
+      onHide={
+        can.update
+          ? () =>
+              changeSettings({
+                hiddenSectionIds: toggleHidden(
+                  settings.hiddenSectionIds,
+                  line.key
+                ),
+              })
+          : undefined
+      }
+      onMoveUp={moveHandler(line.key, -1)}
+      onMoveDown={moveHandler(line.key, 1)}
     />
   );
 
@@ -682,6 +760,7 @@ const TimelineView = observer(function TimelineView_({
     width,
     origin: range.start,
     zoom,
+    withTime,
     active: adding?.line === index ? adding : undefined,
     onChange: (next?: { from: number; to: number }) =>
       setAdding(next ? { line: index, ...next } : undefined),
@@ -748,10 +827,13 @@ const TimelineView = observer(function TimelineView_({
                             <TextButton
                               type="button"
                               onClick={() =>
-                                handleAdd(today, today, line.value)
+                                handleAdd(
+                                  { start: today, end: today, time: false },
+                                  line.value
+                                )
                               }
                             >
-                              {t("+ New")}
+                              {t("+ New page")}
                             </TextButton>
                           </TitleCell>
                           {tableProperties.map((property) => (
@@ -817,6 +899,20 @@ const TimelineView = observer(function TimelineView_({
                 dragDisabled
               />
             )}
+            {sectionProperty && can.update && (
+              <TimelineGroupsPanel
+                groups={groupItems}
+                onToggle={(key) =>
+                  changeSettings({
+                    hiddenSectionIds: toggleHidden(
+                      settings.hiddenSectionIds,
+                      key
+                    ),
+                  })
+                }
+                onReorder={(keys) => changeSettings({ sectionOrder: keys })}
+              />
+            )}
             <InputSelect
               label={t("Zoom")}
               labelHidden
@@ -864,8 +960,8 @@ const TimelineView = observer(function TimelineView_({
               <ScaleRow $last>
                 {scale.bottom.map((segment) => (
                   <ScaleCell
-                    key={segment.day}
-                    $center={bottomUnit === "day"}
+                    key={`${segment.day}-${segment.hour ?? ""}`}
+                    $center={bottomUnit === "day" || bottomUnit === "hour"}
                     style={{ left: segment.x, width: segment.width }}
                   >
                     {bottomUnit === "day" && segment.day === today ? (
@@ -885,7 +981,7 @@ const TimelineView = observer(function TimelineView_({
                     style={{ left: segment.x, width: segment.width }}
                   />
                 ))}
-                <TodayLine style={{ left: todayX + dayWidths[zoom] / 2 }} />
+                <TodayLine style={{ left: todayX }} />
                 {chartLines.map((line, index) => {
                   if (line.kind === "header") {
                     return (
@@ -906,9 +1002,7 @@ const TimelineView = observer(function TimelineView_({
                       <AddLine
                         key={`add-${index}`}
                         {...addLineProps(index)}
-                        onCreate={(start, end) =>
-                          handleAdd(start, end, line.value)
-                        }
+                        onCreate={(value) => handleAdd(value, line.value)}
                       />
                     );
                   }
@@ -922,12 +1016,8 @@ const TimelineView = observer(function TimelineView_({
                       <AddLine
                         key={line.id}
                         {...addLineProps(index)}
-                        onCreate={(start, end) =>
-                          handleChange(line.id, {
-                            start,
-                            end: allowRange ? end : start,
-                            time: false,
-                          })
+                        onCreate={(value) =>
+                          handleChange(line.id, allowed(value))
                         }
                       />
                     );
@@ -940,6 +1030,7 @@ const TimelineView = observer(function TimelineView_({
                         value={value}
                         origin={range.start}
                         zoom={zoom}
+                        view={view}
                         color={colorOf(line.id)}
                         disabled={!editable}
                         rowId={line.id}
@@ -1030,7 +1121,12 @@ const TimelineView = observer(function TimelineView_({
 });
 
 /** The settings of a timeline that are changed from the timeline itself. */
-type TimelineSettings = { zoom?: Zoom; showTable?: boolean };
+type TimelineSettings = {
+  zoom?: Zoom;
+  showTable?: boolean;
+  hiddenSectionIds?: string[];
+  sectionOrder?: string[];
+};
 
 type DragMode = "move" | "start" | "end";
 
@@ -1040,6 +1136,9 @@ type TimelineBarProps = {
   value: DatabaseDateValue;
   origin: string;
   zoom: Zoom;
+  /** The view, whose color rules give the bar its color. */
+  view: DatabaseView;
+  /** The color of the bar when no color rule of the view applies. */
   color?: string;
   disabled: boolean;
   rowId: string;
@@ -1063,26 +1162,19 @@ type Connect = {
   onCancel: () => void;
 };
 
-/** Applies a drag of a number of days to a date value. */
-const applyDrag = (value: DatabaseDateValue, mode: DragMode, days: number) =>
-  days === 0
-    ? value
-    : mode === "move"
-      ? shiftDays(value, days)
-      : resizeDays(value, mode, days);
-
 /**
  * The bar of one row. It follows the pointer while it is dragged and reports
  * the new dates once, when it is released. While it is scrolled out of sight a
  * button at that side of the timeline brings it back.
  */
-function TimelineBar({
+const TimelineBar = observer(function TimelineBar_({
   title,
   path,
   value,
   origin,
   zoom,
-  color,
+  view,
+  color: fallbackColor,
   disabled,
   rowId,
   rowIds,
@@ -1093,13 +1185,25 @@ function TimelineBar({
   onChange,
 }: TimelineBarProps) {
   const { t } = useTranslation();
+  const { database, documents } = useStores();
+  const theme = useTheme();
   const history = useHistory();
   const { openRow, embedded } = useRowPeek();
   const openPage = () =>
     embedded ? openInTop(path, true) : history.push(path);
   const isMobile = useMobile();
   const pointer = useRef<{ x: number; mode: DragMode } | undefined>(undefined);
-  const [drag, setDrag] = useState<{ mode: DragMode; days: number }>();
+  const [drag, setDrag] = useState<{ mode: DragMode; delta: Delta }>();
+
+  // Read here, so that only this bar is drawn again when a value changes.
+  const row = documents.get(rowId);
+  const ruleColor = row ? rowColor(view, row, database) : undefined;
+  const color = ruleColor ?? fallbackColor;
+  const tint = ruleColor
+    ? rowColorBackground(ruleColor, theme.isDark)
+    : color
+      ? `${color}33`
+      : undefined;
   const box = useRef<HTMLDivElement>(null);
   const [hiddenAt, setHiddenAt] = useState<"left" | "right">();
 
@@ -1124,10 +1228,16 @@ function TimelineBar({
     return () => observer.disconnect();
   }, [scroller]);
 
-  const shown = drag ? applyDrag(value, drag.mode, drag.days) : value;
+  const shown = drag ? applyDelta(value, drag.mode, drag.delta) : value;
   const { start, end } = daysOf(shown);
-  const left = dateToX(start, origin, zoom);
-  const width = dateToX(end, origin, zoom) - left + dayWidths[zoom];
+  const { left, width } = spanOf(shown, origin, zoom);
+  const timed = isTimed(shown, zoom);
+  const startText = timed
+    ? `${start} ${format(new Date(shown.start), "HH:mm")}`
+    : start;
+  const endText = timed
+    ? `${end} ${format(new Date(shown.end ?? shown.start), "HH:mm")}`
+    : end;
 
   const dragProps = (mode: DragMode) => ({
     onPointerDown: (ev: React.PointerEvent<HTMLElement>) => {
@@ -1141,8 +1251,10 @@ function TimelineBar({
     },
     onPointerMove: (ev: React.PointerEvent<HTMLElement>) => {
       if (pointer.current) {
-        const days = dragToDays(ev.clientX - pointer.current.x, zoom);
-        setDrag(days === 0 ? undefined : { mode, days });
+        const delta = dragDelta(ev.clientX - pointer.current.x, zoom, value);
+        setDrag(
+          delta.days === 0 && delta.minutes === 0 ? undefined : { mode, delta }
+        );
       }
     },
     onPointerUp: (ev: React.PointerEvent<HTMLElement>) => {
@@ -1153,9 +1265,9 @@ function TimelineBar({
       pointer.current = undefined;
       setDrag(undefined);
       const distance = ev.clientX - from.x;
-      const days = dragToDays(distance, zoom);
-      if (days !== 0) {
-        onChange(applyDrag(value, mode, days));
+      const delta = dragDelta(distance, zoom, value);
+      if (delta.days !== 0 || delta.minutes !== 0) {
+        onChange(applyDelta(value, mode, delta));
       } else if (mode === "move" && Math.abs(distance) < clickDistance) {
         if (ev.ctrlKey || ev.metaKey) {
           openPage();
@@ -1186,8 +1298,8 @@ function TimelineBar({
       return;
     }
     ev.preventDefault();
-    const days = (ev.key === "ArrowLeft" ? -1 : 1) * dragUnits[zoom];
-    onChange(applyDrag(value, ev.shiftKey ? "end" : "move", days));
+    const delta = stepDelta(ev.key === "ArrowLeft" ? -1 : 1, zoom, value);
+    onChange(applyDelta(value, ev.shiftKey ? "end" : "move", delta));
   };
 
   return (
@@ -1209,11 +1321,12 @@ function TimelineBar({
         tabIndex={0}
         aria-label={t("{{ title }}, {{ start }} to {{ end }}", {
           title,
-          start,
-          end,
+          start: startText,
+          end: endText,
         })}
-        title={`${title} · ${start}${end !== start ? ` → ${end}` : ""}`}
+        title={`${title} · ${startText}${endText !== startText ? ` → ${endText}` : ""}`}
         $color={color}
+        $tint={tint}
         $disabled={locked}
         $dragging={!!drag}
         data-row-id={rowId}
@@ -1237,7 +1350,7 @@ function TimelineBar({
       </BarBox>
     </>
   );
-}
+});
 
 const Frame = styled.div`
   display: flex;
@@ -1536,6 +1649,7 @@ const Dot = styled.div`
 
 const BarBox = styled.div<{
   $color?: string;
+  $tint?: string;
   $disabled: boolean;
   $dragging: boolean;
 }>`
@@ -1547,8 +1661,8 @@ const BarBox = styled.div<{
   border-radius: 5px;
   /* The color is a tint over the background, so that the title stays legible. */
   background: ${(props) =>
-    props.$color
-      ? `linear-gradient(${props.$color}33, ${props.$color}33), ${props.theme.background}`
+    props.$tint
+      ? `linear-gradient(${props.$tint}, ${props.$tint}), ${props.theme.background}`
       : props.theme.background};
   box-shadow: ${(props) =>
     props.$dragging
@@ -1622,11 +1736,13 @@ type AddLineProps = {
   width: number;
   origin: string;
   zoom: Zoom;
+  /** Whether a drag draws a time of day, as at the hours zoom of a date with one. */
+  withTime: boolean;
   /** The pixels from the left that the drag started and is now at. */
   active?: { from: number; to: number };
   onChange: (value?: { from: number; to: number }) => void;
-  /** Called with the first and last day of the range that was dragged. */
-  onCreate: (start: string, end: string) => void;
+  /** Called with the date value that was drawn. */
+  onCreate: (value: DatabaseDateValue) => void;
 };
 
 /**
@@ -1638,31 +1754,28 @@ function AddLine({
   width,
   origin,
   zoom,
+  withTime,
   active,
   onChange,
   onCreate,
 }: AddLineProps) {
   const lineRef = useRef<HTMLDivElement>(null);
   const started = useRef(false);
-  const [hovered, setHovered] = useState<string>();
+  const [hovered, setHovered] = useState<number>();
 
   const xOf = (ev: React.PointerEvent) => {
     const left = lineRef.current?.getBoundingClientRect().left ?? 0;
     return Math.min(Math.max(ev.clientX - left, 0), width - 1);
   };
 
-  const days = active
-    ? {
-        start: xToDate(Math.min(active.from, active.to), origin, zoom),
-        end: xToDate(Math.max(active.from, active.to), origin, zoom),
-      }
-    : hovered
-      ? { start: hovered, end: hovered }
+  const drawn = active
+    ? dragToValue(active.from, active.to, origin, zoom, withTime)
+    : hovered !== undefined
+      ? dragToValue(hovered, hovered, origin, zoom, withTime)
       : undefined;
-  const left = days ? dateToX(days.start, origin, zoom) : 0;
-  const barWidth = days
-    ? dateToX(days.end, origin, zoom) - left + dayWidths[zoom]
-    : 0;
+  const { left, width: barWidth } = drawn
+    ? spanOf(drawn, origin, zoom)
+    : { left: 0, width: 0 };
 
   return (
     <Row
@@ -1681,7 +1794,7 @@ function AddLine({
         if (started.current && active) {
           onChange({ from: active.from, to: xOf(ev) });
         } else if (ev.pointerType === "mouse") {
-          setHovered(xToDate(xOf(ev), origin, zoom));
+          setHovered(xOf(ev));
         }
       }}
       onPointerLeave={() => setHovered(undefined)}
@@ -1693,17 +1806,14 @@ function AddLine({
         const from = active?.from ?? xOf(ev);
         const to = xOf(ev);
         onChange(undefined);
-        onCreate(
-          xToDate(Math.min(from, to), origin, zoom),
-          xToDate(Math.max(from, to), origin, zoom)
-        );
+        onCreate(dragToValue(from, to, origin, zoom, withTime));
       }}
       onPointerCancel={() => {
         started.current = false;
         onChange(undefined);
       }}
     >
-      {days && <Draft aria-hidden="true" style={{ left, width: barWidth }} />}
+      {drawn && <Draft aria-hidden="true" style={{ left, width: barWidth }} />}
     </Row>
   );
 }

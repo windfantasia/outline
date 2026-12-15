@@ -17,6 +17,7 @@ import { useTranslation } from "react-i18next";
 import styled from "styled-components";
 import { s } from "@shared/styles";
 import { DatabasePropertyType, type DatabaseDateValue } from "@shared/types";
+import type { DatabaseView } from "~/stores/DatabaseStore";
 import useMobile from "~/hooks/useMobile";
 import usePolicy from "~/hooks/usePolicy";
 import useStores from "~/hooks/useStores";
@@ -46,6 +47,7 @@ import {
 } from "./common";
 import { PeekLink } from "./PeekLink";
 import useAllRows, { maxRows } from "./useAllRows";
+import { useRowColorBackground } from "./useRowColorBackground";
 
 /** The number of lanes a day of a month shows before the rest is folded away. */
 const visibleLanes = 3;
@@ -296,6 +298,7 @@ const CalendarView = observer(function CalendarView_({
   const handleAdd = async (day: string) => {
     try {
       const id = await database.createRow(databaseDocument.id, {
+        viewId: view.id,
         values: { [dateProperty.id]: { start: day, end: day, time: false } },
       });
       addRow(id);
@@ -357,6 +360,7 @@ const CalendarView = observer(function CalendarView_({
       </MonthBar>
       {isMobile ? (
         <CalendarMobile
+          view={view}
           mode={mode}
           days={days}
           items={items}
@@ -435,6 +439,7 @@ const CalendarView = observer(function CalendarView_({
                       <Bar
                         key={`${bar.id}:${week[0]}`}
                         bar={bar}
+                        view={view}
                         day={week[bar.startColumn]}
                         week={week[0]}
                         title={documents.get(bar.id)?.title || t("Untitled")}
@@ -522,6 +527,8 @@ function Day({
 
 type BarProps = {
   bar: CalendarBar;
+  /** The view whose color rules color the bar. */
+  view: DatabaseView;
   /** The day the bar starts on in its week. */
   day: string;
   /** The first day of the week the bar is in. */
@@ -535,8 +542,9 @@ type BarProps = {
 };
 
 /** The part of a row that falls in one week, drawn as one bar. */
-function Bar({
+const Bar = observer(function Bar_({
   bar,
+  view,
   day,
   week,
   title,
@@ -545,6 +553,7 @@ function Bar({
   editable,
   resizable,
 }: BarProps) {
+  const background = useRowColorBackground(view, bar.id);
   const { attributes, listeners, setNodeRef, transform, isDragging } =
     useDraggable({
       id: `move:${bar.id}:${week}`,
@@ -560,6 +569,7 @@ function Bar({
       $editable={editable}
       $before={bar.continuesBefore}
       $after={bar.continuesAfter}
+      $background={background}
       style={{
         gridColumn: `${bar.startColumn + 1} / span ${bar.span}`,
         gridRow: bar.lane + 1,
@@ -581,7 +591,7 @@ function Bar({
       )}
     </BarBox>
   );
-}
+});
 
 type HandleProps = {
   id: string;
@@ -731,6 +741,7 @@ const BarBox = styled.div<{
   $editable: boolean;
   $before: boolean;
   $after: boolean;
+  $background?: string;
 }>`
   position: relative;
   z-index: ${(props) => (props.$dragging ? 10 : 1)};
@@ -746,6 +757,10 @@ const BarBox = styled.div<{
       props.$after ? 0 : 4
     }px ${props.$before ? 0 : 4}px`};
   background: ${s("background")};
+  background-image: ${(props) =>
+    props.$background
+      ? `linear-gradient(${props.$background}, ${props.$background})`
+      : "none"};
   box-shadow: ${(props) =>
     props.$dragging ? "0 4px 12px rgba(0, 0, 0, 0.15)" : "none"};
   cursor: ${(props) => (props.$editable ? "grab" : "var(--pointer)")};

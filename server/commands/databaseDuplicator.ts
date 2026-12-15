@@ -10,10 +10,18 @@ import {
   DatabaseProperty,
   DatabaseRowTemplate,
   DatabaseView,
+  Document,
   DocumentPropertyValue,
+  Event,
 } from "@server/models";
 import type { Context } from "@server/types";
+import {
+  addToPairedValues,
+  documentLocker,
+  lockRelations,
+} from "plugins/database/server/commands/propertyValuesWriter";
 import { assignUniqueIds } from "plugins/database/server/commands/uniqueIdAssigner";
+import { loadDatabase } from "plugins/database/server/helpers/databaseAccess";
 import { databaseIdsOf } from "plugins/database/server/helpers/databaseScope";
 
 interface Props {
@@ -43,11 +51,15 @@ const uuidPattern =
  * copied database starts from one. Must be called within the transaction that
  * duplicated the documents.
  *
- * A relation keeps its pair only when the paired property is copied too,
- * otherwise the copy is one way. The value of a relation that keeps its pair
- * only holds duplicated documents, as the paired values of other documents are
- * not changed. Nothing is written to databases or documents that were not
- * duplicated.
+ * A copied relation keeps its pair only when the paired property is copied
+ * too, otherwise the copy is one way. The value of a copied relation that
+ * keeps its pair only holds duplicated documents, as the paired values of
+ * other documents are not changed.
+ *
+ * A row duplicated within its database keeps the documents of its two-way
+ * relations, which get the duplicate in their paired values, as when the
+ * value is written. Otherwise nothing is written to databases or documents
+ * that were not duplicated.
  *
  * @param ctx the context with the acting user and the transaction.
  * @param props the ids of the duplicates by the id of their original.
@@ -99,8 +111,14 @@ export default async function databaseDuplicator(
     properties.map((property) => [property.id, randomUUID()])
   );
 
+  // Views can name the row template new rows start from, so the copies of
+  // the templates are given their ids before the views are copied.
+  const templateIds = new Map(
+    templates.map((template) => [template.id, randomUUID()])
+  );
+
   // Ids of databases are ids of documents, so they are part of documentIds.
-  const ids = new Map([...documentIds, ...propertyIds]);
+  const ids = new Map([...documentIds, ...propertyIds, ...templateIds]);
   const copiedProperties = new Map<string, DatabaseProperty>();
 
   if (databases.length) {
@@ -148,6 +166,7 @@ export default async function databaseDuplicator(
 
     await DatabaseRowTemplate.bulkCreate(
       templates.map((template) => ({
+        id: templateIds.get(template.id),
         databaseId: databaseIds.get(template.databaseId),
         teamId: template.teamId,
         createdById: user.id,
@@ -267,6 +286,7 @@ async function copyValues(
   }
 
   const records: CreationAttributes<DocumentPropertyValue>[] = [];
+  const paired: PairedCopy[] = [];
   for (const value of values) {
     const property = propertiesById.get(value.propertyId);
     const duplicateId = documentIds.get(value.documentId);
@@ -288,11 +308,33 @@ async function copyValues(
     let raw = value.value;
 
     if (property.type === DatabasePropertyType.Relation) {
+      // A row duplicated within its database keeps every related document,
+      // which get the duplicate in their paired values once the locks are
+      // taken.
+      if (
+        !copiedProperties.has(property.id) &&
+        property.options?.relatedPropertyId
+      ) {
+        paired.push({
+          duplicateId,
+          property,
+          relatedIds: value.valueIds ?? [],
+          record: {
+            documentId: duplicateId,
+            propertyId: property.id,
+            databaseId,
+            teamId: value.teamId,
+            updatedById: user.id,
+          },
+        });
+        continue;
+      }
+
       // The paired values of documents that were not duplicated are not
       // changed, so a relation with a pair only keeps duplicated documents.
-      const paired = !!copiedProperty.options?.relatedPropertyId;
+      const isPaired = !!copiedProperty.options?.relatedPropertyId;
       const related = (value.valueIds ?? [])
-        .filter((id) => !paired || documentIds.has(id))
+        .filter((id) => !isPaired || documentIds.has(id))
         .map((id) => documentIds.get(id) ?? id);
       if (!related.length) {
         continue;
@@ -317,9 +359,198 @@ async function copyValues(
     });
   }
 
+  records.push(
+    ...(await copyPairedRelations(ctx, {
+      documentIds,
+      databaseOfDuplicate,
+      paired,
+    }))
+  );
+
   for (const batch of chunk(records, batchSize)) {
     await DocumentPropertyValue.bulkCreate(batch, { transaction });
   }
+}
+
+/** A value of a two-way relation of a row duplicated within its database. */
+interface PairedCopy {
+  /** The duplicate the value is copied to. */
+  duplicateId: string;
+  /** The relation property, which is not copied. */
+  property: DatabaseProperty;
+  /** The documents the value of the original refers to. */
+  relatedIds: string[];
+  /** The attributes of the copied value, without the value itself. */
+  record: CreationAttributes<DocumentPropertyValue>;
+}
+
+interface CopyPairedRelationsProps {
+  /** The id of each duplicate by the id of its original. */
+  documentIds: Map<string, string>;
+  /** The database each duplicate is a row of, by the id of the duplicate. */
+  databaseOfDuplicate: Map<string, string | null>;
+  /** The values to copy. */
+  paired: PairedCopy[];
+}
+
+/**
+ * Copies the values of two-way relations of rows that are duplicated within
+ * their database, so that the duplicate relates to the same documents as its
+ * original and both sides agree. A related document that was duplicated too
+ * is replaced by its duplicate when that is a row of the database of the pair,
+ * which then gets its paired value copied the same way. Any other related
+ * document gets the duplicate added to its paired value, with the rules of
+ * writing a relation: the relation and the documents are locked first, the
+ * user must be able to read the database of the pair, and a paired value can
+ * hold no more than the most related documents. A document that cannot be
+ * changed by these rules is left out of the copy rather than failing it.
+ *
+ * @param ctx the context with the acting user and the transaction.
+ * @param props the duplicated documents and the values to copy.
+ * @returns the copied values to store.
+ */
+async function copyPairedRelations(
+  ctx: Context,
+  { documentIds, databaseOfDuplicate, paired }: CopyPairedRelationsProps
+): Promise<CreationAttributes<DocumentPropertyValue>[]> {
+  if (!paired.length) {
+    return [];
+  }
+  const { transaction } = ctx;
+  const { user } = ctx.auth;
+
+  const pairs = new Map(
+    (
+      await DatabaseProperty.findAll({
+        where: {
+          id: paired.flatMap(
+            ({ property }) => property.options?.relatedPropertyId ?? []
+          ),
+          teamId: user.teamId,
+        },
+        transaction,
+      })
+    ).map((pair) => [pair.id, pair])
+  );
+
+  // The databases of pairs the user cannot read, whose rows cannot be related
+  // to by the user.
+  const readable = new Map<string, boolean>();
+  const canRead = async (databaseId: string) => {
+    if (!readable.has(databaseId)) {
+      try {
+        await loadDatabase(ctx, databaseId, "read");
+        readable.set(databaseId, true);
+      } catch {
+        readable.set(databaseId, false);
+      }
+    }
+    return readable.get(databaseId) === true;
+  };
+
+  // Tells apart the related documents that are replaced by their duplicate
+  // from those whose paired value gets the duplicate.
+  const plans: {
+    item: PairedCopy;
+    pair?: DatabaseProperty;
+    kept: Set<string>;
+    targets: string[];
+  }[] = [];
+  for (const item of paired) {
+    const pair = pairs.get(item.property.options?.relatedPropertyId ?? "");
+    if (!pair) {
+      // A pair that was deleted leaves the relation one way.
+      plans.push({
+        item,
+        kept: new Set(item.relatedIds.map((id) => documentIds.get(id) ?? id)),
+        targets: [],
+      });
+      continue;
+    }
+    const kept = new Set<string>();
+    const targets: string[] = [];
+    for (const id of item.relatedIds) {
+      const duplicate = documentIds.get(id);
+      if (duplicate && databaseOfDuplicate.get(duplicate) === pair.databaseId) {
+        kept.add(duplicate);
+      } else {
+        targets.push(id);
+      }
+    }
+    plans.push({
+      item,
+      pair,
+      kept,
+      targets:
+        targets.length && (await canRead(pair.databaseId)) ? targets : [],
+    });
+  }
+
+  await lockRelations(
+    plans.flatMap(({ item, pair }) =>
+      pair ? [item.property.id, pair.id] : []
+    ),
+    transaction
+  );
+  await documentLocker(transaction)(plans.flatMap(({ targets }) => targets));
+
+  const changed = new Map<string, Set<string>>();
+  const records: CreationAttributes<DocumentPropertyValue>[] = [];
+  for (const { item, pair, kept, targets } of plans) {
+    const added: string[] = [];
+    if (pair) {
+      added.push(
+        ...(await addToPairedValues(ctx, {
+          documentId: item.duplicateId,
+          teamId: user.teamId,
+          pair,
+          targetIds: targets,
+          whenFull: "skip",
+        }))
+      );
+      for (const id of added) {
+        changed.set(id, (changed.get(id) ?? new Set<string>()).add(pair.id));
+      }
+    }
+
+    // The order of the original is kept.
+    const ids = [
+      ...new Set(
+        item.relatedIds.flatMap((id) => {
+          const duplicate = documentIds.get(id);
+          if (duplicate && kept.has(duplicate)) {
+            return [duplicate];
+          }
+          return kept.has(id) || added.includes(id) ? [id] : [];
+        })
+      ),
+    ];
+    if (ids.length) {
+      records.push({ ...item.record, value: ids, valueIds: ids });
+    }
+  }
+
+  // Open apps show the paired values that changed, as with any other write.
+  if (changed.size) {
+    // Read only to address the events, the user need not read the documents.
+    const documents = await Document.unsafeFindAll({
+      scope: null,
+      attributes: ["id", "collectionId"],
+      where: { id: [...changed.keys()], teamId: user.teamId },
+      paranoid: false,
+      transaction,
+    });
+    for (const document of documents) {
+      await Event.createFromContext(ctx, {
+        name: "documents.properties_update",
+        modelId: document.id,
+        documentId: document.id,
+        collectionId: document.collectionId,
+        data: { propertyIds: [...(changed.get(document.id) ?? [])] },
+      });
+    }
+  }
+  return records;
 }
 
 /**

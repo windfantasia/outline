@@ -316,6 +316,111 @@ describe("database view tools", () => {
     const after = parseList<View>(await call("list_database_views"));
     expect(after.map((view) => view.id)).not.toContain(board.id);
   });
+
+  it("reads and writes board, gallery and color settings by name", async () => {
+    const { call } = await buildDatabase();
+    parse(
+      await call("create_database_property", {
+        name: "Status",
+        type: "status",
+        choices: [
+          { name: "Todo", group: "todo" },
+          { name: "Done", group: "done" },
+        ],
+      })
+    );
+    parse(
+      await call("create_database_property", {
+        name: "Size",
+        type: "select",
+        choices: [{ name: "Small" }, { name: "Large" }],
+      })
+    );
+    parse(
+      await call("create_database_property", { name: "Points", type: "number" })
+    );
+    parse(
+      await call("create_database_property", { name: "Cover", type: "file" })
+    );
+
+    type View = {
+      id: string;
+      linked?: boolean;
+      config: Record<string, unknown>;
+    };
+
+    const board = parse<View>(
+      await call("create_database_view", {
+        name: "Board",
+        type: "board",
+        groupBy: "Status",
+        board: {
+          hiddenGroups: ["Done", "none"],
+          hideEmptyGroups: true,
+          subGroupBy: "Size",
+          collapsedSubGroups: ["Large"],
+        },
+        gallery: { preview: "files", previewProperty: "Cover" },
+        timeline: { zoom: "hours" },
+        colorRules: [
+          {
+            filter: { property: "Points", operator: "gt", value: 3 },
+            color: "#C84B4B",
+          },
+        ],
+        linked: true,
+        defaultRowTemplateId: null,
+      })
+    );
+    expect(board.linked).toBe(true);
+    expect(board.config.board).toEqual({
+      hiddenGroups: ["Done", "none"],
+      hideEmptyGroups: true,
+      subGroupBy: "Size",
+      collapsedSubGroups: ["Large"],
+    });
+    expect(board.config.gallery).toEqual({
+      preview: "files",
+      previewProperty: "Cover",
+    });
+    expect(board.config.colorRules).toEqual([
+      {
+        filter: { property: "Points", operator: "gt", value: 3 },
+        color: "#c84b4b",
+      },
+    ]);
+    expect(board.config.defaultRowTemplateId).toBeNull();
+
+    const views = parseList<View>(await call("list_database_views"));
+    expect(views.find((view) => view.id === board.id)?.linked).toBe(true);
+
+    const sameProperty = await call("update_database_view", {
+      viewId: board.id,
+      board: { subGroupBy: "Status" },
+    });
+    expect(sameProperty?.result?.isError).toBe(true);
+
+    const wrongColor = await call("update_database_view", {
+      viewId: board.id,
+      colorRules: [
+        {
+          filter: { property: "Points", operator: "gt", value: 3 },
+          color: "#123456",
+        },
+      ],
+    });
+    expect(wrongColor?.result?.isError).toBe(true);
+
+    const updated = parse<View>(
+      await call("update_database_view", {
+        viewId: board.id,
+        defaultRowTemplateId: "",
+        linked: false,
+      })
+    );
+    expect(updated.linked).toBeUndefined();
+    expect(updated.config.defaultRowTemplateId).toBeUndefined();
+  });
 });
 
 describe("ordering and importing", () => {

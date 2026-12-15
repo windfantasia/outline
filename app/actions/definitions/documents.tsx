@@ -1390,6 +1390,70 @@ export const createTemplateFromDocument = createAction({
   },
 });
 
+export const convertDocumentToDatabase = createAction({
+  name: ({ t }) => `${t("Convert to database")}…`,
+  analyticsName: "Convert document to database",
+  section: ActiveDocumentSection,
+  icon: <DatabaseIcon />,
+  keywords: "table rows database convert",
+  visible: ({ activeDocumentId, stores }) => {
+    const document = activeDocumentId
+      ? stores.documents.get(activeDocumentId)
+      : undefined;
+    if (
+      !document ||
+      !document.isActive ||
+      document.isDraft ||
+      !document.collectionId
+    ) {
+      return false;
+    }
+    return (
+      !!stores.policies.abilities(document.id).update &&
+      !stores.database.isDatabase(document.id)
+    );
+  },
+  perform: ({ activeDocumentId, stores, t, event }) => {
+    event?.preventDefault();
+    event?.stopPropagation();
+    const document = activeDocumentId
+      ? stores.documents.get(activeDocumentId)
+      : undefined;
+    if (!document) {
+      return;
+    }
+    stores.dialogs.openModal({
+      title: t("Convert to database"),
+      content: (
+        <ConfirmationDialog
+          submitText={t("Convert")}
+          savingText={`${t("Converting")}…`}
+          onSubmit={async () => {
+            try {
+              await stores.database.convertToDatabase(document.id);
+              await stores.documents.fetch(document.id, { force: true });
+              toast.success(t("Document converted to a database"));
+            } catch (err) {
+              toast.error(
+                err instanceof Error
+                  ? err.message
+                  : t("Could not convert the document")
+              );
+            }
+          }}
+        >
+          {document.isEmpty
+            ? t("This document will become a database.")
+            : t(
+                "The content of this document will move to a new page in the database."
+              )}{" "}
+          {t("Documents nested under it will become rows of the database.")}
+        </ConfirmationDialog>
+      ),
+    });
+  },
+});
+
 export const openRandomDocument = createAction({
   id: "random",
   name: ({ t }) => t(`Open random document`),
@@ -1967,6 +2031,7 @@ export const rootDocumentActions = [
   createNewDocumentInAlphabeticalCollection,
   createNestedDocument,
   createTemplateFromDocument,
+  convertDocumentToDatabase,
   deleteDocument,
   importDocument,
   downloadDocumentAsMarkdown,

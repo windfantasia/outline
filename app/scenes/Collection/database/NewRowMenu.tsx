@@ -1,10 +1,12 @@
-import { ExpandedIcon, MoreIcon, PlusIcon } from "outline-icons";
+import { CheckmarkIcon, ExpandedIcon, MoreIcon, PlusIcon } from "outline-icons";
 import { observer } from "mobx-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import styled from "styled-components";
 import { s } from "@shared/styles";
 import type { DatabaseRowTemplate } from "@shared/types";
+import { resolveRowTemplateId } from "~/stores/databaseRowTemplates";
+import type { DatabaseView } from "~/stores/DatabaseStore";
 import Button from "~/components/Button";
 import ConfirmationDialog from "~/components/ConfirmationDialog";
 import {
@@ -29,6 +31,11 @@ type Props = {
   /** Whether the user may add, change and delete templates. */
   canEdit: boolean;
   /**
+   * The view the rows are added from. Its default template is the one the "New"
+   * button uses, and it is where a default for the view is set.
+   */
+  view?: DatabaseView;
+  /**
    * Called to add a row.
    *
    * @param rowTemplateId the template to start from, null for an empty row, and
@@ -45,6 +52,7 @@ type Props = {
 export const NewRowMenu = observer(function NewRowMenu_({
   databaseId,
   canEdit,
+  view,
   onCreate,
 }: Props) {
   const { t } = useTranslation();
@@ -52,6 +60,13 @@ export const NewRowMenu = observer(function NewRowMenu_({
   const isMobile = useMobile();
   const [open, setOpen] = useState(false);
   const templates = database.rowTemplatesFor(databaseId);
+  // The template a new row of this view starts from, none for an empty page.
+  const viewDefaultId = resolveRowTemplateId(
+    undefined,
+    view?.config.defaultRowTemplateId,
+    templates
+  );
+  const hasViewDefault = view?.config.defaultRowTemplateId !== undefined;
 
   // Templates change without an event, so the list is loaded when it is shown.
   useEffect(() => {
@@ -112,6 +127,22 @@ export const NewRowMenu = observer(function NewRowMenu_({
       .catch(showError);
   };
 
+  const setViewDefault = (rowTemplateId: string | null | undefined) => {
+    if (!view) {
+      return;
+    }
+    setOpen(false);
+    const { defaultRowTemplateId: _previous, ...config } = view.config;
+    database
+      .updateView(view, {
+        config:
+          rowTemplateId === undefined
+            ? config
+            : { ...config, defaultRowTemplateId: rowTemplateId },
+      })
+      .catch(showError);
+  };
+
   return (
     <Group>
       {main}
@@ -139,30 +170,60 @@ export const NewRowMenu = observer(function NewRowMenu_({
                 }}
               >
                 <MenuLabel>{template.name}</MenuLabel>
-                {template.isDefault && <MenuBadge>{t("Default")}</MenuBadge>}
+                {viewDefaultId === template.id && (
+                  <CheckmarkIcon size={18} aria-label={t("Default")} />
+                )}
+                {template.isDefault && (
+                  <MenuBadge>{t("Default for all views")}</MenuBadge>
+                )}
               </MenuButton>
               {canEdit && (
                 <TemplateActions
                   isDefault={template.isDefault}
+                  isViewDefault={
+                    hasViewDefault && viewDefaultId === template.id
+                  }
                   onEdit={() => openDialog(template)}
+                  onSetViewDefault={
+                    view ? () => setViewDefault(template.id) : undefined
+                  }
                   onToggleDefault={() => toggleDefault(template)}
                   onDelete={() => confirmDelete(template)}
                 />
               )}
             </Line>
           ))}
-          <MenuButton
-            type="button"
-            onClick={() => {
-              setOpen(false);
-              onCreate(null);
-            }}
-          >
-            <MenuLabel>{t("Empty row")}</MenuLabel>
-          </MenuButton>
+          <Line>
+            <MenuButton
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                onCreate(null);
+              }}
+            >
+              <MenuLabel>{t("Empty row")}</MenuLabel>
+              {viewDefaultId === undefined && (
+                <CheckmarkIcon size={18} aria-label={t("Default")} />
+              )}
+            </MenuButton>
+            {canEdit && view && (
+              <TemplateActions
+                isViewDefault={view.config.defaultRowTemplateId === null}
+                onSetViewDefault={() => setViewDefault(null)}
+              />
+            )}
+          </Line>
           {canEdit && (
             <>
               <MenuSeparator />
+              {view && hasViewDefault && (
+                <MenuButton
+                  type="button"
+                  onClick={() => setViewDefault(undefined)}
+                >
+                  <MenuLabel>{t("Use database default")}</MenuLabel>
+                </MenuButton>
+              )}
               <MenuButton type="button" onClick={() => openDialog()}>
                 <MenuLabel>{t("+ New template")}</MenuLabel>
               </MenuButton>
@@ -175,17 +236,26 @@ export const NewRowMenu = observer(function NewRowMenu_({
 });
 
 type ActionsProps = {
-  /** Whether the template is the default. */
-  isDefault: boolean;
-  onEdit: () => void;
-  onToggleDefault: () => void;
-  onDelete: () => void;
+  /** Whether the template is the default of the database. */
+  isDefault?: boolean;
+  /** Whether the template is the default the view was set to. */
+  isViewDefault: boolean;
+  onEdit?: () => void;
+  /** Sets the template as the default of the view, unset to not offer it. */
+  onSetViewDefault?: () => void;
+  onToggleDefault?: () => void;
+  onDelete?: () => void;
 };
 
-/** The "⋯" button of a template, with a menu to edit, set as default or delete it. */
+/**
+ * The "⋯" button of a template, with a menu to edit it, set it as the default
+ * of the view or of all views, or delete it.
+ */
 function TemplateActions({
   isDefault,
+  isViewDefault,
   onEdit,
+  onSetViewDefault,
   onToggleDefault,
   onDelete,
 }: ActionsProps) {
@@ -204,17 +274,34 @@ function TemplateActions({
         shrink
         aria-label={t("Template actions")}
       >
-        <MenuButton type="button" onClick={onEdit}>
-          <MenuLabel>{t("Edit")}</MenuLabel>
-        </MenuButton>
-        <MenuButton type="button" onClick={onToggleDefault}>
-          <MenuLabel>
-            {isDefault ? t("Remove as default") : t("Set as default")}
-          </MenuLabel>
-        </MenuButton>
-        <MenuButton type="button" $dangerous onClick={onDelete}>
-          <MenuLabel>{t("Delete")}</MenuLabel>
-        </MenuButton>
+        {onEdit && (
+          <MenuButton type="button" onClick={onEdit}>
+            <MenuLabel>{t("Edit")}</MenuLabel>
+          </MenuButton>
+        )}
+        {onSetViewDefault && (
+          <MenuButton
+            type="button"
+            disabled={isViewDefault}
+            onClick={onSetViewDefault}
+          >
+            <MenuLabel>{t("Set as default for this view")}</MenuLabel>
+          </MenuButton>
+        )}
+        {onToggleDefault && (
+          <MenuButton type="button" onClick={onToggleDefault}>
+            <MenuLabel>
+              {isDefault
+                ? t("Remove as default for all views")
+                : t("Set as default for all views")}
+            </MenuLabel>
+          </MenuButton>
+        )}
+        {onDelete && (
+          <MenuButton type="button" $dangerous onClick={onDelete}>
+            <MenuLabel>{t("Delete")}</MenuLabel>
+          </MenuButton>
+        )}
       </PopoverContent>
     </Popover>
   );

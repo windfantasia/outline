@@ -2,10 +2,15 @@ import { z } from "zod";
 import {
   DatabaseCalculation,
   DatabaseFilterOperator,
+  DatabaseNoValueGroupId,
   DatabasePropertyType,
   DatabaseRowField,
   DatabaseViewType,
 } from "@shared/types";
+import {
+  isDatabaseChoiceColor,
+  maxDatabaseColorRules,
+} from "@shared/utils/databaseColors";
 import { DatabaseValidation } from "@shared/utils/DatabasePropertyHelper";
 import { DocumentValidation } from "@shared/validations";
 import { BaseSchema } from "@server/routes/api/schema";
@@ -151,6 +156,14 @@ const query = z.string().trim().max(200).optional();
 /** The longest description a database can have. */
 const maxDescriptionLength = 1000;
 
+/**
+ * Ids of groups of rows: ids of choices, or "none" for the rows without a
+ * value.
+ */
+const groupIds = z
+  .array(z.union([z.literal(DatabaseNoValueGroupId), z.uuid()]))
+  .max(DatabaseValidation.maxChoices + 1);
+
 const ViewConfigSchema = z.object({
   filters: filters.optional(),
   filterOperator: filterOperator.optional(),
@@ -169,7 +182,7 @@ const ViewConfigSchema = z.object({
   timeline: z
     .object({
       zoom: z
-        .enum(["day", "week", "biweek", "month", "quarter", "year"])
+        .enum(["hours", "day", "week", "biweek", "month", "quarter", "year"])
         .optional(),
       showTable: z.boolean().optional(),
       showWeekends: z.boolean().optional(),
@@ -180,12 +193,24 @@ const ViewConfigSchema = z.object({
         .array(z.uuid())
         .max(DatabaseValidation.maxProperties)
         .optional(),
+      hiddenSectionIds: groupIds.optional(),
+      sectionOrder: groupIds.optional(),
+    })
+    .optional(),
+  board: z
+    .object({
+      hiddenGroupIds: groupIds.optional(),
+      hideEmptyGroups: z.boolean().optional(),
+      collapsedGroupIds: groupIds.optional(),
+      subGroupPropertyId: z.uuid().optional(),
+      collapsedSubGroupIds: groupIds.optional(),
     })
     .optional(),
   openIn: z.enum(["side", "center", "full"]).optional(),
   gallery: z
     .object({
-      preview: z.enum(["content", "none"]).optional(),
+      preview: z.enum(["content", "files", "none"]).optional(),
+      previewPropertyId: z.uuid().optional(),
       cardSize: z.enum(["small", "medium", "large"]).optional(),
     })
     .optional(),
@@ -194,6 +219,19 @@ const ViewConfigSchema = z.object({
       mode: z.enum(["month", "week"]).optional(),
     })
     .optional(),
+  colorRules: z
+    .array(
+      z.object({
+        filter: FilterSchema,
+        color: z.string().refine(isDatabaseChoiceColor, {
+          error: "Color must be one of the colors of the choices",
+        }),
+      })
+    )
+    .max(maxDatabaseColorRules)
+    .optional(),
+  linked: z.boolean().optional(),
+  defaultRowTemplateId: z.uuid().nullable().optional(),
 });
 
 /** Values by property id. The format of each value depends on its property. */
@@ -242,6 +280,15 @@ export const DatabasesInfoSchema = BaseSchema.extend({
 });
 
 export type DatabasesInfoReq = z.infer<typeof DatabasesInfoSchema>;
+
+export const DatabasesConvertSchema = BaseSchema.extend({
+  body: z.object({
+    /** The document that is turned into a database. */
+    documentId: z.uuid(),
+  }),
+});
+
+export type DatabasesConvertReq = z.infer<typeof DatabasesConvertSchema>;
 
 export const DatabasesListSchema = BaseSchema.extend({
   body: z.object({

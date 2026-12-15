@@ -8,7 +8,7 @@ import { isActiveSidebarContext } from "../components/SidebarContext";
 export interface DatabaseRowState {
   /** Whether the document is a database. */
   isDatabase: boolean;
-  /** Whether the database has at least one view. */
+  /** Whether the database has at least one view, not counting linked views. */
   hasViews: boolean;
   /**
    * Whether a document that is a row of the database is open. Those documents
@@ -38,7 +38,7 @@ export function useDatabaseRowState(
     [database, documentId]
   );
   const hasViews = useComputed(
-    () => (database.views.get(documentId)?.length ?? 0) > 0,
+    () => database.viewsFor(documentId).length > 0,
     [database, documentId]
   );
   const isRowOpen = useComputed(

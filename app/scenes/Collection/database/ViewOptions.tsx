@@ -1,11 +1,20 @@
-import { EditIcon, ExportIcon, ImportIcon, MoreIcon } from "outline-icons";
+import {
+  BackIcon,
+  EditIcon,
+  ExportIcon,
+  ImportIcon,
+  MoreIcon,
+  PaletteIcon,
+} from "outline-icons";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import styled from "styled-components";
+import { s } from "@shared/styles";
 import {
   DatabasePropertyType,
   DatabaseViewType,
+  type DatabaseColorRule,
   type DatabaseFilterItem,
   type DatabaseSort,
   type DatabaseViewConfig,
@@ -16,6 +25,7 @@ import {
 } from "@shared/utils/DatabasePropertyHelper";
 import { decodeCsv, parseCsv } from "@shared/utils/csv";
 import { InputSelect, type Option } from "~/components/InputSelect";
+import NudeButton from "~/components/NudeButton";
 import Switch from "~/components/Switch";
 import {
   MenuButton,
@@ -31,6 +41,7 @@ import useStores from "~/hooks/useStores";
 import type { DatabaseProperty, DatabaseView } from "~/stores/DatabaseStore";
 import { client } from "~/utils/ApiClient";
 import { download } from "~/utils/download";
+import { ColorRulesEditor } from "./ColorRulesEditor";
 import { CsvImportDialog } from "./CsvImportDialog";
 import { ToolbarButton, showError } from "./common";
 import { PropertiesEditor } from "./PropertiesEditor";
@@ -44,6 +55,9 @@ const maxCsvBytes = 5 * 1024 * 1024;
 
 /** The value standing for no property in a select. */
 const none = "none";
+
+/** The rules of a view that has none, one list so that it stays equal. */
+const noRules: DatabaseColorRule[] = [];
 
 type Props = {
   /** The view the options are of. */
@@ -87,6 +101,8 @@ export function ViewOptions({
   // The page of the popover that edits the properties, or one of them.
   const [propertiesOpen, setPropertiesOpen] = useState(false);
   const [editingId, setEditingId] = useState<string>();
+  // The page of the popover that edits the colors of rows.
+  const [colorsOpen, setColorsOpen] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const { config } = view;
 
@@ -95,6 +111,13 @@ export function ViewOptions({
   );
   const groupProperties = properties.filter((property) =>
     isGroupable(property.type)
+  );
+  const fileProperties = properties.filter(
+    (property) => property.type === DatabasePropertyType.File
+  );
+  const boardGroupId = config.groupByPropertyId ?? choiceProperties[0]?.id;
+  const subGroupProperties = choiceProperties.filter(
+    (property) => property.id !== boardGroupId
   );
   const dateProperties = properties.filter(
     (property) => property.type === DatabasePropertyType.Date
@@ -141,8 +164,10 @@ export function ViewOptions({
 
   const previewOptions: Option[] = [
     { type: "item", label: t("Page content"), value: "content" },
+    { type: "item", label: t("Files"), value: "files" },
     { type: "item", label: t("None"), value: "none" },
   ];
+  const preview = config.gallery?.preview ?? "content";
 
   const cardSizeOptions: Option[] = [
     { type: "item", label: t("Small"), value: "small" },
@@ -161,12 +186,36 @@ export function ViewOptions({
   let content = null;
   switch (view.type) {
     case DatabaseViewType.Board:
-      content = field(
-        t("Group by"),
-        config.groupByPropertyId ?? choiceProperties[0]?.id,
-        choiceProperties,
-        false,
-        (id) => onChange({ groupByPropertyId: id })
+      content = (
+        <>
+          {field(t("Group by"), boardGroupId, choiceProperties, false, (id) =>
+            onChange({ groupByPropertyId: id })
+          )}
+          {field(
+            t("Sub-group"),
+            subGroupProperties.some(
+              (property) => property.id === config.board?.subGroupPropertyId
+            )
+              ? config.board?.subGroupPropertyId
+              : none,
+            subGroupProperties,
+            true,
+            (id) =>
+              onChange({ board: { ...config.board, subGroupPropertyId: id } })
+          )}
+          <Field>
+            <Switch
+              label={t("Hide empty groups")}
+              checked={config.board?.hideEmptyGroups === true}
+              disabled={readOnly}
+              onChange={(checked) =>
+                onChange({
+                  board: { ...config.board, hideEmptyGroups: checked },
+                })
+              }
+            />
+          </Field>
+        </>
       );
       break;
     case DatabaseViewType.List:
@@ -178,18 +227,38 @@ export function ViewOptions({
             <InputSelect
               label={t("Card preview")}
               disabled={readOnly}
-              value={config.gallery?.preview ?? "content"}
+              value={preview}
               options={previewOptions}
-              onChange={(preview) =>
+              onChange={(next) =>
                 onChange({
                   gallery: {
                     ...config.gallery,
-                    preview: preview as "content" | "none",
+                    preview: next as "content" | "files" | "none",
+                    previewPropertyId:
+                      next === "files"
+                        ? (config.gallery?.previewPropertyId ??
+                          fileProperties[0]?.id)
+                        : config.gallery?.previewPropertyId,
                   },
                 })
               }
             />
           </Field>
+          {preview === "files" &&
+            field(
+              t("File property"),
+              fileProperties.some(
+                (property) => property.id === config.gallery?.previewPropertyId
+              )
+                ? config.gallery?.previewPropertyId
+                : fileProperties[0]?.id,
+              fileProperties,
+              false,
+              (id) =>
+                onChange({
+                  gallery: { ...config.gallery, previewPropertyId: id },
+                })
+            )}
           <Field>
             <InputSelect
               label={t("Card size")}
@@ -306,6 +375,7 @@ export function ViewOptions({
     if (next) {
       setPropertiesOpen(false);
       setEditingId(undefined);
+      setColorsOpen(false);
     }
     setOpen(next);
   };
@@ -391,7 +461,26 @@ export function ViewOptions({
         </ToolbarButton>
       </PopoverTrigger>
       <PopoverContent width={260} align="end" aria-label={t("View options")}>
-        {propertiesOpen && !readOnly ? (
+        {colorsOpen ? (
+          <>
+            <Header>
+              <NudeButton
+                size={24}
+                aria-label={t("Back")}
+                onClick={() => setColorsOpen(false)}
+              >
+                <BackIcon size={20} />
+              </NudeButton>
+              <span>{t("Conditional color")}</span>
+            </Header>
+            <ColorRulesEditor
+              databaseId={view.databaseId}
+              rules={config.colorRules ?? noRules}
+              readOnly={readOnly}
+              onChange={(colorRules) => onChange({ colorRules })}
+            />
+          </>
+        ) : propertiesOpen && !readOnly ? (
           <PropertiesEditor
             databaseId={view.databaseId}
             properties={properties}
@@ -418,6 +507,12 @@ export function ViewOptions({
                     }
                   />
                 </Field>
+                <MenuButton type="button" onClick={() => setColorsOpen(true)}>
+                  <MenuIconWrapper aria-hidden>
+                    <PaletteIcon size={20} />
+                  </MenuIconWrapper>
+                  <MenuLabel>{t("Conditional color")}</MenuLabel>
+                </MenuButton>
                 <MenuButton
                   type="button"
                   onClick={() => setPropertiesOpen(true)}
@@ -465,6 +560,16 @@ export function ViewOptions({
     </Popover>
   );
 }
+
+const Header = styled.div`
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 4px;
+  font-size: 14px;
+  font-weight: 500;
+  color: ${s("text")};
+`;
 
 const Field = styled.div`
   margin-bottom: 12px;

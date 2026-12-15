@@ -3,17 +3,10 @@ import type {
   DatabasePropertyChoice,
   DatabaseStatusGroup,
 } from "@shared/types";
+import { databaseChoiceColors } from "@shared/utils/databaseColors";
 
 /** The colors new choices cycle through. */
-export const choiceColors = [
-  "#4e5ba6",
-  "#2f9e6f",
-  "#d98a1f",
-  "#c84b4b",
-  "#8b5cc9",
-  "#2b8fb3",
-  "#7a8699",
-];
+export const choiceColors = databaseChoiceColors;
 
 /** The groups of a status property, in display order. */
 export const statusGroups: DatabaseStatusGroup[] = [

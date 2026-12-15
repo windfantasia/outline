@@ -1,4 +1,9 @@
-import { DatabasePropertyType } from "@shared/types";
+import { randomUUID } from "node:crypto";
+import {
+  DatabasePropertyType,
+  type DatabasePropertyOptions,
+} from "@shared/types";
+import { DatabasePropertyHelper } from "@shared/utils/DatabasePropertyHelper";
 import {
   type Document,
   DatabaseProperty,
@@ -9,6 +14,7 @@ import {
   buildCollection,
   buildDatabaseDocument,
   buildDocument,
+  buildViewer,
 } from "@server/test/factories";
 import DatabaseProcessor from "./DatabaseProcessor";
 
@@ -329,6 +335,374 @@ describe("DatabaseProcessor", () => {
 
       expect(await valueOf(row.id, tasks.id)).toBeNull();
       expect(await valueOf(target.id, project.id)).toBeNull();
+    });
+  });
+
+  describe("moving a row to another database", () => {
+    /**
+     * Creates two databases in a collection, and a row of the first.
+     *
+     * @returns the admin, the databases, the row and helpers to define
+     * properties and values.
+     */
+    async function buildMove() {
+      const admin = await buildAdmin();
+      const collection = await buildCollection({
+        teamId: admin.teamId,
+        userId: admin.id,
+      });
+      const [source, target] = [
+        await buildDatabaseDocument({
+          teamId: admin.teamId,
+          userId: admin.id,
+          collectionId: collection.id,
+        }),
+        await buildDatabaseDocument({
+          teamId: admin.teamId,
+          userId: admin.id,
+          collectionId: collection.id,
+        }),
+      ];
+      const row = await buildRow(source);
+
+      const property = (
+        databaseId: string,
+        name: string,
+        type: DatabasePropertyType,
+        options: DatabasePropertyOptions = {}
+      ) =>
+        DatabaseProperty.create({
+          name,
+          type,
+          options,
+          index: "a0",
+          databaseId,
+          teamId: admin.teamId,
+          createdById: admin.id,
+        });
+      const write = async (
+        documentId: string,
+        prop: DatabaseProperty,
+        raw: unknown
+      ) => {
+        const normalized = DatabasePropertyHelper.normalize(
+          prop.type,
+          prop.options,
+          raw
+        );
+        if (!normalized) {
+          throw new Error("Empty value");
+        }
+        return DocumentPropertyValue.create({
+          ...normalized,
+          documentId,
+          propertyId: prop.id,
+          databaseId: prop.databaseId,
+          teamId: admin.teamId,
+        });
+      };
+      const valueOf = (documentId: string, propertyId: string) =>
+        DocumentPropertyValue.findOne({ where: { documentId, propertyId } });
+      const move = async (actor: { id: string; teamId: string } = admin) => {
+        await row.update({ parentDocumentId: target.id });
+        await performMove(actor, row.id, collection.id);
+      };
+
+      return {
+        admin,
+        collection,
+        source,
+        target,
+        row,
+        property,
+        write,
+        valueOf,
+        move,
+      };
+    }
+
+    it("should keep the values of properties with the same name and type", async () => {
+      const { source, target, row, property, write, valueOf, move } =
+        await buildMove();
+      const notes = await property(
+        source.id,
+        "Notes",
+        DatabasePropertyType.Text
+      );
+      const targetNotes = await property(
+        target.id,
+        " notes ",
+        DatabasePropertyType.Text
+      );
+      const estimate = await property(
+        source.id,
+        "Estimate",
+        DatabasePropertyType.Number
+      );
+      await property(target.id, "Estimate", DatabasePropertyType.Text);
+      const done = await property(
+        source.id,
+        "Done",
+        DatabasePropertyType.Checkbox
+      );
+      const targetDone = await property(
+        target.id,
+        "Done",
+        DatabasePropertyType.Checkbox
+      );
+      await write(row.id, notes, "Remember");
+      await write(row.id, estimate, 3);
+      await write(row.id, done, true);
+
+      await move();
+
+      expect((await valueOf(row.id, targetNotes.id))?.value).toEqual(
+        "Remember"
+      );
+      expect((await valueOf(row.id, targetDone.id))?.valueBoolean).toEqual(
+        true
+      );
+      expect(
+        await DocumentPropertyValue.count({ where: { documentId: row.id } })
+      ).toEqual(2);
+    });
+
+    it("should not overwrite a value the row already holds", async () => {
+      const { source, target, row, property, write, valueOf, move } =
+        await buildMove();
+      const notes = await property(
+        source.id,
+        "Notes",
+        DatabasePropertyType.Text
+      );
+      const targetNotes = await property(
+        target.id,
+        "Notes",
+        DatabasePropertyType.Text
+      );
+      await write(row.id, notes, "Old");
+      await write(row.id, targetNotes, "Current");
+
+      await move();
+
+      expect((await valueOf(row.id, targetNotes.id))?.value).toEqual("Current");
+      expect(await valueOf(row.id, notes.id)).toBeNull();
+    });
+
+    it("should match choices by name and add the missing ones", async () => {
+      const { source, target, row, property, write, valueOf, move } =
+        await buildMove();
+      const [red, blue] = [randomUUID(), randomUUID()];
+      const tags = await property(
+        source.id,
+        "Tags",
+        DatabasePropertyType.MultiSelect,
+        {
+          choices: [
+            { id: red, name: "Red", color: "#ff0000" },
+            { id: blue, name: "Blue" },
+          ],
+        }
+      );
+      const targetRed = randomUUID();
+      const targetTags = await property(
+        target.id,
+        "Tags",
+        DatabasePropertyType.MultiSelect,
+        { choices: [{ id: targetRed, name: "red" }] }
+      );
+      await write(row.id, tags, [red, blue]);
+
+      await move();
+
+      await targetTags.reload();
+      const choices = targetTags.options?.choices ?? [];
+      expect(choices.map((choice) => choice.name)).toEqual(["red", "Blue"]);
+      expect((await valueOf(row.id, targetTags.id))?.valueIds).toEqual([
+        targetRed,
+        choices[1].id,
+      ]);
+    });
+
+    it("should leave out choices the actor cannot add to the database", async () => {
+      const { admin, source, target, row, property, write, valueOf, move } =
+        await buildMove();
+      const viewer = await buildViewer({ teamId: admin.teamId });
+      const [red, blue] = [randomUUID(), randomUUID()];
+      const choices = [
+        { id: red, name: "Red" },
+        { id: blue, name: "Blue" },
+      ];
+      const tags = await property(
+        source.id,
+        "Tags",
+        DatabasePropertyType.MultiSelect,
+        { choices }
+      );
+      const stage = await property(
+        source.id,
+        "Stage",
+        DatabasePropertyType.Select,
+        { choices }
+      );
+      const targetRed = randomUUID();
+      const targetTags = await property(
+        target.id,
+        "Tags",
+        DatabasePropertyType.MultiSelect,
+        { choices: [{ id: targetRed, name: "Red" }] }
+      );
+      const targetStage = await property(
+        target.id,
+        "Stage",
+        DatabasePropertyType.Select,
+        { choices: [{ id: randomUUID(), name: "Green" }] }
+      );
+      await write(row.id, tags, [red, blue]);
+      await write(row.id, stage, blue);
+
+      await move(viewer);
+
+      await targetTags.reload();
+      await targetStage.reload();
+      expect(targetTags.options?.choices?.length).toEqual(1);
+      expect(targetStage.options?.choices?.length).toEqual(1);
+      expect((await valueOf(row.id, targetTags.id))?.valueIds).toEqual([
+        targetRed,
+      ]);
+      expect(await valueOf(row.id, targetStage.id)).toBeNull();
+    });
+
+    it("should keep a relation only when it refers to the same database", async () => {
+      const {
+        admin,
+        collection,
+        source,
+        target,
+        row,
+        property,
+        write,
+        valueOf,
+        move,
+      } = await buildMove();
+      const projects = await buildDatabaseDocument({
+        teamId: admin.teamId,
+        userId: admin.id,
+        collectionId: collection.id,
+      });
+      const project = await buildRow(projects);
+      const sourceProject = await property(
+        source.id,
+        "Project",
+        DatabasePropertyType.Relation,
+        { relationDatabaseId: projects.id }
+      );
+      const targetProject = await property(
+        target.id,
+        "Project",
+        DatabasePropertyType.Relation,
+        { relationDatabaseId: projects.id }
+      );
+      const pair = await property(
+        projects.id,
+        "Tasks",
+        DatabasePropertyType.Relation,
+        {
+          relationDatabaseId: target.id,
+          relatedPropertyId: targetProject.id,
+        }
+      );
+      await targetProject.update({
+        options: { ...targetProject.options, relatedPropertyId: pair.id },
+      });
+      const sourceLinks = await property(
+        source.id,
+        "Links",
+        DatabasePropertyType.Relation,
+        { relationDatabaseId: projects.id }
+      );
+      const targetLinks = await property(
+        target.id,
+        "Links",
+        DatabasePropertyType.Relation,
+        { relationDatabaseId: source.id }
+      );
+      await write(row.id, sourceProject, [project.id]);
+      await write(row.id, sourceLinks, [project.id]);
+
+      await move();
+
+      expect((await valueOf(row.id, targetProject.id))?.valueIds).toEqual([
+        project.id,
+      ]);
+      expect((await valueOf(project.id, pair.id))?.valueIds).toEqual([row.id]);
+      expect(await valueOf(row.id, targetLinks.id)).toBeNull();
+    });
+
+    it("should not keep a unique id", async () => {
+      const { admin, source, target, row, property, valueOf, move } =
+        await buildMove();
+      const sourceId = await property(
+        source.id,
+        "ID",
+        DatabasePropertyType.UniqueId
+      );
+      const targetId = await property(
+        target.id,
+        "ID",
+        DatabasePropertyType.UniqueId
+      );
+      await DocumentPropertyValue.create({
+        documentId: row.id,
+        propertyId: sourceId.id,
+        databaseId: source.id,
+        teamId: admin.teamId,
+        value: 7,
+        valueNumber: 7,
+      });
+
+      await move();
+
+      expect(await valueOf(row.id, targetId.id)).toBeNull();
+      expect(await valueOf(row.id, sourceId.id)).toBeNull();
+    });
+
+    it("should give the same result when the move is processed twice", async () => {
+      const {
+        admin,
+        collection,
+        source,
+        target,
+        row,
+        property,
+        write,
+        valueOf,
+        move,
+      } = await buildMove();
+      const red = randomUUID();
+      const tags = await property(
+        source.id,
+        "Tags",
+        DatabasePropertyType.MultiSelect,
+        { choices: [{ id: red, name: "Red" }] }
+      );
+      const targetTags = await property(
+        target.id,
+        "Tags",
+        DatabasePropertyType.MultiSelect,
+        { choices: [] }
+      );
+      await write(row.id, tags, [red]);
+
+      await move();
+      const first = await valueOf(row.id, targetTags.id);
+      await performMove(admin, row.id, collection.id);
+
+      await targetTags.reload();
+      expect(targetTags.options?.choices?.length).toEqual(1);
+      const second = await valueOf(row.id, targetTags.id);
+      expect(second?.id).toEqual(first?.id);
+      expect(second?.valueIds).toEqual([targetTags.options?.choices?.[0].id]);
     });
   });
 });

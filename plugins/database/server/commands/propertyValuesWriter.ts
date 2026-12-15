@@ -1,4 +1,4 @@
-import { Op } from "sequelize";
+import { Op, type Transaction } from "sequelize";
 import {
   DatabasePropertyType,
   type DatabaseFileValue,
@@ -189,13 +189,7 @@ export default async function propertyValuesWriter(
     }
   }
 
-  for (const lockId of [...lockIds].sort()) {
-    await LockHelper.acquire(
-      sequelize,
-      `database-relations:${lockId}`,
-      transaction
-    );
-  }
+  await lockRelations(lockIds, transaction);
 
   const readableTargets = new Set<string>();
 
@@ -269,20 +263,7 @@ export default async function propertyValuesWriter(
   // two writes that touch the same documents cannot wait on each other. This
   // also serializes writes to the document, otherwise two requests can both
   // find no value for a property and insert one each.
-  const lockedDocumentIds = new Set<string>();
-  const lockDocuments = async (ids: Iterable<string>) => {
-    const toLock = [...new Set(ids)]
-      .filter((id) => !lockedDocumentIds.has(id))
-      .sort();
-    for (const id of toLock) {
-      lockedDocumentIds.add(id);
-      await LockHelper.acquire(
-        sequelize,
-        `document-properties:${id}`,
-        transaction
-      );
-    }
-  };
+  const lockDocuments = documentLocker(transaction);
   const pairedDocumentIds = (current: DocumentPropertyValue[]) => {
     const ids = new Set<string>();
     for (const { property, value } of pairedProperties) {
@@ -423,44 +404,23 @@ async function syncPairedValues(
       continue;
     }
 
+    await addToPairedValues(ctx, {
+      documentId: document.id,
+      teamId: document.teamId,
+      pair,
+      targetIds: added,
+      whenFull: "throw",
+    });
+
     const rows = await DocumentPropertyValue.findAll({
       where: {
         propertyId: pair.id,
-        documentId: [...added, ...removed],
+        documentId: removed,
         teamId: document.teamId,
       },
       transaction,
     });
     const rowsByDocument = new Map(rows.map((row) => [row.documentId, row]));
-
-    for (const documentId of added) {
-      const row = rowsByDocument.get(documentId);
-      const ids = [...new Set([...(row?.valueIds ?? []), document.id])];
-      if (ids.length > DatabaseValidation.maxRelations) {
-        throw ValidationError(
-          `${pair.name}: A document cannot be related to more than ${DatabaseValidation.maxRelations} documents`
-        );
-      }
-      if (row) {
-        await row.update(
-          { value: ids, valueIds: ids, updatedById: user.id },
-          { transaction }
-        );
-      } else {
-        await DocumentPropertyValue.create(
-          {
-            value: ids,
-            valueIds: ids,
-            documentId,
-            propertyId: pair.id,
-            databaseId: pair.databaseId,
-            teamId: document.teamId,
-            updatedById: user.id,
-          },
-          { transaction }
-        );
-      }
-    }
 
     for (const documentId of removed) {
       const row = rowsByDocument.get(documentId);
@@ -478,4 +438,132 @@ async function syncPairedValues(
       }
     }
   }
+}
+
+/**
+ * Takes the locks of relation properties for the rest of a transaction, in the
+ * order of their ids. A relation with a pair is locked together with its pair,
+ * and relation locks are always taken before the locks of documents, so that
+ * two writes cannot wait on each other.
+ *
+ * @param propertyIds the relation properties and their pairs to lock.
+ * @param transaction the transaction that holds the locks.
+ */
+export async function lockRelations(
+  propertyIds: Iterable<string>,
+  transaction: Transaction | null | undefined
+) {
+  for (const id of [...new Set(propertyIds)].sort()) {
+    await LockHelper.acquire(
+      sequelize,
+      `database-relations:${id}`,
+      transaction
+    );
+  }
+}
+
+/**
+ * Creates a function that locks the values of documents for the rest of a
+ * transaction. Each call locks the documents that are not locked yet in the
+ * order of their ids, so that two writes that touch the same documents cannot
+ * wait on each other.
+ *
+ * @param transaction the transaction that holds the locks.
+ * @returns the function, which takes the ids of the documents to lock.
+ */
+export function documentLocker(
+  transaction: Transaction | null | undefined
+): (ids: Iterable<string>) => Promise<void> {
+  const locked = new Set<string>();
+  return async (ids) => {
+    const toLock = [...new Set(ids)].filter((id) => !locked.has(id)).sort();
+    for (const id of toLock) {
+      locked.add(id);
+      await LockHelper.acquire(
+        sequelize,
+        `document-properties:${id}`,
+        transaction
+      );
+    }
+  };
+}
+
+type AddToPairedValuesProps = {
+  /** The document that is added to the paired values. */
+  documentId: string;
+  /** The team of the documents. */
+  teamId: string;
+  /** The paired property whose values change. */
+  pair: DatabaseProperty;
+  /** The documents whose paired value gets the document. */
+  targetIds: string[];
+  /**
+   * What happens when a paired value already holds as many documents as it
+   * can: throw rejects the write, skip leaves that document out.
+   */
+  whenFull: "throw" | "skip";
+};
+
+/**
+ * Adds a document to the paired values of other documents, the other side of
+ * a two-way relation. The values are changed as a side effect, so the user
+ * does not need permission to update those documents. The locks of the
+ * relation and of the documents must be held.
+ *
+ * @param ctx the context with the acting user and the transaction.
+ * @param props the document, the pair and the documents to add it to.
+ * @returns the documents whose paired value holds the document afterwards.
+ * @throws ValidationError if a paired value would hold too many documents and
+ * whenFull is throw.
+ */
+export async function addToPairedValues(
+  ctx: Context,
+  { documentId, teamId, pair, targetIds, whenFull }: AddToPairedValuesProps
+): Promise<string[]> {
+  const { user } = ctx.auth;
+  const { transaction } = ctx;
+  if (!targetIds.length) {
+    return [];
+  }
+
+  const rows = await DocumentPropertyValue.findAll({
+    where: { propertyId: pair.id, documentId: targetIds, teamId },
+    transaction,
+  });
+  const rowsByDocument = new Map(rows.map((row) => [row.documentId, row]));
+  const added: string[] = [];
+
+  for (const targetId of targetIds) {
+    const row = rowsByDocument.get(targetId);
+    const ids = [...new Set([...(row?.valueIds ?? []), documentId])];
+    if (ids.length > DatabaseValidation.maxRelations) {
+      if (whenFull === "skip") {
+        continue;
+      }
+      throw ValidationError(
+        `${pair.name}: A document cannot be related to more than ${DatabaseValidation.maxRelations} documents`
+      );
+    }
+    if (row) {
+      await row.update(
+        { value: ids, valueIds: ids, updatedById: user.id },
+        { transaction }
+      );
+    } else {
+      await DocumentPropertyValue.create(
+        {
+          value: ids,
+          valueIds: ids,
+          documentId: targetId,
+          propertyId: pair.id,
+          databaseId: pair.databaseId,
+          teamId,
+          updatedById: user.id,
+        },
+        { transaction }
+      );
+    }
+    added.push(targetId);
+  }
+  return added;
 }

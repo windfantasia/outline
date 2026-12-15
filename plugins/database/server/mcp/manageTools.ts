@@ -516,7 +516,7 @@ function viewTools(server: McpServer, can: (route: string) => boolean) {
       {
         title: "List database views",
         description:
-          "Lists the views of a database with their settings: the layout (table, board, calendar, timeline, list or gallery), saved filters and sorts, grouping and shown properties. The url of a view opens it. To show a view inside a document, write its url alone in a paragraph of the document content: it is stored as an embed of the view.",
+          "Lists the views of a database with their settings: the layout (table, board, calendar, timeline, list or gallery), saved filters and sorts, grouping and shown properties. The url of a view opens it. To show a view inside a document, write its url alone in a paragraph of the document content: it is stored as an embed of the view. A view marked linked belongs to such an embed and is not shown among the tabs of the database.",
         annotations: readOnly,
         inputSchema: z.object({ databaseId }),
       },
@@ -593,7 +593,7 @@ function viewTools(server: McpServer, can: (route: string) => boolean) {
       {
         title: "Update database view",
         description:
-          "Renames a view of a database or changes its settings. Only the settings given are changed; filters, sorts, visibleProperties and calculations each replace the current list when given.",
+          "Renames a view of a database or changes its settings. Only the settings given are changed; filters, sorts, visibleProperties, calculations and colorRules each replace the current list when given.",
         annotations: changes,
         inputSchema: z.object({
           databaseId,

@@ -1,4 +1,11 @@
-import { layoutTimeline, scaleLines } from "./timelineSections";
+import {
+  layoutTimeline,
+  moveSection,
+  orderedSectionKeys,
+  reorderSection,
+  scaleLines,
+  toggleHidden,
+} from "./timelineSections";
 
 describe("layoutTimeline", () => {
   it("lists rows and ends with a line to add one when not grouped", () => {
@@ -144,5 +151,63 @@ describe("layoutTimeline", () => {
     });
     const adds = lines.filter((line) => line.kind === "add");
     expect(adds).toEqual([{ kind: "add", value: "a" }]);
+  });
+
+  it("leaves hidden sections out and follows the stored order", () => {
+    const { lines } = layoutTimeline({
+      rows: [{ id: "1", section: "a" }],
+      choices: ["a", "b", "c"],
+      table: true,
+      collapsed: new Set(),
+      hidden: new Set(["b"]),
+      order: ["c", "a"],
+      editable: false,
+    });
+    const keys = lines.flatMap((line) =>
+      line.kind === "header" ? [line.key] : []
+    );
+    expect(keys).toEqual(["c", "a"]);
+  });
+});
+
+describe("section order", () => {
+  it("puts sections missing from the stored order last and drops unknown ones", () => {
+    expect(orderedSectionKeys(["a", "b", "c"])).toEqual([
+      "none",
+      "a",
+      "b",
+      "c",
+    ]);
+    expect(
+      orderedSectionKeys(["a", "b", "c"], ["c", "gone", "a", "c"])
+    ).toEqual(["c", "a", "none", "b"]);
+  });
+
+  it("moves a section past the nearest one that is shown", () => {
+    const keys = ["none", "a", "b", "c"];
+    expect(moveSection(keys, "c", -1, new Set(["b"]))).toEqual([
+      "none",
+      "c",
+      "a",
+      "b",
+    ]);
+    expect(moveSection(keys, "a", 1, new Set())).toEqual([
+      "none",
+      "b",
+      "a",
+      "c",
+    ]);
+    expect(moveSection(keys, "none", -1, new Set())).toBe(keys);
+    expect(moveSection(keys, "c", 1, new Set())).toBe(keys);
+    expect(moveSection(keys, "a", 1, new Set(["b", "c"]))).toBe(keys);
+  });
+
+  it("moves a dragged section to the place of another and toggles hiding", () => {
+    expect(reorderSection(["a", "b", "c"], "a", "c")).toEqual(["b", "c", "a"]);
+    expect(reorderSection(["a", "b", "c"], "c", "a")).toEqual(["c", "a", "b"]);
+    const same = ["a", "b"];
+    expect(reorderSection(same, "a", "a")).toBe(same);
+    expect(toggleHidden(undefined, "a")).toEqual(["a"]);
+    expect(toggleHidden(["a", "b"], "a")).toEqual(["b"]);
   });
 });

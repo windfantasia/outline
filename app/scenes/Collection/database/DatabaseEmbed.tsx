@@ -3,6 +3,12 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useParams } from "react-router-dom";
 import styled from "styled-components";
+import {
+  embedHeightMessage,
+  embedReadyMessage,
+  isViewId,
+  readEmbedEditable,
+} from "@shared/editor/embeds/databaseViewUrl";
 import { s } from "@shared/styles";
 import useStores from "~/hooks/useStores";
 import { documentPath } from "~/utils/routeHelpers";
@@ -21,10 +27,40 @@ const DatabaseEmbed = observer(function DatabaseEmbed_() {
   const { documents } = useStores();
   const { documentSlug = "" } = useParams<{ documentSlug?: string }>();
   const location = useLocation();
-  const viewId = new URLSearchParams(location.search).get("view") ?? undefined;
+  const params = new URLSearchParams(location.search);
+  const viewId = params.get("view") ?? undefined;
+  const source = params.get("source");
+  const sourceViewId = isViewId(source) ? source : undefined;
   const document = documents.get(documentSlug);
   const [failed, setFailed] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  // Whether the document that holds the frame can change the embed, which it
+  // tells the frame once the frame is ready.
+  const [parentEditable, setParentEditable] = useState(false);
+
+  useEffect(() => {
+    if (window.parent === window) {
+      return;
+    }
+    const handleMessage = (event: MessageEvent) => {
+      if (
+        event.origin !== window.location.origin ||
+        event.source !== window.parent
+      ) {
+        return;
+      }
+      const editable = readEmbedEditable(event.data);
+      if (editable !== undefined) {
+        setParentEditable(editable);
+      }
+    };
+    window.addEventListener("message", handleMessage);
+    window.parent.postMessage(
+      { type: embedReadyMessage },
+      window.location.origin
+    );
+    return () => window.removeEventListener("message", handleMessage);
+  }, []);
 
   useEffect(() => {
     let stale = false;
@@ -50,7 +86,7 @@ const DatabaseEmbed = observer(function DatabaseEmbed_() {
         Math.ceil(root.getBoundingClientRect().height)
       );
       window.parent.postMessage(
-        { type: "database-embed-height", height },
+        { type: embedHeightMessage, height },
         window.location.origin
       );
     };
@@ -75,7 +111,13 @@ const DatabaseEmbed = observer(function DatabaseEmbed_() {
       <Header href={documentPath(document)} target="_top">
         <span>{document.title || t("Untitled")}</span>
       </Header>
-      <Database document={document} embedded viewId={viewId} />
+      <Database
+        document={document}
+        embedded
+        viewId={viewId}
+        sourceViewId={sourceViewId}
+        parentEditable={parentEditable}
+      />
     </Root>
   );
 });

@@ -1,7 +1,16 @@
+import { ArrowIcon, HiddenIcon, MoreIcon } from "outline-icons";
 import { useTranslation } from "react-i18next";
 import styled from "styled-components";
 import { s } from "@shared/styles";
 import type { DatabasePropertyChoice } from "@shared/types";
+import NudeButton from "~/components/NudeButton";
+import {
+  Menu,
+  MenuButton,
+  MenuContent,
+  MenuTrigger,
+} from "~/components/primitives/Menu";
+import { MenuProvider } from "~/components/primitives/Menu/MenuContext";
 import { Chip } from "./cells/cellStyles";
 import { defaultChoiceColor } from "./cells/choices";
 
@@ -18,6 +27,15 @@ type Props = {
   collapsed: boolean;
   /** Called to show or hide the rows of the section. */
   onToggle: () => void;
+  /**
+   * Called to hide the section from the timeline. The menu of the header is
+   * left out when none of its actions are given, as for readers.
+   */
+  onHide?: () => void;
+  /** Called to move the section earlier, undefined when it cannot move. */
+  onMoveUp?: () => void;
+  /** Called to move the section later, undefined when it cannot move. */
+  onMoveDown?: () => void;
 };
 
 /**
@@ -31,6 +49,9 @@ export function TimelineGroupHeader({
   count,
   collapsed,
   onToggle,
+  onHide,
+  onMoveUp,
+  onMoveDown,
 }: Props) {
   const { t } = useTranslation();
   const name = empty
@@ -54,9 +75,51 @@ export function TimelineGroupHeader({
         {name}
       </Chip>
       <Count>{count}</Count>
+      {(onHide || onMoveUp || onMoveDown) && (
+        <MenuProvider variant="dropdown">
+          <Menu>
+            <MenuTrigger>
+              <NudeButton size={24} aria-label={t("Group options")}>
+                <MoreIcon size={18} />
+              </NudeButton>
+            </MenuTrigger>
+            <MenuContent align="start" aria-label={t("Group options")}>
+              {onHide && (
+                <MenuButton
+                  label={t("Hide")}
+                  icon={<HiddenIcon size={20} />}
+                  onClick={onHide}
+                />
+              )}
+              {onMoveUp && (
+                <MenuButton
+                  label={t("Move up")}
+                  icon={<UpArrow size={20} />}
+                  onClick={onMoveUp}
+                />
+              )}
+              {onMoveDown && (
+                <MenuButton
+                  label={t("Move down")}
+                  icon={<DownArrow size={20} />}
+                  onClick={onMoveDown}
+                />
+              )}
+            </MenuContent>
+          </Menu>
+        </MenuProvider>
+      )}
     </Inner>
   );
 }
+
+const UpArrow = styled(ArrowIcon)`
+  transform: rotate(-90deg);
+`;
+
+const DownArrow = styled(ArrowIcon)`
+  transform: rotate(90deg);
+`;
 
 const Inner = styled.div`
   display: flex;

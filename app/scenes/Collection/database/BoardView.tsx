@@ -7,16 +7,38 @@ import {
   useSensors,
   type DragEndEvent,
 } from "@dnd-kit/core";
+import { CollapsedIcon, ExpandedIcon } from "outline-icons";
 import { observer } from "mobx-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import styled from "styled-components";
+import styled, { useTheme } from "styled-components";
 import { s } from "@shared/styles";
-import { DatabasePropertyType, DatabaseViewType } from "@shared/types";
-import type { DatabaseProperty } from "~/stores/DatabaseStore";
+import {
+  DatabaseNoValueGroupId,
+  DatabasePropertyType,
+  DatabaseViewType,
+  type DatabaseBoardConfig,
+  type DatabasePropertyValue,
+} from "@shared/types";
+import NudeButton from "~/components/NudeButton";
+import type { DatabaseProperty, DatabaseView } from "~/stores/DatabaseStore";
 import useMobile from "~/hooks/useMobile";
 import usePolicy from "~/hooks/usePolicy";
 import useStores from "~/hooks/useStores";
+import { BoardColumnMenu } from "./BoardColumnMenu";
+import { BoardHiddenGroups } from "./BoardHiddenGroups";
+import {
+  boardGroups,
+  boardLayout,
+  cellId,
+  groupIdOf,
+  parseCellId,
+  singleSectionId,
+  withId,
+  type BoardColumnLayout,
+  type BoardRow,
+  type BoardSectionLayout,
+} from "./boardGroups";
 import {
   Message,
   TextButton,
@@ -27,20 +49,22 @@ import {
 import { PeekLink } from "./PeekLink";
 import PropertyValue from "./PropertyValue";
 import { isRollupEmpty } from "./rollup";
+import { rowColor, rowColorBackground } from "./rowColors";
 import useAllRows, { maxRows } from "./useAllRows";
 import { boardGroupProperty, viewProperties } from "./viewProperties";
-
-/** The id of the column for rows that have no value. */
-const noValue = "none";
-
-const defaultColor = "#8a94a6";
 
 /** How many cards a column shows at first, and adds each time. */
 const cardsPerColumn = 50;
 
+/** The properties a sub group can be made of: select and status properties. */
+const isChoiceProperty = (property: DatabaseProperty) =>
+  property.type === DatabasePropertyType.Select ||
+  property.type === DatabasePropertyType.Status;
+
 /**
- * Displays rows as cards in a column for each choice of a select property.
- * Dragging a card to another column changes the value of that property.
+ * Displays rows as cards in a column for each choice of a select property,
+ * optionally split into sub groups by a second property. Dragging a card to
+ * another column or sub group changes the values of those properties.
  */
 const BoardView = observer(function BoardView_({
   document: databaseDocument,
@@ -55,6 +79,12 @@ const BoardView = observer(function BoardView_({
   const can = usePolicy(databaseDocument);
   const isMobile = useMobile();
   const groupBy = boardGroupProperty(properties, view.config.groupByPropertyId);
+  const subGroupBy = properties.find(
+    (property) =>
+      property.id === view.config.board?.subGroupPropertyId &&
+      property.id !== groupBy?.id &&
+      isChoiceProperty(property)
+  );
 
   const { rowIds, truncated, addRow } = useAllRows(
     databaseDocument.id,
@@ -65,6 +95,8 @@ const BoardView = observer(function BoardView_({
   const [limits, setLimits] = useState<Record<string, number>>({});
   // Cards that were just added or moved are shown wherever they are.
   const [pinned, setPinned] = useState<ReadonlySet<string>>(new Set());
+  // What a user who cannot save the view collapsed, which lasts until reload.
+  const [collapsed, setCollapsed] = useState<DatabaseBoardConfig>();
   const pin = (id: string) => setPinned((ids) => new Set(ids).add(id));
   // A small distance before dragging starts keeps cards clickable.
   const sensors = useSensors(
@@ -81,20 +113,13 @@ const BoardView = observer(function BoardView_({
     );
   }
 
+  const board: DatabaseBoardConfig = { ...view.config.board, ...collapsed };
+  const canEdit = can.update;
   const choices = groupBy.options.choices ?? [];
-  const columns = [
-    { id: noValue, name: t("No value"), color: defaultColor },
-    ...choices.map((choice) => ({
-      id: choice.id,
-      name: choice.name,
-      color: choice.color ?? defaultColor,
-    })),
-  ];
   const known = new Set(choices.map((choice) => choice.id));
-  const columnOf = (documentId: string) => {
-    const value = database.getValue(documentId, groupBy.id);
-    return typeof value === "string" && known.has(value) ? value : noValue;
-  };
+  const subKnown = new Set(
+    (subGroupBy?.options.choices ?? []).map((choice) => choice.id)
+  );
   const shown = viewProperties(
     properties,
     DatabaseViewType.Board,
@@ -102,25 +127,90 @@ const BoardView = observer(function BoardView_({
     groupBy.id
   );
 
-  const handleDragEnd = ({ active, over }: DragEndEvent) => {
-    const documentId = String(active.id);
-    if (!over || columnOf(documentId) === over.id) {
+  const columnOf = (documentId: string) =>
+    groupIdOf(database.getValue(documentId, groupBy.id), known);
+  const sectionOf = (documentId: string) =>
+    subGroupBy
+      ? groupIdOf(database.getValue(documentId, subGroupBy.id), subKnown)
+      : singleSectionId;
+
+  const layout = boardLayout(
+    boardGroups(choices, t("No value")),
+    subGroupBy
+      ? boardGroups(subGroupBy.options.choices ?? [], t("No value"))
+      : undefined,
+    rowIds
+      .filter((id) => documents.get(id))
+      .map((id): BoardRow => ({
+        id,
+        column: columnOf(id),
+        section: subGroupBy ? sectionOf(id) : undefined,
+      })),
+    board
+  );
+
+  /** Saves a change of the board, or only shows it to a user who cannot. */
+  const updateBoard = (patch: DatabaseBoardConfig) => {
+    if (!canEdit) {
+      setCollapsed((current) => ({ ...current, ...patch }));
       return;
     }
-    pin(documentId);
     database
-      .setValue(
-        documentId,
-        groupBy.id,
-        over.id === noValue ? null : String(over.id)
-      )
+      .updateView(view, {
+        config: { ...view.config, board: { ...view.config.board, ...patch } },
+      })
       .catch(showError);
   };
 
-  const handleAdd = async (columnId: string) => {
+  const handleHide = (id: string) =>
+    updateBoard({ hiddenGroupIds: withId(board.hiddenGroupIds, id, true) });
+
+  const handleShow = (id: string) =>
+    updateBoard({ hiddenGroupIds: withId(board.hiddenGroupIds, id, false) });
+
+  const handleToggleColumn = (id: string, collapse: boolean) =>
+    updateBoard({
+      collapsedGroupIds: withId(board.collapsedGroupIds, id, collapse),
+    });
+
+  const handleToggleSection = (id: string, collapse: boolean) =>
+    updateBoard({
+      collapsedSubGroupIds: withId(board.collapsedSubGroupIds, id, collapse),
+    });
+
+  const handleDragEnd = ({ active, over }: DragEndEvent) => {
+    if (!over) {
+      return;
+    }
+    const documentId = String(active.id);
+    const target = parseCellId(String(over.id));
+    const changes: Record<string, string | null> = {};
+    if (columnOf(documentId) !== target.column) {
+      changes[groupBy.id] =
+        target.column === DatabaseNoValueGroupId ? null : target.column;
+    }
+    if (subGroupBy && sectionOf(documentId) !== target.section) {
+      changes[subGroupBy.id] =
+        target.section === DatabaseNoValueGroupId ? null : target.section;
+    }
+    if (Object.keys(changes).length) {
+      pin(documentId);
+      database.setValues(documentId, changes).catch(showError);
+    }
+  };
+
+  const handleAdd = async (sectionId: string, columnId: string) => {
+    const values: Record<string, DatabasePropertyValue> = {};
+    if (columnId !== DatabaseNoValueGroupId) {
+      values[groupBy.id] = columnId;
+    }
+    if (subGroupBy && sectionId !== DatabaseNoValueGroupId) {
+      values[subGroupBy.id] = sectionId;
+    }
     try {
       const id = await database.createRow(databaseDocument.id, {
-        values: columnId === noValue ? undefined : { [groupBy.id]: columnId },
+        values: Object.keys(values).length ? values : undefined,
+        viewId: view.id,
       });
       pin(id);
       addRow(id);
@@ -129,62 +219,147 @@ const BoardView = observer(function BoardView_({
     }
   };
 
+  const renderColumn = (
+    section: BoardSectionLayout,
+    column: BoardColumnLayout
+  ) => {
+    const id = cellId(section.id, column.id);
+    if (column.collapsed) {
+      return (
+        <Cell key={id} id={id} collapsed>
+          <StripButton
+            type="button"
+            aria-label={t("Expand {{ name }}", { name: column.name })}
+            onClick={() => handleToggleColumn(column.id, false)}
+          >
+            <CollapsedIcon size={18} />
+            <StripName>
+              <Dot $color={column.color} />
+              {column.name}
+              <Count>
+                {section.header
+                  ? section.cards[column.id].length
+                  : column.count}
+              </Count>
+            </StripName>
+          </StripButton>
+        </Cell>
+      );
+    }
+    const ids = section.cards[column.id];
+    const limit = limits[id] ?? cardsPerColumn;
+    const visible = ids.filter(
+      (rowId, index) => index < limit || pinned.has(rowId)
+    );
+    const hidden = ids.length - visible.length;
+    return (
+      <Cell key={id} id={id}>
+        <ColumnHeader>
+          <Dot $color={column.color} />
+          <Name>{column.name}</Name>
+          <Count>{ids.length}</Count>
+          <Spacer />
+          {canEdit ? (
+            <BoardColumnMenu
+              name={column.name}
+              onHide={() => handleHide(column.id)}
+              onCollapse={() => handleToggleColumn(column.id, true)}
+            />
+          ) : (
+            <NudeButton
+              size={24}
+              aria-label={t("Collapse {{ name }}", { name: column.name })}
+              onClick={() => handleToggleColumn(column.id, true)}
+            >
+              <ExpandedIcon size={18} />
+            </NudeButton>
+          )}
+        </ColumnHeader>
+        {visible.map((rowId) => (
+          <Card
+            key={rowId}
+            id={rowId}
+            view={view}
+            title={documents.get(rowId)?.title || t("Untitled")}
+            path={documents.get(rowId)?.path ?? ""}
+            rowIds={rowIds}
+            disabled={isMobile || !policies.abilities(rowId).update}
+            properties={shown}
+          />
+        ))}
+        {hidden > 0 && (
+          <TextButton
+            type="button"
+            onClick={() =>
+              setLimits((current) => ({
+                ...current,
+                [id]: limit + cardsPerColumn,
+              }))
+            }
+          >
+            {t("{{ count }} more", { count: hidden })}
+          </TextButton>
+        )}
+        {can.createChildDocument && (
+          <TextButton
+            type="button"
+            onClick={() => void handleAdd(section.id, column.id)}
+          >
+            + {t("New row")}
+          </TextButton>
+        )}
+      </Cell>
+    );
+  };
+
+  const hiddenGroups = layout.hidden.length > 0 && (
+    <BoardHiddenGroups
+      groups={layout.hidden}
+      canEdit={canEdit}
+      onShow={handleShow}
+    />
+  );
+  const single = !subGroupBy;
+
   return (
     <>
       <DndContext sensors={sensors} onDragEnd={handleDragEnd}>
-        <Columns>
-          {columns.map((column) => {
-            const ids = rowIds.filter(
-              (id) => documents.get(id) && columnOf(id) === column.id
-            );
-            const limit = limits[column.id] ?? cardsPerColumn;
-            const visible = ids.filter(
-              (id, index) => index < limit || pinned.has(id)
-            );
-            const hidden = ids.length - visible.length;
-            return (
-              <Column key={column.id} id={column.id}>
-                <ColumnHeader>
-                  <Dot $color={column.color} />
-                  {column.name}
-                  <Count>{ids.length}</Count>
-                </ColumnHeader>
-                {visible.map((id) => (
-                  <Card
-                    key={id}
-                    id={id}
-                    title={documents.get(id)?.title || t("Untitled")}
-                    path={documents.get(id)?.path ?? ""}
-                    rowIds={rowIds}
-                    disabled={isMobile || !policies.abilities(id).update}
-                    properties={shown}
-                  />
-                ))}
-                {hidden > 0 && (
-                  <TextButton
-                    type="button"
+        <Scroller>
+          {layout.sections.map((section) => (
+            <Section key={section.id}>
+              {section.header && (
+                <SectionHeader>
+                  <NudeButton
+                    size={24}
+                    aria-expanded={!section.collapsed}
+                    aria-label={section.name}
                     onClick={() =>
-                      setLimits((current) => ({
-                        ...current,
-                        [column.id]: limit + cardsPerColumn,
-                      }))
+                      handleToggleSection(section.id, !section.collapsed)
                     }
                   >
-                    {t("{{ count }} more", { count: hidden })}
-                  </TextButton>
-                )}
-                {can.createChildDocument && (
-                  <TextButton
-                    type="button"
-                    onClick={() => handleAdd(column.id)}
-                  >
-                    + {t("New row")}
-                  </TextButton>
-                )}
-              </Column>
-            );
-          })}
-        </Columns>
+                    {section.collapsed ? (
+                      <CollapsedIcon size={18} />
+                    ) : (
+                      <ExpandedIcon size={18} />
+                    )}
+                  </NudeButton>
+                  <Dot $color={section.color} />
+                  {section.name}
+                  <Count>{section.count}</Count>
+                </SectionHeader>
+              )}
+              {!section.collapsed && (
+                <Columns>
+                  {layout.columns.map((column) =>
+                    renderColumn(section, column)
+                  )}
+                  {single && hiddenGroups}
+                </Columns>
+              )}
+            </Section>
+          ))}
+          {!single && hiddenGroups && <Columns>{hiddenGroups}</Columns>}
+        </Scroller>
       </DndContext>
       {truncated && (
         <Message>
@@ -195,17 +370,18 @@ const BoardView = observer(function BoardView_({
   );
 });
 
-type ColumnProps = {
+type CellProps = {
   id: string;
-  children: React.ReactNode;
+  collapsed?: boolean;
+  children: ReactNode;
 };
 
-/** A column of the board that cards can be dropped on. */
-function Column({ id, children }: ColumnProps) {
+/** A place of the board that cards can be dropped on. */
+function Cell({ id, collapsed, children }: CellProps) {
   const { setNodeRef, isOver } = useDroppable({ id });
 
   return (
-    <ColumnBox ref={setNodeRef} $over={isOver}>
+    <ColumnBox ref={setNodeRef} $over={isOver} $collapsed={!!collapsed}>
       {children}
     </ColumnBox>
   );
@@ -213,6 +389,7 @@ function Column({ id, children }: ColumnProps) {
 
 type CardProps = {
   id: string;
+  view: DatabaseView;
   title: string;
   path: string;
   rowIds: string[];
@@ -223,20 +400,25 @@ type CardProps = {
 /** A row on the board, showing its title and the values it holds. */
 const Card = observer(function Card_({
   id,
+  view,
   title,
   path,
   rowIds,
   disabled,
   properties,
 }: CardProps) {
-  const { database } = useStores();
+  const { database, documents } = useStores();
+  const theme = useTheme();
   const { attributes, listeners, setNodeRef, transform, isDragging } =
     useDraggable({ id, disabled });
+  const document = documents.get(id);
+  const color = document ? rowColor(view, document, database) : undefined;
 
   return (
     <CardBox
       ref={setNodeRef}
       $dragging={isDragging}
+      $background={color ? rowColorBackground(color, theme.isDark) : undefined}
       style={
         transform
           ? { transform: `translate(${transform.x}px, ${transform.y}px)` }
@@ -273,10 +455,7 @@ const Card = observer(function Card_({
   );
 });
 
-const Columns = styled.div`
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
+const Scroller = styled.div`
   overflow-x: auto;
   padding-bottom: 16px;
   margin-bottom: 16px;
@@ -286,12 +465,34 @@ const Columns = styled.div`
   }
 `;
 
-const ColumnBox = styled.div<{ $over: boolean }>`
-  flex: 0 0 260px;
+const Section = styled.div`
+  width: max-content;
+  min-width: 100%;
+  margin-bottom: 12px;
+`;
+
+const SectionHeader = styled.div`
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0 6px;
+  font-size: 14px;
+  font-weight: 500;
+  color: ${s("text")};
+`;
+
+const Columns = styled.div`
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+`;
+
+const ColumnBox = styled.div<{ $over: boolean; $collapsed: boolean }>`
+  flex: 0 0 ${(props) => (props.$collapsed ? "44px" : "260px")};
   scroll-snap-align: start;
 
   ${mobileQuery} {
-    flex-basis: 80vw;
+    flex-basis: ${(props) => (props.$collapsed ? "44px" : "80vw")};
   }
   display: flex;
   flex-direction: column;
@@ -314,7 +515,41 @@ const ColumnHeader = styled.div`
   color: ${s("textSecondary")};
 `;
 
+const Name = styled.span`
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+`;
+
+const Spacer = styled.span`
+  flex: 1;
+`;
+
+const StripButton = styled.button`
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: ${s("textSecondary")};
+  font-size: 13px;
+  font-weight: 500;
+  cursor: var(--pointer);
+`;
+
+const StripName = styled.span`
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  writing-mode: vertical-rl;
+`;
+
 const Dot = styled.span<{ $color: string }>`
+  flex: 0 0 8px;
   width: 8px;
   height: 8px;
   border-radius: 50%;
@@ -326,13 +561,13 @@ const Count = styled.span`
   font-weight: 400;
 `;
 
-const CardBox = styled.div<{ $dragging: boolean }>`
+const CardBox = styled.div<{ $dragging: boolean; $background?: string }>`
   position: relative;
   z-index: ${(props) => (props.$dragging ? 10 : "auto")};
   padding: 8px 8px 6px;
   border-radius: 6px;
   border: 1px solid ${s("divider")};
-  background: ${s("background")};
+  background: ${(props) => props.$background ?? props.theme.background};
   box-shadow: ${(props) =>
     props.$dragging ? "0 4px 12px rgba(0, 0, 0, 0.15)" : "none"};
   cursor: grab;

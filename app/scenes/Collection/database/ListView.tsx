@@ -6,6 +6,7 @@ import { s } from "@shared/styles";
 import { DatabaseViewType } from "@shared/types";
 import { DocumentIcon } from "~/components/Icons/DocumentIcon";
 import Button from "~/components/Button";
+import type { DatabaseView } from "~/stores/DatabaseStore";
 import usePolicy from "~/hooks/usePolicy";
 import useStores from "~/hooks/useStores";
 import {
@@ -18,6 +19,7 @@ import {
 import { RowValues } from "./RowValues";
 import { PeekLink } from "./PeekLink";
 import { isPlainClick, useRowPeek } from "./RowPeekContext";
+import { useRowColorBackground } from "./useRowColorBackground";
 import usePagedRows from "./usePagedRows";
 import { viewProperties } from "./viewProperties";
 
@@ -73,7 +75,9 @@ const ListView = observer(function ListView_({
 
   const handleAdd = async () => {
     try {
-      addRow(await database.createRow(databaseDocument.id, {}));
+      addRow(
+        await database.createRow(databaseDocument.id, { viewId: view.id })
+      );
     } catch (err) {
       showError(err);
     }
@@ -85,7 +89,12 @@ const ListView = observer(function ListView_({
         {ids.map((id) => {
           const document = documents.get(id);
           return (
-            <Line key={id} onClick={(ev) => handleClick(ev, id, ids)}>
+            <ColoredLine
+              key={id}
+              view={view}
+              rowId={id}
+              onClick={(ev) => handleClick(ev, id, ids)}
+            >
               <Title to={document?.path ?? ""} rowId={id} rowIds={ids}>
                 <DocumentIcon size={18} empty={document?.isEmpty} />
                 <span>{document?.title || t("Untitled")}</span>
@@ -93,7 +102,7 @@ const ListView = observer(function ListView_({
               <Values>
                 <RowValues documentId={id} properties={shown} />
               </Values>
-            </Line>
+            </ColoredLine>
           );
         })}
       </Lines>
@@ -116,12 +125,38 @@ const ListView = observer(function ListView_({
   );
 });
 
+type ColoredLineProps = {
+  view: DatabaseView;
+  rowId: string;
+  onClick: (ev: MouseEvent<HTMLDivElement>) => void;
+  children: React.ReactNode;
+};
+
+/**
+ * A line of the list, tinted with the color the color rules of the view give
+ * the row. It reads the values of the row itself, so a change re-renders this
+ * line and not the whole list.
+ */
+const ColoredLine = observer(function ColoredLine_({
+  view,
+  rowId,
+  onClick,
+  children,
+}: ColoredLineProps) {
+  const background = useRowColorBackground(view, rowId);
+  return (
+    <Line $background={background} onClick={onClick}>
+      {children}
+    </Line>
+  );
+});
+
 const Lines = styled.div`
   display: flex;
   flex-direction: column;
 `;
 
-const Line = styled.div`
+const Line = styled.div<{ $background?: string }>`
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -130,6 +165,7 @@ const Line = styled.div`
   padding: 4px 8px;
   border-bottom: 1px solid ${s("divider")};
   color: ${s("text")};
+  background: ${(props) => props.$background ?? "transparent"};
   cursor: var(--pointer);
 
   &:hover {

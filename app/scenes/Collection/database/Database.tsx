@@ -47,7 +47,8 @@ import { DatabaseDescription } from "./DatabaseDescription";
 import { DatabaseSearch } from "./DatabaseSearch";
 import { DatabaseSearchContext } from "./DatabaseSearchContext";
 import { ViewTabs } from "./ViewTabs";
-import { selectView, viewIdFromSearch } from "./viewSelection";
+import { EmbedViewMenu } from "./EmbedViewMenu";
+import { selectShownView, viewIdFromSearch } from "./viewSelection";
 import { boardGroupProperty } from "./viewProperties";
 
 type Props = {
@@ -57,6 +58,10 @@ type Props = {
   embedded?: boolean;
   /** The id of the view to show first, used when embedded. */
   viewId?: string;
+  /** The view that the linked view of an embed was copied from, if known. */
+  sourceViewId?: string;
+  /** Whether the document that holds the embed can change it. */
+  parentEditable?: boolean;
 };
 
 /**
@@ -87,6 +92,8 @@ const DatabaseContent = observer(function DatabaseContent_({
   document: databaseDocument,
   embedded = false,
   viewId: initialViewId,
+  sourceViewId,
+  parentEditable = false,
 }: Props) {
   const { t } = useTranslation();
   const { database, users, documents } = useStores();
@@ -98,13 +105,17 @@ const DatabaseContent = observer(function DatabaseContent_({
 
   const properties = database.propertiesFor(databaseId);
   const views = database.viewsFor(databaseId);
+  const allViews = database.allViewsFor(databaseId);
   // Embedded databases keep their own selection. Otherwise the address says
   // which view is shown, so links and the back button change it.
   const [localId, setLocalId] = useState<string | undefined>(initialViewId);
   const selectedId = embedded
     ? localId
     : (viewIdFromSearch(location.search) ?? initialViewId);
-  const view = selectView(views, selectedId);
+  // A linked view belongs to one embed, so only an embed shows it, as its
+  // only tab.
+  const view = selectShownView(allViews, selectedId, embedded);
+  const tabViews = view?.config.linked ? [view] : views;
   const [search, setSearch] = useState("");
   const [noResults, setNoResults] = useState(false);
 
@@ -297,6 +308,7 @@ const DatabaseContent = observer(function DatabaseContent_({
       await database.createRow(databaseId, {
         values: newRowValues(),
         rowTemplateId,
+        viewId: view?.id,
       });
       setRowsVersion((version) => version + 1);
     } catch (err) {
@@ -337,7 +349,7 @@ const DatabaseContent = observer(function DatabaseContent_({
           <Toolbar>
             <ViewTabs
               databaseId={databaseId}
-              views={views}
+              views={tabViews}
               activeId={view?.id}
               readOnly={!can.update}
               embedded={embedded}
@@ -412,10 +424,19 @@ const DatabaseContent = observer(function DatabaseContent_({
                 />
               )}
               <DatabaseSearch onSearch={setSearch} />
+              {embedded && view && can.update && parentEditable && (
+                <EmbedViewMenu
+                  databaseId={databaseId}
+                  view={view}
+                  views={views}
+                  sourceViewId={sourceViewId}
+                />
+              )}
               {can.createChildDocument && (
                 <NewRowMenu
                   databaseId={databaseId}
                   canEdit={can.update}
+                  view={view}
                   onCreate={(rowTemplateId) => void handleNew(rowTemplateId)}
                 />
               )}

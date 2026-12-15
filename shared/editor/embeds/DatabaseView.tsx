@@ -1,6 +1,22 @@
 import * as React from "react";
-import type { EmbedProps as Props } from ".";
-import { embedPath, parseDatabaseViewUrl } from "./databaseViewUrl";
+import type { EmbedProps } from ".";
+import {
+  changeEmbedView,
+  embedEditableMessage,
+  embedHeightMessage,
+  embedPath,
+  isEmbedReadyMessage,
+  parseDatabaseViewUrl,
+  readEmbedViewChange,
+} from "./databaseViewUrl";
+
+type Props = EmbedProps & {
+  /**
+   * Called with a new address for the embed. Without it the page in the frame
+   * cannot change the view the embed shows.
+   */
+  onChangeHref?: (href: string) => void;
+};
 
 const defaultHeight = 480;
 /**
@@ -33,7 +49,7 @@ function readHeight(data: unknown): number | undefined {
   }
   const { type, height } = data as { type?: unknown; height?: unknown };
   if (
-    type !== "database-embed-height" ||
+    type !== embedHeightMessage ||
     typeof height !== "number" ||
     !Number.isFinite(height)
   ) {
@@ -49,21 +65,33 @@ function readHeight(data: unknown): number | undefined {
  */
 function DatabaseView(props: Props) {
   const { href } = props.attrs;
+  const { onChangeHref } = props;
   const frameRef = React.useRef<HTMLIFrameElement>(null);
   const wrapperRef = React.useRef<HTMLDivElement>(null);
   const [height, setHeight] = React.useState(defaultHeight);
   const [available, setAvailable] = React.useState(0);
+
+  // The page in the frame may only change the view when the document can be
+  // edited and the address of the embed can be written.
+  const editable = props.isEditable && !!onChangeHref;
 
   const target = React.useMemo(
     () => parseDatabaseViewUrl(href, window.location.origin),
     [href]
   );
 
+  const sendEditable = React.useCallback(() => {
+    frameRef.current?.contentWindow?.postMessage(
+      { type: embedEditableMessage, editable },
+      window.location.origin
+    );
+  }, [editable]);
+
   React.useEffect(() => {
     if (!target) {
       return;
     }
-    const onMessage = (event: MessageEvent) => {
+    const handleMessage = (event: MessageEvent) => {
       if (
         event.origin !== window.location.origin ||
         !frameRef.current ||
@@ -74,11 +102,30 @@ function DatabaseView(props: Props) {
       const next = readHeight(event.data);
       if (next !== undefined) {
         setHeight(next);
+        return;
+      }
+      if (isEmbedReadyMessage(event.data)) {
+        sendEditable();
+        return;
+      }
+      const change = readEmbedViewChange(event.data);
+      if (!change || !editable || !onChangeHref) {
+        return;
+      }
+      const nextHref = changeEmbedView(href, change);
+      if (nextHref && nextHref !== href) {
+        onChangeHref(nextHref);
       }
     };
-    window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
-  }, [target]);
+    window.addEventListener("message", handleMessage);
+    return () => window.removeEventListener("message", handleMessage);
+  }, [target, href, editable, onChangeHref, sendEditable]);
+
+  // The page in the frame asks once it listens, and is told again whenever
+  // the document becomes editable or read only.
+  React.useEffect(() => {
+    sendEditable();
+  }, [sendEditable]);
 
   React.useEffect(() => {
     const wrapper = wrapperRef.current;

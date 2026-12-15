@@ -57,6 +57,8 @@ import { sequelize } from "@server/storage/database";
 import { LockHelper } from "@server/storage/LockHelper";
 import type { Context } from "@server/types";
 import { RateLimiterStrategy } from "@server/utils/RateLimiter";
+import databaseConverter from "../commands/databaseConverter";
+import databaseInitializer from "../commands/databaseInitializer";
 import propertyValuesWriter from "../commands/propertyValuesWriter";
 import rowCreator, { assignRowNumbers } from "../commands/rowCreator";
 import {
@@ -269,16 +271,6 @@ function presentDatabase(
 }
 
 /**
- * The name given to a view of a type when none is chosen, such as "Table".
- *
- * @param type the type of the view.
- * @returns the name of the view.
- */
-function defaultViewName(type: DatabaseViewType): string {
-  return type.charAt(0).toUpperCase() + type.slice(1);
-}
-
-/**
  * Loads the views and properties of a database, in their order.
  *
  * @param databaseId the database to load.
@@ -345,74 +337,13 @@ router.post(
       collectionId: collection.id,
       parentDocumentId,
     });
-    await Database.create(
-      {
-        documentId: document.id,
-        teamId: document.teamId,
-        createdById: user.id,
-      },
-      { transaction }
-    );
-
-    // A calendar and a timeline are laid out by a date, which a new database
-    // does not have yet.
-    let dateProperty: DatabaseProperty | undefined;
-    if (
-      viewType === DatabaseViewType.Calendar ||
-      viewType === DatabaseViewType.Timeline
-    ) {
-      dateProperty = await DatabaseProperty.createWithCtx(ctx, {
-        name: datePropertyName ?? "Date",
-        type: DatabasePropertyType.Date,
-        options: normalizeOptions(DatabasePropertyType.Date, {}),
-        index: fractionalIndex(null, null),
-        databaseId: document.id,
-        teamId: document.teamId,
-        createdById: user.id,
-      });
-    }
-
-    // The columns of a board are the choices of a property.
-    let statusProperty: DatabaseProperty | undefined;
-    if (viewType === DatabaseViewType.Board) {
-      const [todo, inProgress, done] = statusChoiceNames ?? [
-        "Not started",
-        "In progress",
-        "Done",
-      ];
-      statusProperty = await DatabaseProperty.createWithCtx(ctx, {
-        name: statusPropertyName ?? "Status",
-        type: DatabasePropertyType.Status,
-        options: normalizeOptions(DatabasePropertyType.Status, {
-          choices: [
-            { id: randomUUID(), name: todo, color: "#4e5ba6", group: "todo" },
-            {
-              id: randomUUID(),
-              name: inProgress,
-              color: "#2f9e6f",
-              group: "in_progress",
-            },
-            { id: randomUUID(), name: done, color: "#d98a1f", group: "done" },
-          ],
-        }),
-        index: fractionalIndex(null, null),
-        databaseId: document.id,
-        teamId: document.teamId,
-        createdById: user.id,
-      });
-    }
-
-    await DatabaseView.createWithCtx(ctx, {
-      name: viewName ?? defaultViewName(viewType),
-      type: viewType,
-      config: {
-        ...(dateProperty ? { datePropertyId: dateProperty.id } : {}),
-        ...(statusProperty ? { groupByPropertyId: statusProperty.id } : {}),
-      },
-      index: fractionalIndex(null, null),
-      databaseId: document.id,
-      teamId: document.teamId,
-      createdById: user.id,
+    await databaseInitializer(ctx, {
+      document,
+      viewType,
+      viewName,
+      datePropertyName,
+      statusPropertyName,
+      statusChoiceNames,
     });
 
     const { views, properties } = await loadViewsAndProperties(
@@ -421,6 +352,33 @@ router.post(
     );
     ctx.body = {
       data: presentDatabase(document, null, views, properties),
+      policies: presentPolicies(user, [document]),
+    };
+  }
+);
+
+router.post(
+  "databases.convert",
+  auth(),
+  validate(T.DatabasesConvertSchema),
+  transaction(),
+  async (ctx: Context<T.DatabasesConvertReq>) => {
+    const { documentId } = ctx.input.body;
+    const { user } = ctx.auth;
+
+    const { document, rowDocumentId } = await databaseConverter(ctx, {
+      documentId,
+    });
+
+    const { views, properties } = await loadViewsAndProperties(
+      document.id,
+      ctx.transaction
+    );
+    ctx.body = {
+      data: {
+        ...presentDatabase(document, null, views, properties),
+        rowDocumentId,
+      },
       policies: presentPolicies(user, [document]),
     };
   }

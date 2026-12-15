@@ -26,6 +26,13 @@ export type SectionInput = {
   choices?: string[];
   /** The keys of the sections whose rows are hidden. */
   collapsed: ReadonlySet<string>;
+  /** The keys of the sections that are left out altogether. */
+  hidden?: ReadonlySet<string>;
+  /**
+   * The keys of the sections in the order they are shown, see
+   * `orderedSectionKeys`. Undefined for the default order.
+   */
+  order?: string[];
   /** Whether the table of titles is shown beside the bars. */
   table: boolean;
   /** Whether a line to create a row in is added. */
@@ -61,6 +68,107 @@ export type TimelineLayout = {
   /** The index of the line of each visible row, by row id. */
   rowLine: Map<string, number>;
 };
+
+/**
+ * Returns the keys of all the sections of a grouped timeline in the order they
+ * are shown: the section without a value comes first and then the choices in
+ * their order, unless an order is stored. A stored order is followed for the
+ * sections it lists, the others come after them in the default order, and keys
+ * of sections that no longer exist are left out.
+ *
+ * @param choices the ids of the choices rows are grouped by, in order.
+ * @param order the stored order, by section key.
+ * @returns the keys of every section, once each.
+ */
+export function orderedSectionKeys(
+  choices: string[],
+  order?: string[]
+): string[] {
+  const defaults = [noSectionKey, ...choices];
+  const known = new Set(defaults);
+  const listed = new Set<string>();
+  for (const key of order ?? []) {
+    if (known.has(key)) {
+      listed.add(key);
+    }
+  }
+  return [...listed, ...defaults.filter((key) => !listed.has(key))];
+}
+
+/**
+ * Moves a section one place towards the start or the end of the order, past
+ * the nearest section that is shown.
+ *
+ * @param keys the keys of every section in order.
+ * @param key the section to move.
+ * @param direction -1 to move it earlier, 1 to move it later.
+ * @param hidden the keys of the sections that are left out, which are passed.
+ * @returns a new list in the new order, or the same list when the section
+ * cannot move that way.
+ */
+export function moveSection(
+  keys: string[],
+  key: string,
+  direction: 1 | -1,
+  hidden: ReadonlySet<string>
+): string[] {
+  const from = keys.indexOf(key);
+  if (from < 0) {
+    return keys;
+  }
+  let to = from + direction;
+  while (to >= 0 && to < keys.length && hidden.has(keys[to])) {
+    to += direction;
+  }
+  if (to < 0 || to >= keys.length) {
+    return keys;
+  }
+  const next = [...keys];
+  next.splice(from, 1);
+  next.splice(to, 0, key);
+  return next;
+}
+
+/**
+ * Moves a section to the place of another one, as when it is dragged onto it.
+ *
+ * @param keys the keys of every section in order.
+ * @param key the section to move.
+ * @param target the section whose place it takes.
+ * @returns a new list in the new order, or the same list when nothing moves.
+ */
+export function reorderSection(
+  keys: string[],
+  key: string,
+  target: string
+): string[] {
+  const from = keys.indexOf(key);
+  const to = keys.indexOf(target);
+  if (from < 0 || to < 0 || from === to) {
+    return keys;
+  }
+  const next = [...keys];
+  next.splice(from, 1);
+  next.splice(to, 0, key);
+  return next;
+}
+
+/**
+ * Adds a section to the hidden ones, or removes it when it is hidden.
+ *
+ * @param hidden the keys of the hidden sections.
+ * @param key the section to hide or show.
+ * @returns a new list of the keys of the hidden sections.
+ */
+export function toggleHidden(
+  hidden: readonly string[] | undefined,
+  key: string
+): string[] {
+  const current = hidden ?? [];
+  return current.includes(key)
+    ? current.filter((id) => id !== key)
+    : [...current, key];
+}
 
 /**
  * Lays out the lines of a timeline. Without choices the rows follow each other
@@ -108,6 +216,9 @@ export function layoutTimeline(input: SectionInput): TimelineLayout {
       })),
     ];
   const byKey = new Map(sections.map((section) => [section.key, section]));
+  const shown = orderedSectionKeys(input.choices, input.order).flatMap(
+    (key) => byKey.get(key) ?? []
+  );
   for (const row of input.rows) {
     const key =
       row.section !== null && known.has(row.section)
@@ -119,7 +230,10 @@ export function layoutTimeline(input: SectionInput): TimelineLayout {
   if (!input.table) {
     lines.push({ kind: "gap" }, { kind: "gap" });
   }
-  for (const section of sections) {
+  for (const section of shown) {
+    if (input.hidden?.has(section.key)) {
+      continue;
+    }
     // Without choices the section without a value is the only one to add to.
     const optional =
       input.hideEmpty || (section.value === null && input.choices.length > 0);

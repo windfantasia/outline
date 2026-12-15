@@ -5,11 +5,15 @@ import { useTranslation } from "react-i18next";
 import styled from "styled-components";
 import { s } from "@shared/styles";
 import useStores from "~/hooks/useStores";
+import type { DatabaseView } from "~/stores/DatabaseStore";
 import type { CalendarItem } from "./calendarLayout";
 import { TextButton } from "./common";
 import { PeekLink } from "./PeekLink";
+import { useRowColorBackground } from "./useRowColorBackground";
 
 type Props = {
+  /** The view whose color rules color the rows. */
+  view: DatabaseView;
   /** Whether a month or a week is shown. */
   mode: "month" | "week";
   /** The days to show in order, formatted as YYYY-MM-DD. */
@@ -42,6 +46,7 @@ const covers = (item: CalendarItem, day: string) =>
  * of each day one under the other. Rows cannot be dragged.
  */
 export const CalendarMobile = observer(function CalendarMobile_({
+  view,
   mode,
   days,
   items,
@@ -84,7 +89,7 @@ export const CalendarMobile = observer(function CalendarMobile_({
     return (
       <>
         {rows.map((item) => (
-          <RowLink key={item.id} id={item.id} rowIds={rowIds} />
+          <RowLink key={item.id} view={view} id={item.id} rowIds={rowIds} />
         ))}
         {rows.length === 0 && <Empty>{t("No rows")}</Empty>}
       </>
@@ -164,18 +169,25 @@ export const CalendarMobile = observer(function CalendarMobile_({
 });
 
 type RowLinkProps = {
+  view: DatabaseView;
   id: string;
   rowIds: string[];
 };
 
 /** A row of the list of a day, which opens the row when it is tapped. */
-const RowLink = observer(function RowLink_({ id, rowIds }: RowLinkProps) {
+const RowLink = observer(function RowLink_({ view, id, rowIds }: RowLinkProps) {
   const { t } = useTranslation();
   const { documents } = useStores();
   const document = documents.get(id);
+  const background = useRowColorBackground(view, id);
 
   return (
-    <Item to={document?.path ?? ""} rowId={id} rowIds={rowIds}>
+    <Item
+      to={document?.path ?? ""}
+      rowId={id}
+      rowIds={rowIds}
+      $background={background}
+    >
       {document?.title || t("Untitled")}
     </Item>
   );
@@ -271,9 +283,11 @@ const DayHeading = styled.div`
   color: ${s("textSecondary")};
 `;
 
-const Item = styled(PeekLink)`
+const Item = styled(PeekLink)<{ $background?: string }>`
   display: block;
   padding: 8px 4px;
+  border-radius: 4px;
+  background: ${(props) => props.$background ?? "transparent"};
   font-size: 14px;
   color: ${s("text")};
   overflow-wrap: anywhere;

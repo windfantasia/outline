@@ -5,11 +5,15 @@ import {
   DatabasePropertyType,
   DatabaseViewType,
 } from "@shared/types";
+import { yDocToProsemirrorJSON } from "y-prosemirror";
+import * as Y from "yjs";
 import { parseCsv } from "@shared/utils/csv";
 import { DatabaseValidation } from "@shared/utils/DatabasePropertyHelper";
 import type { User } from "@server/models";
 import {
+  Attachment,
   Collection,
+  Comment,
   Database,
   DatabaseProperty,
   DatabaseView,
@@ -20,6 +24,7 @@ import {
   buildAdmin,
   buildAttachment,
   buildCollection,
+  buildComment,
   buildDatabaseDocument,
   buildDocument,
   buildTemplate,
@@ -27,6 +32,7 @@ import {
   buildViewer,
 } from "@server/test/factories";
 import { getTestServer } from "@server/test/support";
+import { databaseIdOf } from "../helpers/databaseScope";
 
 const server = getTestServer();
 
@@ -4564,5 +4570,238 @@ describe("#databaseRows.query with a search", () => {
       body: { databaseId: database.id, query: "a".repeat(201) },
     });
     expect(res.status).toEqual(400);
+  });
+});
+
+describe("#databases.convert", () => {
+  /**
+   * Creates a published document in a new collection of a new admin.
+   *
+   * @param text the body of the document.
+   * @returns the admin, the collection and the document.
+   */
+  async function buildConvertible(text: string) {
+    const admin = await buildAdmin();
+    const collection = await buildCollection({
+      teamId: admin.teamId,
+      userId: admin.id,
+    });
+    const document = await buildDocument({
+      teamId: admin.teamId,
+      userId: admin.id,
+      collectionId: collection.id,
+      title: "Plans",
+      text,
+    });
+    return { admin, collection, document };
+  }
+
+  it("should move the body, comments and attachments to the first row", async () => {
+    const { admin, collection, document } = await buildConvertible("Hello");
+    const child = await buildDocument({
+      teamId: admin.teamId,
+      userId: admin.id,
+      collectionId: collection.id,
+      parentDocumentId: document.id,
+    });
+    const comment = await buildComment({
+      userId: admin.id,
+      documentId: document.id,
+    });
+    const attachment = await buildAttachment({
+      teamId: admin.teamId,
+      userId: admin.id,
+      documentId: document.id,
+    });
+    const content = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "text",
+              text: "Keep this body",
+              marks: [
+                {
+                  type: "comment",
+                  attrs: { id: comment.id, userId: admin.id },
+                },
+              ],
+            },
+          ],
+        },
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "text",
+              text: "file",
+              marks: [
+                { type: "link", attrs: { href: attachment.redirectUrl } },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const ydoc = new Y.Doc();
+    ydoc.getXmlFragment("default");
+    await document.update({
+      content,
+      state: Buffer.from(Y.encodeStateAsUpdate(ydoc)),
+    });
+    const { stateGeneration } = document;
+
+    const res = await server.post("/api/databases.convert", admin, {
+      body: { documentId: document.id },
+    });
+    const body = await res.json();
+
+    expect(res.status).toEqual(200);
+    expect(body.data.id).toEqual(document.id);
+    expect(body.data.views.length).toEqual(1);
+    expect(body.data.views[0].type).toEqual(DatabaseViewType.Table);
+    expect(body.data.properties).toEqual([]);
+    expect(body.policies.length).toBeGreaterThan(0);
+    expect(
+      await Database.count({ where: { documentId: document.id } })
+    ).toEqual(1);
+
+    const rowId = body.data.rowDocumentId;
+    const row = await Document.findByPk(rowId, { rejectOnEmpty: true });
+    expect(row.title).toEqual("Plans");
+    expect(row.parentDocumentId).toEqual(document.id);
+    expect(row.publishedAt).toBeTruthy();
+    expect(row.text).toContain("Keep this body");
+    expect(JSON.stringify(row.content)).toContain(comment.id);
+    expect(await databaseIdOf(row.id)).toEqual(document.id);
+    expect(await databaseIdOf(child.id)).toEqual(document.id);
+
+    const structure = (
+      await Collection.findByPk(collection.id, {
+        includeDocumentStructure: true,
+        rejectOnEmpty: true,
+      })
+    ).documentStructure;
+    const node = structure?.find((item) => item.id === document.id);
+    expect(node?.children[0].id).toEqual(row.id);
+
+    expect(
+      (await Comment.findByPk(comment.id, { rejectOnEmpty: true })).documentId
+    ).toEqual(row.id);
+    expect(
+      (await Attachment.findByPk(attachment.id, { rejectOnEmpty: true }))
+        .documentId
+    ).toEqual(row.id);
+
+    const emptied = await Document.unscoped().findOne({
+      where: { id: document.id },
+      rejectOnEmpty: true,
+    });
+    expect(emptied.text).toEqual("");
+    expect(JSON.stringify(emptied.content)).not.toContain("Keep this body");
+    expect(emptied.stateGeneration).toEqual(stateGeneration + 1);
+    expect(emptied.state?.length).toBeGreaterThan(0);
+    const state = new Y.Doc();
+    Y.applyUpdate(state, emptied.state ?? new Uint8Array());
+    expect(
+      JSON.stringify(yDocToProsemirrorJSON(state, "default"))
+    ).not.toContain("Keep this body");
+  });
+
+  it("should not create a row for a document without a body", async () => {
+    const { admin, document } = await buildConvertible("");
+
+    const res = await server.post("/api/databases.convert", admin, {
+      body: { documentId: document.id },
+    });
+    const body = await res.json();
+
+    expect(res.status).toEqual(200);
+    expect(body.data.rowDocumentId).toBeNull();
+    expect(
+      await Document.count({ where: { parentDocumentId: document.id } })
+    ).toEqual(0);
+  });
+
+  it("should not allow a read only user", async () => {
+    const { admin, document } = await buildConvertible("Hello");
+    const viewer = await buildViewer({ teamId: admin.teamId });
+
+    const res = await server.post("/api/databases.convert", viewer, {
+      body: { documentId: document.id },
+    });
+
+    expect(res.status).toEqual(403);
+    expect(
+      await Database.count({ where: { documentId: document.id } })
+    ).toEqual(0);
+  });
+
+  it("should not allow a user of another team", async () => {
+    const { document } = await buildConvertible("Hello");
+    const user = await buildUser();
+
+    const res = await server.post("/api/databases.convert", user, {
+      body: { documentId: document.id },
+    });
+
+    expect([403, 404]).toContain(res.status);
+    expect(
+      await Database.count({ where: { documentId: document.id } })
+    ).toEqual(0);
+  });
+
+  it("should reject a document that is already a database", async () => {
+    const { admin, database } = await buildDatabase();
+
+    const res = await server.post("/api/databases.convert", admin, {
+      body: { documentId: database.id },
+    });
+
+    expect(res.status).toEqual(400);
+  });
+
+  it("should reject a template", async () => {
+    const { admin, document } = await buildConvertible("Hello");
+    await document.update({ template: true });
+
+    const res = await server.post("/api/databases.convert", admin, {
+      body: { documentId: document.id },
+    });
+
+    // A template cannot be updated as a document.
+    expect(res.status).toEqual(403);
+    expect(
+      await Database.count({ where: { documentId: document.id } })
+    ).toEqual(0);
+  });
+
+  it("should reject a draft outside of a collection", async () => {
+    const admin = await buildAdmin();
+    const document = await buildDocument({
+      teamId: admin.teamId,
+      userId: admin.id,
+      collectionId: null,
+    });
+
+    const res = await server.post("/api/databases.convert", admin, {
+      body: { documentId: document.id },
+    });
+
+    expect(res.status).toEqual(400);
+  });
+
+  it("should reject an archived document", async () => {
+    const { admin, document } = await buildConvertible("Hello");
+    await document.update({ archivedAt: new Date() });
+
+    const res = await server.post("/api/databases.convert", admin, {
+      body: { documentId: document.id },
+    });
+
+    // An archived document cannot be updated.
+    expect(res.status).toEqual(403);
   });
 });

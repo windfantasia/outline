@@ -5,6 +5,8 @@ import {
   DatabaseViewType,
   type DatabasePropertyOptions,
 } from "@shared/types";
+import { randomUUID } from "node:crypto";
+import { DatabaseValidation } from "@shared/utils/DatabasePropertyHelper";
 import {
   Collection,
   Database,
@@ -13,6 +15,7 @@ import {
   DatabaseView,
   Document,
   DocumentPropertyValue,
+  Event,
   type User,
 } from "@server/models";
 import DuplicateCollectionDocumentsTask from "@server/queues/tasks/DuplicateCollectionDocumentsTask";
@@ -361,6 +364,100 @@ describe("databaseDuplicator", () => {
     ).toEqual(0);
   });
 
+  it("should point the settings of copied views to the copies", async () => {
+    const user = await buildUser();
+    const database = await buildDatabaseDocument({
+      userId: user.id,
+      teamId: user.teamId,
+    });
+    const status = await buildProperty(
+      database,
+      DatabasePropertyType.Status,
+      "a",
+      {
+        choices: [
+          {
+            id: "6f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f",
+            name: "Todo",
+            group: "todo",
+          },
+        ],
+      }
+    );
+    const select = await buildProperty(
+      database,
+      DatabasePropertyType.Select,
+      "b"
+    );
+    const number = await buildProperty(
+      database,
+      DatabasePropertyType.Number,
+      "c"
+    );
+    const template = await DatabaseRowTemplate.create({
+      databaseId: database.id,
+      teamId: database.teamId,
+      name: "Template",
+      values: {},
+      index: "a",
+    });
+    const choiceId = status.options.choices?.[0].id ?? "";
+    await DatabaseView.create({
+      databaseId: database.id,
+      teamId: database.teamId,
+      name: "Board",
+      type: DatabaseViewType.Board,
+      index: "a",
+      config: {
+        groupByPropertyId: status.id,
+        board: {
+          subGroupPropertyId: select.id,
+          hiddenGroupIds: [choiceId, "none"],
+        },
+        timeline: { sectionOrder: [choiceId, "none"] },
+        colorRules: [
+          {
+            filter: {
+              propertyId: number.id,
+              operator: DatabaseFilterOperator.GreaterThan,
+              value: 3,
+            },
+            color: "#c84b4b",
+          },
+        ],
+        linked: true,
+        defaultRowTemplateId: template.id,
+      },
+    });
+
+    const [copy] = await duplicate(user, database);
+
+    const properties = await DatabaseProperty.findAll({
+      where: { databaseId: copy.id },
+      order: [["index", "ASC"]],
+    });
+    const [copyStatus, copySelect, copyNumber] = properties;
+    const [copyTemplate] = await DatabaseRowTemplate.findAll({
+      where: { databaseId: copy.id },
+    });
+    const [view] = await DatabaseView.findAll({
+      where: { databaseId: copy.id },
+    });
+
+    expect(copyTemplate.id).not.toEqual(template.id);
+    expect(view.config.defaultRowTemplateId).toEqual(copyTemplate.id);
+    expect(view.config.groupByPropertyId).toEqual(copyStatus.id);
+    expect(view.config.board?.subGroupPropertyId).toEqual(copySelect.id);
+    // Choices keep their ids in the copy, so the hidden groups stay as they are.
+    expect(view.config.board?.hiddenGroupIds).toEqual([choiceId, "none"]);
+    expect(view.config.timeline?.sectionOrder).toEqual([choiceId, "none"]);
+    expect(view.config.colorRules?.[0].filter.propertyId).toEqual(
+      copyNumber.id
+    );
+    expect(view.config.colorRules?.[0].color).toEqual("#c84b4b");
+    expect(view.config.linked).toBe(true);
+  });
+
   describe("two way relations", () => {
     async function buildPair() {
       const user = await buildUser();
@@ -469,6 +566,185 @@ describe("databaseDuplicator", () => {
       expect(secondRelation.options.relatedPropertyId).toBeDefined();
       expect(await snapshot([second.id], [secondRow.id])).toEqual(before);
     });
+
+    it("should add a row duplicated in its database to the paired values", async () => {
+      const {
+        user,
+        first,
+        second,
+        firstRelation,
+        secondRelation,
+        firstRow,
+        secondRow,
+      } = await buildPair();
+      const otherRow = await buildRow(second, user);
+      await DocumentPropertyValue.destroy({
+        where: { documentId: firstRow.id },
+      });
+      await setValue(firstRow, firstRelation, [secondRow.id, otherRow.id]);
+      await setValue(otherRow, secondRelation, [firstRow.id]);
+
+      const [copy] = await duplicate(user, firstRow, {
+        parentDocumentId: first.id,
+      });
+
+      expect((await valuesOf(copy.id)).get(firstRelation.id)?.valueIds).toEqual(
+        [secondRow.id, otherRow.id]
+      );
+      for (const row of [secondRow, otherRow]) {
+        expect(
+          (await valuesOf(row.id)).get(secondRelation.id)?.valueIds
+        ).toEqual([firstRow.id, copy.id]);
+      }
+      // The original keeps its value.
+      expect(
+        (await valuesOf(firstRow.id)).get(firstRelation.id)?.valueIds
+      ).toEqual([secondRow.id, otherRow.id]);
+      expect(
+        await Event.count({
+          where: {
+            name: "documents.properties_update",
+            documentId: [secondRow.id, otherRow.id],
+          },
+        })
+      ).toEqual(2);
+    });
+
+    it("should pair rows duplicated together", async () => {
+      const {
+        user,
+        first,
+        firstRelation,
+        secondRelation,
+        firstRow,
+        secondRow,
+      } = await buildPair();
+      const child = await buildRow(first, user, firstRow);
+      await DocumentPropertyValue.destroy({
+        where: { documentId: secondRow.id },
+      });
+      await setValue(child, firstRelation, [secondRow.id]);
+      await setValue(secondRow, secondRelation, [firstRow.id, child.id]);
+
+      const response = await duplicate(user, firstRow, {
+        recursive: true,
+        parentDocumentId: first.id,
+      });
+
+      const [copyRow, copyChild] = response;
+      expect(response).toHaveLength(2);
+      for (const copy of [copyRow, copyChild]) {
+        expect(
+          (await valuesOf(copy.id)).get(firstRelation.id)?.valueIds
+        ).toEqual([secondRow.id]);
+      }
+      expect(
+        (await valuesOf(secondRow.id)).get(secondRelation.id)?.valueIds?.sort()
+      ).toEqual([firstRow.id, child.id, copyRow.id, copyChild.id].sort());
+    });
+
+    it("should leave out rows of a database the user cannot read", async () => {
+      const user = await buildUser();
+      const owner = await buildUser({ teamId: user.teamId });
+      const first = await buildDatabaseDocument({
+        userId: user.id,
+        teamId: user.teamId,
+      });
+      const hidden = await buildCollection({
+        userId: owner.id,
+        teamId: user.teamId,
+        permission: null,
+      });
+      const second = await buildDatabaseDocument({
+        userId: owner.id,
+        teamId: user.teamId,
+        collectionId: hidden.id,
+      });
+      const secondRelation = await buildProperty(
+        second,
+        DatabasePropertyType.Relation,
+        "a",
+        { relationDatabaseId: first.id }
+      );
+      const firstRelation = await buildProperty(
+        first,
+        DatabasePropertyType.Relation,
+        "a",
+        { relationDatabaseId: second.id, relatedPropertyId: secondRelation.id }
+      );
+      await secondRelation.update({
+        options: {
+          relationDatabaseId: first.id,
+          relatedPropertyId: firstRelation.id,
+        },
+      });
+      const firstRow = await buildRow(first, user);
+      const secondRow = await buildRow(second, owner);
+      await setValue(firstRow, firstRelation, [secondRow.id]);
+      await setValue(secondRow, secondRelation, [firstRow.id]);
+      const before = await snapshot([second.id], [secondRow.id]);
+
+      const [copy] = await duplicate(user, firstRow, {
+        parentDocumentId: first.id,
+      });
+
+      expect((await valuesOf(copy.id)).has(firstRelation.id)).toBe(false);
+      expect(await snapshot([second.id], [secondRow.id])).toEqual(before);
+    });
+
+    it("should leave out rows whose paired value is full", async () => {
+      const {
+        user,
+        first,
+        firstRelation,
+        secondRelation,
+        firstRow,
+        secondRow,
+      } = await buildPair();
+      const full = Array.from(
+        { length: DatabaseValidation.maxRelations },
+        (_, index) => (index === 0 ? firstRow.id : randomUUID())
+      );
+      await DocumentPropertyValue.update(
+        { value: full, valueIds: full },
+        { where: { documentId: secondRow.id, propertyId: secondRelation.id } }
+      );
+
+      const [copy] = await duplicate(user, firstRow, {
+        parentDocumentId: first.id,
+      });
+
+      expect((await valuesOf(copy.id)).has(firstRelation.id)).toBe(false);
+      expect(
+        (await valuesOf(secondRow.id)).get(secondRelation.id)?.valueIds
+      ).toEqual(full);
+    });
+  });
+
+  it("should keep a relation to its own database when a row is duplicated", async () => {
+    const user = await buildUser();
+    const database = await buildDatabaseDocument({
+      userId: user.id,
+      teamId: user.teamId,
+    });
+    const relation = await buildProperty(
+      database,
+      DatabasePropertyType.Relation,
+      "a",
+      { relationDatabaseId: database.id }
+    );
+    const target = await buildRow(database, user);
+    const row = await buildRow(database, user);
+    await setValue(row, relation, [target.id]);
+
+    const [copy] = await duplicate(user, row, {
+      parentDocumentId: database.id,
+    });
+
+    expect((await valuesOf(copy.id)).get(relation.id)?.valueIds).toEqual([
+      target.id,
+    ]);
+    expect((await valuesOf(target.id)).size).toEqual(0);
   });
 
   it("should copy the values of a row duplicated in its database", async () => {

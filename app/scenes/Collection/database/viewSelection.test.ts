@@ -1,4 +1,4 @@
-import { selectView, viewIdFromSearch } from "./viewSelection";
+import { selectShownView, selectView, viewIdFromSearch } from "./viewSelection";
 
 const views = [{ id: "a" }, { id: "b" }, { id: "c" }];
 
@@ -33,5 +33,37 @@ describe("selectView", () => {
   it("follows the address as it changes", () => {
     expect(selectView(views, viewIdFromSearch("?view=a"))).toBe(views[0]);
     expect(selectView(views, viewIdFromSearch("?view=b"))).toBe(views[1]);
+  });
+});
+
+describe("selectShownView", () => {
+  const withLinked = [
+    { id: "linked", config: { linked: true } },
+    { id: "a", config: {} },
+    { id: "b", config: { linked: false } },
+  ];
+
+  it("shows a linked view inside an embed", () => {
+    expect(selectShownView(withLinked, "linked", true)).toBe(withLinked[0]);
+  });
+
+  it("selects the first tab for a linked view outside an embed", () => {
+    expect(selectShownView(withLinked, "linked", false)).toBe(withLinked[1]);
+  });
+
+  it("never selects a linked view as the first view", () => {
+    expect(selectShownView(withLinked, undefined, true)).toBe(withLinked[1]);
+    expect(selectShownView(withLinked, "zzz", false)).toBe(withLinked[1]);
+  });
+
+  it("selects other views by id in both places", () => {
+    expect(selectShownView(withLinked, "b", true)).toBe(withLinked[2]);
+    expect(selectShownView(withLinked, "b", false)).toBe(withLinked[2]);
+  });
+
+  it("returns undefined when there are only linked views and none is wanted", () => {
+    expect(
+      selectShownView([{ id: "x", config: { linked: true } }], "y", true)
+    ).toBeUndefined();
   });
 });

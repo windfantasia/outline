@@ -140,6 +140,32 @@ export default class Embed extends Node {
       view.dispatch(transaction.setSelection(new NodeSelection($pos)));
     };
 
+  handleChangeHref =
+    ({
+      node,
+      getPos,
+    }: {
+      node: ProsemirrorNode;
+      getPos: () => number | undefined;
+    }) =>
+    (href: string) => {
+      const { view } = this.editor;
+      if (!view.editable) {
+        return;
+      }
+
+      const pos = getPos();
+      if (pos === undefined) {
+        return;
+      }
+
+      view.dispatch(
+        view.state.tr
+          .setNodeMarkup(pos, undefined, { ...node.attrs, href })
+          .setMeta("addToHistory", true)
+      );
+    };
+
   component = (props: ComponentProps) => {
     const { embeds, embedsDisabled } = this.editor.props;
 
@@ -149,6 +175,9 @@ export default class Embed extends Node {
         embeds={embeds}
         embedsDisabled={embedsDisabled}
         onChangeSize={this.handleChangeSize(props)}
+        onChangeHref={
+          props.isEditable ? this.handleChangeHref(props) : undefined
+        }
       />
     );
   };

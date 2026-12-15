@@ -1,13 +1,15 @@
 import { observer } from "mobx-react";
 import { useMemo, type MouseEvent } from "react";
 import { useTranslation } from "react-i18next";
-import styled from "styled-components";
+import styled, { useTheme } from "styled-components";
 import { s } from "@shared/styles";
-import { DatabaseViewType } from "@shared/types";
+import { DatabasePropertyType, DatabaseViewType } from "@shared/types";
 import type Document from "~/models/Document";
 import Button from "~/components/Button";
 import usePolicy from "~/hooks/usePolicy";
 import useStores from "~/hooks/useStores";
+import type { DatabaseProperty, DatabaseView } from "~/stores/DatabaseStore";
+import { fileUrl } from "./cells/fileValues";
 import {
   Message,
   TextButton,
@@ -16,9 +18,11 @@ import {
   type ViewProps,
 } from "./common";
 import { excerptOf, firstImageOf } from "./documentPreview";
+import { coverFile } from "./galleryCover";
 import { PeekLink } from "./PeekLink";
 import { isPlainClick, useRowPeek } from "./RowPeekContext";
 import { RowValues } from "./RowValues";
+import { rowColor, rowColorBackground } from "./rowColors";
 import usePagedRows from "./usePagedRows";
 import { viewProperties } from "./viewProperties";
 
@@ -52,7 +56,14 @@ const GalleryView = observer(function GalleryView_({
   );
 
   const width = cardWidths[view.config.gallery?.cardSize ?? "medium"];
-  const preview = view.config.gallery?.preview !== "none";
+  const preview = view.config.gallery?.preview ?? "content";
+  const coverProperty =
+    properties.find(
+      (property) =>
+        property.type === DatabasePropertyType.File &&
+        property.id === view.config.gallery?.previewPropertyId
+    ) ??
+    properties.find((property) => property.type === DatabasePropertyType.File);
   const shown = useMemo(
     () =>
       viewProperties(
@@ -64,19 +75,11 @@ const GalleryView = observer(function GalleryView_({
   );
   const ids = rowIds.filter((id) => documents.get(id));
 
-  // Pressing a link or a control inside the card does what it does itself.
-  const handleClick = (ev: MouseEvent<HTMLDivElement>, id: string) => {
-    if (
-      isPlainClick(ev) &&
-      !(ev.target as HTMLElement).closest("a, button, input, [role=button]")
-    ) {
-      openRow(id, ids);
-    }
-  };
-
   const handleAdd = async () => {
     try {
-      addRow(await database.createRow(databaseDocument.id, {}));
+      addRow(
+        await database.createRow(databaseDocument.id, { viewId: view.id })
+      );
     } catch (err) {
       showError(err);
     }
@@ -85,20 +88,18 @@ const GalleryView = observer(function GalleryView_({
   return (
     <>
       <Grid $width={width}>
-        {ids.map((id) => {
-          const document = documents.get(id);
-          return (
-            <Card key={id} onClick={(ev) => handleClick(ev, id)}>
-              {preview && <Preview document={document} />}
-              <Body>
-                <Title to={document?.path ?? ""} rowId={id} rowIds={ids}>
-                  {document?.title || t("Untitled")}
-                </Title>
-                <RowValues documentId={id} properties={shown} />
-              </Body>
-            </Card>
-          );
-        })}
+        {ids.map((id) => (
+          <GalleryCard
+            key={id}
+            id={id}
+            ids={ids}
+            view={view}
+            properties={shown}
+            preview={preview}
+            coverProperty={coverProperty}
+            onOpen={openRow}
+          />
+        ))}
         {can.createChildDocument && (
           <NewCard type="button" onClick={() => void handleAdd()}>
             {t("+ New")}
@@ -116,6 +117,89 @@ const GalleryView = observer(function GalleryView_({
         </Footer>
       )}
     </>
+  );
+});
+
+type GalleryCardProps = {
+  id: string;
+  /** The ids of all cards, to move between rows in the peek. */
+  ids: string[];
+  view: DatabaseView;
+  /** The properties shown on the card. */
+  properties: DatabaseProperty[];
+  preview: "content" | "files" | "none";
+  /** The file property the cover comes from, when the preview is files. */
+  coverProperty?: DatabaseProperty;
+  onOpen: (id: string, ids: string[]) => void;
+};
+
+/** A row of the gallery: its preview, title and values. */
+const GalleryCard = observer(function GalleryCard_({
+  id,
+  ids,
+  view,
+  properties,
+  preview,
+  coverProperty,
+  onOpen,
+}: GalleryCardProps) {
+  const { t } = useTranslation();
+  const { database, documents } = useStores();
+  const theme = useTheme();
+  const document = documents.get(id);
+  const color = document ? rowColor(view, document, database) : undefined;
+
+  // Pressing a link or a control inside the card does what it does itself.
+  const handleClick = (ev: MouseEvent<HTMLDivElement>) => {
+    if (
+      isPlainClick(ev) &&
+      !(ev.target as HTMLElement).closest("a, button, input, [role=button]")
+    ) {
+      onOpen(id, ids);
+    }
+  };
+
+  return (
+    <Card
+      $background={color ? rowColorBackground(color, theme.isDark) : undefined}
+      onClick={handleClick}
+    >
+      {preview === "content" && <Preview document={document} />}
+      {preview === "files" && (
+        <FilesPreview documentId={id} propertyId={coverProperty?.id} />
+      )}
+      <Body>
+        <Title to={document?.path ?? ""} rowId={id} rowIds={ids}>
+          {document?.title || t("Untitled")}
+        </Title>
+        <RowValues documentId={id} properties={properties} />
+      </Body>
+    </Card>
+  );
+});
+
+type FilesPreviewProps = {
+  documentId: string;
+  propertyId?: string;
+};
+
+/**
+ * The cover of a card: the first image of a file property, else an empty area
+ * of the same height.
+ */
+const FilesPreview = observer(function FilesPreview_({
+  documentId,
+  propertyId,
+}: FilesPreviewProps) {
+  const { database } = useStores();
+  const file = propertyId
+    ? coverFile(database.getValue(documentId, propertyId))
+    : undefined;
+
+  return (
+    <PreviewBox>
+      {file && <Image src={fileUrl(file)} alt="" loading="lazy" />}
+    </PreviewBox>
   );
 });
 
@@ -157,18 +241,19 @@ const Grid = styled.div<{ $width: number }>`
   }
 `;
 
-const Card = styled.div`
+const Card = styled.div<{ $background?: string }>`
   display: flex;
   flex-direction: column;
   min-width: 0;
   overflow: hidden;
   border: 1px solid ${s("divider")};
   border-radius: 8px;
-  background: ${s("background")};
+  background: ${(props) => props.$background ?? props.theme.background};
   cursor: var(--pointer);
 
   &:hover {
-    background: ${s("backgroundSecondary")};
+    background: ${(props) =>
+      props.$background ?? props.theme.backgroundSecondary};
   }
 `;
 

@@ -1,6 +1,7 @@
 import * as React from "react";
 import styled from "styled-components";
 import type { EmbedDescriptor } from "../embeds";
+import DatabaseView from "../embeds/DatabaseView";
 import { getMatchingEmbed } from "../lib/embeds";
 import { isAspectRatioLocked } from "../queries/isAspectRatioLocked";
 import type { ComponentProps } from "../types";
@@ -17,6 +18,8 @@ type Props = ComponentProps & {
   embedsDisabled?: boolean;
   style?: React.CSSProperties;
   onChangeSize?: (props: { width: number; height?: number }) => void;
+  /** Called with a new address for the embed, only while it can be edited. */
+  onChangeHref?: (href: string) => void;
 };
 
 const Embed = (props: Props) => {
@@ -69,6 +72,7 @@ function InnerEmbed({
   embeds,
   embedsDisabled,
   style,
+  onChangeHref,
 }: Props) {
   const cache = React.useMemo(
     () => getMatchingEmbed(embeds, node.attrs.href),
@@ -117,6 +121,11 @@ function InnerEmbed({
         isEditable={isEditable}
         isSelected={isSelected}
         embed={embed}
+        onChangeHref={
+          embed.component === DatabaseView && isEditable
+            ? onChangeHref
+            : undefined
+        }
       />
     );
   }

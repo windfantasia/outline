@@ -497,7 +497,8 @@ async function addMissingChoices(
   }
 }
 
-const conditionSchema = z.object({
+/** A single condition of a tool call, which names its property. */
+export const conditionSchema = z.object({
   property: z
     .string()
     .max(200)

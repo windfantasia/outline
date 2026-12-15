@@ -71,6 +71,7 @@ import useStructureKey from "./useStructureKey";
 import { flattenTree, type TreeEntry } from "./tableTree";
 import { useDatabaseSearch } from "./DatabaseSearchContext";
 import useAllRows, { maxRows } from "./useAllRows";
+import { useRowColorBackground } from "./useRowColorBackground";
 import type { ViewProps } from "./common";
 
 type Props = Omit<ViewProps, "view"> & {
@@ -293,6 +294,7 @@ const TableView = observer(function TableView_({
   ) => {
     try {
       const id = await database.createRow(databaseId, {
+        ...(view ? { viewId: view.id } : {}),
         ...(parentDocumentId ? { parentDocumentId } : {}),
         ...(values ? { values } : {}),
       });
@@ -559,7 +561,7 @@ const TableView = observer(function TableView_({
     const abilities = policies.abilities(id);
     const canUpdate = !!abilities.update;
     return (
-      <tr key={id}>
+      <ColoredRow key={id} view={view} rowId={id}>
         <Td>
           <TitleCell style={{ paddingLeft: depth * indentWidth }}>
             {abilities.delete && (
@@ -623,7 +625,7 @@ const TableView = observer(function TableView_({
           </Td>
         ))}
         {can.update && <Td />}
-      </tr>
+      </ColoredRow>
     );
   };
 
@@ -953,6 +955,38 @@ const ResizeHandle = styled.div`
   }
 `;
 
+type ColoredRowProps = {
+  /** The view whose color rules apply. */
+  view: DatabaseView | undefined;
+  /** The id of the row document. */
+  rowId: string;
+  children: React.ReactNode;
+};
+
+/**
+ * A line of the table, tinted with the color the color rules of the view give
+ * the row. It reads the values of the row itself, so a change re-renders this
+ * line and not the whole table.
+ */
+const ColoredRow = observer(function ColoredRow_({
+  view,
+  rowId,
+  children,
+}: ColoredRowProps) {
+  const background = useRowColorBackground(view, rowId);
+  return (
+    <tr
+      style={
+        background
+          ? ({ "--row-color": background } as React.CSSProperties)
+          : undefined
+      }
+    >
+      {children}
+    </tr>
+  );
+});
+
 const Td = styled.td`
   padding: 2px 2px;
   border-bottom: 1px solid ${s("divider")};
@@ -960,6 +994,10 @@ const Td = styled.td`
   vertical-align: middle;
   height: 34px;
   overflow: hidden;
+  background-image: linear-gradient(
+    var(--row-color, transparent),
+    var(--row-color, transparent)
+  );
 
   &:last-child {
     border-right: 0;
@@ -970,7 +1008,7 @@ const Td = styled.td`
       position: sticky;
       left: 0;
       z-index: 1;
-      background: ${s("background")};
+      background-color: ${s("background")};
       box-shadow: 1px 0 0 ${s("divider")};
     }
   }

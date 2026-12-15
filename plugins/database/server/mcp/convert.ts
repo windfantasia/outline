@@ -3,11 +3,17 @@ import fractionalIndex from "fractional-index";
 import { z } from "zod";
 import {
   DatabaseCalculation,
+  DatabaseNoValueGroupId,
   DatabasePropertyType,
+  type DatabaseFilter,
   type DatabaseFilterItem,
   type DatabasePropertyOptions,
   type DatabaseViewConfig,
 } from "@shared/types";
+import {
+  databaseChoiceColors,
+  maxDatabaseColorRules,
+} from "@shared/utils/databaseColors";
 import { formatCsvValue } from "@shared/utils/DatabaseCsvHelper";
 import {
   DatabasePropertyHelper,
@@ -20,6 +26,7 @@ import type { Context } from "@server/types";
 import { loadCsvLookups, loadRowsContext } from "../api/database";
 import { loadDatabase } from "../helpers/databaseAccess";
 import {
+  conditionSchema,
   filterOperatorSchema,
   filtersSchema,
   findProperty,
@@ -146,6 +153,29 @@ function fromFilters(
 }
 
 /**
+ * Presents ids of groups of rows by the names of the choices they stand for.
+ * The group of rows without a value keeps its id "none", and ids that are not
+ * choices, such as those of people, are kept as they are.
+ *
+ * @param ids the ids of the groups.
+ * @param properties the properties of the database, by id.
+ * @param propertyId the property the rows are grouped by.
+ * @returns the names of the groups, undefined when no ids are given.
+ */
+function fromGroupIds(
+  ids: string[] | undefined,
+  properties: Properties,
+  propertyId: string | undefined
+) {
+  const choices = propertyId
+    ? (properties.get(propertyId)?.options?.choices ?? [])
+    : [];
+  return ids?.map(
+    (id) => choices.find((choice) => choice.id === id)?.name ?? id
+  );
+}
+
+/**
  * Presents the configuration of a view with the names of properties.
  *
  * @param config the stored configuration.
@@ -194,11 +224,59 @@ function fromViewConfig(config: DatabaseViewConfig, properties: Properties) {
       tableProperties: config.timeline.tablePropertyIds?.map((id) =>
         nameOf(properties, id)
       ),
+      hiddenSections: fromGroupIds(
+        config.timeline.hiddenSectionIds,
+        properties,
+        config.timeline.sectionPropertyId
+      ),
+      sectionOrder: fromGroupIds(
+        config.timeline.sectionOrder,
+        properties,
+        config.timeline.sectionPropertyId
+      ),
     },
-    gallery: config.gallery,
+    board: config.board && {
+      hiddenGroups: fromGroupIds(
+        config.board.hiddenGroupIds,
+        properties,
+        config.groupByPropertyId
+      ),
+      hideEmptyGroups: config.board.hideEmptyGroups,
+      collapsedGroups: fromGroupIds(
+        config.board.collapsedGroupIds,
+        properties,
+        config.groupByPropertyId
+      ),
+      subGroupBy: nameOf(properties, config.board.subGroupPropertyId),
+      collapsedSubGroups: fromGroupIds(
+        config.board.collapsedSubGroupIds,
+        properties,
+        config.board.subGroupPropertyId
+      ),
+    },
+    gallery: config.gallery && {
+      preview: config.gallery.preview,
+      previewProperty: nameOf(properties, config.gallery.previewPropertyId),
+      cardSize: config.gallery.cardSize,
+    },
     calendar: config.calendar,
+    colorRules: config.colorRules?.map((rule) => ({
+      filter: fromFilters([rule.filter], properties)[0],
+      color: rule.color,
+    })),
+    linked: config.linked,
+    defaultRowTemplateId: config.defaultRowTemplateId,
   };
 }
+
+/**
+ * Groups of rows of a tool call, by the names of the choices they stand for.
+ * "none" stands for the rows without a value.
+ */
+const groupNames = z
+  .array(z.string().max(200))
+  .max(DatabaseValidation.maxChoices + 1)
+  .optional();
 
 /** The settings of a view, as tools take them. */
 export const viewConfigFields = {
@@ -251,9 +329,11 @@ export const viewConfigFields = {
   timeline: z
     .object({
       zoom: z
-        .enum(["day", "week", "biweek", "month", "quarter", "year"])
+        .enum(["hours", "day", "week", "biweek", "month", "quarter", "year"])
         .optional()
-        .describe('The period in sight. "day" is kept for older views.'),
+        .describe(
+          'The period in sight, "hours" shows the hours of a day. "day" is kept for older views.'
+        ),
       showTable: z
         .boolean()
         .optional()
@@ -278,12 +358,51 @@ export const viewConfigFields = {
         .describe(
           "The properties shown as columns of the table beside the bars, in order. The title is always shown."
         ),
+      hiddenSections: groupNames.describe(
+        "The sections that are hidden. Replaces the current list."
+      ),
+      sectionOrder: groupNames.describe(
+        "The order of the sections. Sections that are left out follow in the order of the choices."
+      ),
     })
     .optional()
     .describe("Settings of a timeline view."),
+  board: z
+    .object({
+      hiddenGroups: groupNames.describe(
+        "The columns that are hidden. Replaces the current list."
+      ),
+      hideEmptyGroups: z
+        .boolean()
+        .optional()
+        .describe("Whether columns without rows are hidden."),
+      collapsedGroups: groupNames.describe(
+        "The columns that are collapsed. Replaces the current list."
+      ),
+      subGroupBy: propertyRef
+        .nullable()
+        .optional()
+        .describe(
+          "A select or status property, other than groupBy, that splits the board into rows of columns. null removes it."
+        ),
+      collapsedSubGroups: groupNames.describe(
+        "The sub groups that are collapsed. Replaces the current list."
+      ),
+    })
+    .optional()
+    .describe("Settings of a board view."),
   gallery: z
     .object({
-      preview: z.enum(["content", "none"]).optional(),
+      preview: z
+        .enum(["content", "files", "none"])
+        .optional()
+        .describe(
+          'What a card shows: the start of the content, the first image of previewProperty with "files", or nothing.'
+        ),
+      previewProperty: propertyRef
+        .nullable()
+        .optional()
+        .describe("The file property whose first image a card shows."),
       cardSize: z.enum(["small", "medium", "large"]).optional(),
     })
     .optional()
@@ -292,11 +411,97 @@ export const viewConfigFields = {
     .object({ mode: z.enum(["month", "week"]).optional() })
     .optional()
     .describe("Settings of a calendar view."),
+  colorRules: z
+    .array(
+      z.object({
+        filter: conditionSchema,
+        color: z
+          .string()
+          .describe(
+            `One of the colors of choices: ${databaseChoiceColors.join(", ")}.`
+          ),
+      })
+    )
+    .max(maxDatabaseColorRules)
+    .optional()
+    .describe(
+      "Rules that color rows. A row takes the color of the first rule whose condition it matches. Replaces the current rules."
+    ),
+  linked: z
+    .boolean()
+    .optional()
+    .describe(
+      "Whether the view belongs to an embed in a document. A linked view is not shown among the tabs of the database."
+    ),
+  defaultRowTemplateId: z
+    .string()
+    .nullable()
+    .optional()
+    .describe(
+      'The id of the row template new rows of the view start from. null starts them from an empty page, "" uses the default template of the database again.'
+    ),
 };
 
 const viewConfigSchema = z.object(viewConfigFields);
 
 type ViewConfigInput = z.infer<typeof viewConfigSchema>;
+
+/**
+ * Converts groups of rows of a tool call, named by their choices, to the ids
+ * they are stored by. "none" and ids, such as those of people, are kept.
+ *
+ * @param properties the properties of the database.
+ * @param propertyId the property the rows are grouped by.
+ * @param names the names of the choices, or ids.
+ * @returns the ids of the groups.
+ * @throws ValidationError if a name is not a choice of the property.
+ */
+function toGroupIds(
+  properties: DatabaseProperty[],
+  propertyId: string | undefined,
+  names: string[]
+): string[] {
+  const property = properties.find((item) => item.id === propertyId);
+  return names.map((name) => {
+    const label = name.trim();
+    const key = label.toLowerCase();
+    if (
+      name === DatabaseNoValueGroupId ||
+      DatabasePropertyHelper.isUUID(name)
+    ) {
+      return name;
+    }
+    const choice = property?.options?.choices?.find(
+      (item) => item.name.trim().toLowerCase() === key
+    );
+    if (!choice) {
+      throw ValidationError(
+        property
+          ? `Property "${property.name}" has no choice "${label}"`
+          : `"${label}" cannot be found without a property to group by`
+      );
+    }
+    return choice.id;
+  });
+}
+
+/**
+ * Converts a single condition of a tool call to the condition that is stored.
+ *
+ * @param properties the properties of the database.
+ * @param input the condition as the tool received it.
+ * @returns the condition by property id or document field.
+ */
+function toFilter(
+  properties: DatabaseProperty[],
+  input: z.infer<typeof conditionSchema>
+): DatabaseFilter {
+  const [item] = toFilters(properties, [input]);
+  if (DatabasePropertyHelper.isFilterGroup(item)) {
+    throw ValidationError("A color rule takes a single condition");
+  }
+  return item;
+}
 
 /**
  * Converts the view settings of a tool call, which name properties, to the
@@ -359,8 +564,18 @@ export function toViewConfig(
     config.openIn = input.openIn;
   }
   if (input.timeline) {
-    const { dependencyProperty, sectionProperty, tableProperties, ...rest } =
-      input.timeline;
+    const {
+      dependencyProperty,
+      sectionProperty,
+      tableProperties,
+      hiddenSections,
+      sectionOrder,
+      ...rest
+    } = input.timeline;
+    const sectionPropertyId = optionalId(
+      sectionProperty,
+      config.timeline?.sectionPropertyId
+    );
     config.timeline = {
       ...config.timeline,
       ...Object.fromEntries(
@@ -373,17 +588,92 @@ export function toViewConfig(
         dependencyProperty,
         config.timeline?.dependencyPropertyId
       ),
-      sectionPropertyId: optionalId(
-        sectionProperty,
-        config.timeline?.sectionPropertyId
-      ),
+      sectionPropertyId,
+      hiddenSectionIds: hiddenSections
+        ? toGroupIds(properties, sectionPropertyId, hiddenSections)
+        : config.timeline?.hiddenSectionIds,
+      sectionOrder: sectionOrder
+        ? toGroupIds(properties, sectionPropertyId, sectionOrder)
+        : config.timeline?.sectionOrder,
+    };
+  }
+  if (input.board) {
+    const {
+      hiddenGroups,
+      collapsedGroups,
+      subGroupBy,
+      collapsedSubGroups,
+      hideEmptyGroups,
+    } = input.board;
+    const groupById = config.groupByPropertyId;
+    const subGroupPropertyId = optionalId(
+      subGroupBy,
+      config.board?.subGroupPropertyId
+    );
+    if (subGroupBy) {
+      const subGroup = findProperty(properties, subGroupBy);
+      if (!DatabasePropertyHelper.isSingleChoice(subGroup.type)) {
+        throw ValidationError(
+          `subGroupBy: "${subGroup.name}" is not a select or status property`
+        );
+      }
+      if (subGroup.id === groupById) {
+        throw ValidationError("subGroupBy must differ from groupBy");
+      }
+    }
+    config.board = {
+      ...config.board,
+      ...(hideEmptyGroups !== undefined && { hideEmptyGroups }),
+      hiddenGroupIds: hiddenGroups
+        ? toGroupIds(properties, groupById, hiddenGroups)
+        : config.board?.hiddenGroupIds,
+      collapsedGroupIds: collapsedGroups
+        ? toGroupIds(properties, groupById, collapsedGroups)
+        : config.board?.collapsedGroupIds,
+      subGroupPropertyId,
+      collapsedSubGroupIds: collapsedSubGroups
+        ? toGroupIds(properties, subGroupPropertyId, collapsedSubGroups)
+        : config.board?.collapsedSubGroupIds,
     };
   }
   if (input.gallery) {
-    config.gallery = { ...config.gallery, ...input.gallery };
+    const { previewProperty, ...rest } = input.gallery;
+    const previewPropertyId = optionalId(
+      previewProperty,
+      config.gallery?.previewPropertyId
+    );
+    if (previewProperty) {
+      const preview = findProperty(properties, previewProperty);
+      if (preview.type !== DatabasePropertyType.File) {
+        throw ValidationError(
+          `previewProperty: "${preview.name}" is not a file property`
+        );
+      }
+    }
+    config.gallery = {
+      ...config.gallery,
+      ...Object.fromEntries(
+        Object.entries(rest).filter(([, value]) => value !== undefined)
+      ),
+      previewPropertyId,
+    };
   }
   if (input.calendar) {
     config.calendar = { ...config.calendar, ...input.calendar };
+  }
+  if (input.colorRules) {
+    config.colorRules = input.colorRules.map((rule) => ({
+      filter: toFilter(properties, rule.filter),
+      color: rule.color.trim().toLowerCase(),
+    }));
+  }
+  if (input.linked !== undefined) {
+    config.linked = input.linked;
+  }
+  if (input.defaultRowTemplateId === "") {
+    delete config.defaultRowTemplateId;
+  } else if (input.defaultRowTemplateId !== undefined) {
+    config.defaultRowTemplateId = input.defaultRowTemplateId;
   }
 
   // Removed settings must not be sent as keys without a value.
@@ -400,7 +690,8 @@ export type PresentedView = {
 };
 
 /**
- * Presents a view with its address and readable configuration.
+ * Presents a view with its address and readable configuration. A view that
+ * belongs to an embed in a document is marked as linked.
  *
  * @param user the acting user, whose team gives the address.
  * @param database the document of the database of the view.
@@ -418,6 +709,8 @@ export function presentView(
     id: view.id,
     name: view.name,
     type: view.type,
+    // A linked view belongs to an embed and is not among the tabs.
+    ...(view.config?.linked && { linked: true }),
     url: new URL(`${database.path}?view=${view.id}`, user.team.url).href,
     config: fromViewConfig(view.config ?? {}, properties),
   };
