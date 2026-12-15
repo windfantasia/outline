@@ -823,15 +823,30 @@ function useDatabaseHandlers() {
   const { database } = useStores();
   const connectedBefore = useRef(false);
 
+  const refreshDatabases = () => {
+    database.refreshDatabases().catch((err) => {
+      Logger.error("Failed to load databases again", toError(err));
+    });
+  };
+
   return (socket: SocketWithAuthentication) => {
     // Events are missed while the connection is lost.
     socket.on("authenticated", () => {
       if (connectedBefore.current) {
-        database.refreshDatabases().catch((err) => {
-          Logger.error("Failed to load databases again", toError(err));
-        });
+        refreshDatabases();
       }
       connectedBefore.current = true;
+    });
+
+    // Databases in the trash or archive are not listed, so one that returns,
+    // by itself or with its parent, may not be known yet.
+    socket.on("entities", (event: WebsocketEntitiesEvent) => {
+      if (
+        event.event === "documents.restore" ||
+        event.event === "documents.unarchive"
+      ) {
+        refreshDatabases();
+      }
     });
 
     socket.on("database_properties.create", (event: DatabaseProperty) => {
