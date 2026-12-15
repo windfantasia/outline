@@ -2186,6 +2186,7 @@
   "Any condition": "하나 이상의 조건",
   "+ Filter group": "+ 필터 묶음",
   "Properties": "속성",
+  "Paste the link of a database view": "데이터베이스 보기 링크를 붙여넣으세요",
   "{{ count }} more properties": "속성 {{ count }}개 더 보기",
   "{{ count }} more properties_plural": "속성 {{ count }}개 더 보기",
   "Hide {{ count }} empty properties": "빈 속성 {{ count }}개 숨기기",
