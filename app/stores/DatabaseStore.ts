@@ -17,6 +17,7 @@ import {
 } from "@shared/types";
 import type { JSONValue } from "@shared/types/prosemirror";
 import { client } from "~/utils/ApiClient";
+import Logger from "~/utils/Logger";
 import type Document from "~/models/Document";
 import type RootStore from "./RootStore";
 
@@ -136,6 +137,9 @@ export default class DatabaseStore {
    */
   @observable
   private settledCollections = new Set<string>();
+
+  /** The databases that discoverDatabase is loading. */
+  private discovering = new Set<string>();
 
   /**
    * The database each document is a row of, by document id. Null for a
@@ -354,6 +358,45 @@ export default class DatabaseStore {
     } finally {
       runInAction(() => this.settledCollections.add(key));
     }
+  }
+
+  /**
+   * Loads a database that is not known yet, such as one that someone else
+   * just created. Its document would otherwise be shown as an empty one.
+   *
+   * @param databaseId the id of the database document.
+   */
+  async discoverDatabase(databaseId: string) {
+    if (this.databases.has(databaseId) || this.discovering.has(databaseId)) {
+      return;
+    }
+    this.discovering.add(databaseId);
+    try {
+      const res = await client.post("/databases.info", { id: databaseId });
+      const { views: _views, properties: _properties, ...summary } = res.data;
+      runInAction(() => this.databases.set(databaseId, summary));
+    } catch (err) {
+      // The database may be gone already, or not be accessible to the user.
+      Logger.debug("store", "Could not load a new database", {
+        databaseId,
+        error: err,
+      });
+    } finally {
+      this.discovering.delete(databaseId);
+    }
+  }
+
+  /**
+   * Loads the databases again that were loaded by fetchDatabasesIfNeeded, as
+   * some may have been created while there was no connection to the server.
+   */
+  async refreshDatabases() {
+    const keys = this.databaseCollections.has("all")
+      ? ["all"]
+      : [...this.databaseCollections];
+    await Promise.all(
+      keys.map((key) => this.fetchDatabases(key === "all" ? undefined : key))
+    );
   }
 
   /**

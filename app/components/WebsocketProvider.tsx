@@ -3,7 +3,7 @@ import invariant from "invariant";
 import { find } from "es-toolkit/compat";
 import { action } from "mobx";
 import { observer } from "mobx-react";
-import { createContext, useEffect, useState } from "react";
+import { createContext, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Socket } from "socket.io-client";
 import { io } from "socket.io-client";
@@ -821,8 +821,19 @@ function useNotificationHandlers() {
 
 function useDatabaseHandlers() {
   const { database } = useStores();
+  const connectedBefore = useRef(false);
 
   return (socket: SocketWithAuthentication) => {
+    // Events are missed while the connection is lost.
+    socket.on("authenticated", () => {
+      if (connectedBefore.current) {
+        database.refreshDatabases().catch((err) => {
+          Logger.error("Failed to load databases again", toError(err));
+        });
+      }
+      connectedBefore.current = true;
+    });
+
     socket.on("database_properties.create", (event: DatabaseProperty) => {
       database.addProperty(event);
     });
@@ -840,6 +851,8 @@ function useDatabaseHandlers() {
 
     socket.on("database_views.create", (event: DatabaseView) => {
       database.addView(event);
+      // A database is created together with its first view.
+      void database.discoverDatabase(event.databaseId);
     });
 
     socket.on("database_views.update", (event: DatabaseView) => {
