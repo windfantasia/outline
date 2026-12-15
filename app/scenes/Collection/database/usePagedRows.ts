@@ -18,14 +18,15 @@ const pageSize = 100;
  *
  * @param databaseId the database to load rows of.
  * @param query the filters and sorts rows must match.
- * @returns the ids of the rows loaded in order, whether there are more rows
- * to load, a function to load the next page, and one to add a row that was
+ * @returns the ids of the rows loaded in order, whether the first page has
+ * arrived, whether there are more rows to load, a function to load the next page, and one to add a row that was
  * just created at the end.
  */
 export default function usePagedRows(databaseId: string, query: Query) {
   const { database } = useStores();
   const [rowIds, setRowIds] = useState<string[]>([]);
   const [hasMore, setHasMore] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const request = useRef(0);
   const key = JSON.stringify(query);
   // Results of formulas are calculated again when a formula changes.
@@ -69,6 +70,7 @@ export default function usePagedRows(databaseId: string, query: Query) {
         if (current === request.current) {
           setRowIds(res.ids);
           setHasMore(res.hasMore);
+          setLoaded(true);
         }
         return undefined;
       })
@@ -85,5 +87,5 @@ export default function usePagedRows(databaseId: string, query: Query) {
     []
   );
 
-  return { rowIds, hasMore, loadMore, addRow };
+  return { rowIds, loaded, hasMore, loadMore, addRow };
 }

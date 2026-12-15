@@ -128,6 +128,7 @@ const TableView = observer(function TableView_({
 
   const [rowIds, setRowIds] = useState<string[]>([]);
   const [hasMore, setHasMore] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [menuPropertyId, setMenuPropertyId] = useState<string>();
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
@@ -168,6 +169,7 @@ const TableView = observer(function TableView_({
         }
         setRowIds((ids) => (offset === 0 ? res.ids : [...ids, ...res.ids]));
         setHasMore(res.hasMore);
+        setLoaded(true);
       } catch (err) {
         showError(err);
       }
@@ -736,7 +738,9 @@ const TableView = observer(function TableView_({
         </DndContext>
       </Scroll>
 
-      {ids.length === 0 && <NoRows>{t("No rows match this view.")}</NoRows>}
+      {(allRows ? all.loaded : loaded) && ids.length === 0 && (
+        <NoRows>{t("No rows match this view.")}</NoRows>
+      )}
 
       <Footer>
         {can.createChildDocument && !groupBy && (

@@ -8,6 +8,7 @@ import {
   type DragEndEvent,
 } from "@dnd-kit/core";
 import { observer } from "mobx-react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import styled from "styled-components";
 import { s } from "@shared/styles";
@@ -34,6 +35,9 @@ const noValue = "none";
 
 const defaultColor = "#8a94a6";
 
+/** How many cards a column shows at first, and adds each time. */
+const cardsPerColumn = 50;
+
 /**
  * Displays rows as cards in a column for each choice of a select property.
  * Dragging a card to another column changes the value of that property.
@@ -57,6 +61,11 @@ const BoardView = observer(function BoardView_({
     { filters, filterOperator, sorts },
     !!groupBy
   );
+  // Drawing every card of a large database is slow, so columns show a part.
+  const [limits, setLimits] = useState<Record<string, number>>({});
+  // Cards that were just added or moved are shown wherever they are.
+  const [pinned, setPinned] = useState<ReadonlySet<string>>(new Set());
+  const pin = (id: string) => setPinned((ids) => new Set(ids).add(id));
   // A small distance before dragging starts keeps cards clickable.
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } })
@@ -96,6 +105,7 @@ const BoardView = observer(function BoardView_({
     if (!over || columnOf(documentId) === over.id) {
       return;
     }
+    pin(documentId);
     database
       .setValue(
         documentId,
@@ -110,6 +120,7 @@ const BoardView = observer(function BoardView_({
       const id = await database.createRow(databaseDocument.id, {
         values: columnId === noValue ? undefined : { [groupBy.id]: columnId },
       });
+      pin(id);
       addRow(id);
     } catch (err) {
       showError(err);
@@ -124,6 +135,11 @@ const BoardView = observer(function BoardView_({
             const ids = rowIds.filter(
               (id) => documents.get(id) && columnOf(id) === column.id
             );
+            const limit = limits[column.id] ?? cardsPerColumn;
+            const visible = ids.filter(
+              (id, index) => index < limit || pinned.has(id)
+            );
+            const hidden = ids.length - visible.length;
             return (
               <Column key={column.id} id={column.id}>
                 <ColumnHeader>
@@ -131,7 +147,7 @@ const BoardView = observer(function BoardView_({
                   {column.name}
                   <Count>{ids.length}</Count>
                 </ColumnHeader>
-                {ids.map((id) => (
+                {visible.map((id) => (
                   <Card
                     key={id}
                     id={id}
@@ -142,6 +158,19 @@ const BoardView = observer(function BoardView_({
                     properties={shown}
                   />
                 ))}
+                {hidden > 0 && (
+                  <TextButton
+                    type="button"
+                    onClick={() =>
+                      setLimits((current) => ({
+                        ...current,
+                        [column.id]: limit + cardsPerColumn,
+                      }))
+                    }
+                  >
+                    {t("{{ count }} more", { count: hidden })}
+                  </TextButton>
+                )}
                 {can.createChildDocument && (
                   <TextButton
                     type="button"

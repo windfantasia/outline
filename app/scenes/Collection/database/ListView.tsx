@@ -37,7 +37,7 @@ const ListView = observer(function ListView_({
   const { database, documents } = useStores();
   const can = usePolicy(databaseDocument);
   const { openRow } = useRowPeek();
-  const { rowIds, hasMore, loadMore, addRow } = usePagedRows(
+  const { rowIds, loaded, hasMore, loadMore, addRow } = usePagedRows(
     databaseDocument.id,
     {
       filters,
@@ -97,7 +97,7 @@ const ListView = observer(function ListView_({
           );
         })}
       </Lines>
-      {ids.length === 0 && !hasMore && (
+      {loaded && ids.length === 0 && !hasMore && (
         <Message>{t("No rows match this view.")}</Message>
       )}
       <Footer>
