@@ -15,7 +15,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { BackIcon, CloseIcon } from "outline-icons";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import styled from "styled-components";
 import { s } from "@shared/styles";
@@ -52,8 +52,16 @@ type Props = {
  */
 export function PropertyEditor({ property, onBack }: Props) {
   const { t } = useTranslation();
-  const { database, collections } = useStores();
+  const { database } = useStores();
   const options = property.options;
+  const relationTarget = DatabasePropertyHelper.relationTarget(property);
+  const isRelation = property.type === DatabasePropertyType.Relation;
+
+  useEffect(() => {
+    if (isRelation && !database.databases.has(relationTarget)) {
+      void database.fetchDatabases().catch(() => undefined);
+    }
+  }, [database, isRelation, relationTarget]);
   const choices = options.choices ?? [];
 
   const save = (next: DatabasePropertyOptions) =>
@@ -159,8 +167,9 @@ export function PropertyEditor({ property, onBack }: Props) {
           <Field>
             <Label>{t("Related to")}</Label>
             <Value>
-              {collections.get(DatabasePropertyHelper.relationTarget(property))
-                ?.name ?? t("Unknown")}
+              {database.databases.has(relationTarget)
+                ? database.databases.get(relationTarget)?.title || t("Untitled")
+                : t("Unknown")}
             </Value>
           </Field>
           <Switch
@@ -173,7 +182,7 @@ export function PropertyEditor({ property, onBack }: Props) {
 
       {property.type === DatabasePropertyType.Rollup && (
         <RollupFields
-          collectionId={property.collectionId}
+          databaseId={property.databaseId}
           value={rollupConfig}
           onChange={(next) =>
             void save({

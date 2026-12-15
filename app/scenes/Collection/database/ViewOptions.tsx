@@ -47,7 +47,7 @@ const none = "none";
 type Props = {
   /** The view the options are of. */
   view: DatabaseView;
-  /** The properties of the collection. */
+  /** The properties of the database. */
   properties: DatabaseProperty[];
   /** Whether the user may only look at the options. */
   readOnly: boolean;
@@ -315,7 +315,7 @@ export function ViewOptions({
         : viewProperties(properties, view.type, config.visiblePropertyIds);
     try {
       const res = await client.post("/databaseRows.export", {
-        collectionId: view.collectionId,
+        databaseId: view.databaseId,
         filters,
         filterOperator,
         sorts,
@@ -353,7 +353,7 @@ export function ViewOptions({
         title: t("Merge with CSV"),
         content: (
           <CsvImportDialog
-            collectionId={view.collectionId}
+            databaseId={view.databaseId}
             table={table}
             onImported={onImported}
           />

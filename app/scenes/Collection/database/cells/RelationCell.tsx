@@ -23,9 +23,9 @@ const searchDelay = 250;
 
 /**
  * Displays a relation value as chips of the related rows. Clicking a chip
- * opens the row, in the side panel for a row of the same collection and as
+ * opens the row, in the side panel for a row of the same database and as
  * its page for a row of another. Clicking the cell opens a popover with a
- * search input and the rows of the related collection to pick from.
+ * search input and the rows of the related database to pick from.
  */
 export const RelationCell = observer(function RelationCell_({
   property,
@@ -86,7 +86,7 @@ export const RelationCell = observer(function RelationCell_({
         return;
       }
       event.preventDefault();
-      if (available && related.collectionId === property.collectionId) {
+      if (available && targetId === property.databaseId) {
         openRow(related.id);
       } else if (embedded) {
         openInTop(related.path);

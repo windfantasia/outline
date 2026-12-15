@@ -6,7 +6,9 @@ import { DropdownMenu } from "~/components/Menu/DropdownMenu";
 import usePolicy from "~/hooks/usePolicy";
 import useStores from "~/hooks/useStores";
 import { newDocumentPath, newNestedDocumentPath } from "~/utils/routeHelpers";
-import { createInternalLinkAction } from "~/actions";
+import { createAction, createInternalLinkAction } from "~/actions";
+import history from "~/utils/history";
+import { toast } from "sonner";
 import { ActiveDocumentSection } from "~/actions/sections";
 import { useMenuAction } from "~/hooks/useMenuAction";
 import Tooltip from "~/components/Tooltip";
@@ -20,7 +22,8 @@ type Props = {
 function NewChildDocumentMenu({ document }: Props) {
   const { t } = useTranslation();
   const canCollection = usePolicy(document.collectionId);
-  const { collections } = useStores();
+  const { collections, database } = useStores();
+  const can = usePolicy(document);
 
   const collection = document.collectionId
     ? collections.get(document.collectionId)
@@ -61,8 +64,27 @@ function NewChildDocumentMenu({ document }: Props) {
         visible: true,
         to: newNestedDocumentPath(document.id),
       }),
+      createAction({
+        name: t("New database"),
+        section: ActiveDocumentSection,
+        visible: !!document.collectionId && !!can.createChildDocument,
+        perform: async () => {
+          try {
+            const created = await database.createDatabase({
+              collectionId: document.collectionId as string,
+              parentDocumentId: document.id,
+            });
+            history.push(created.url);
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : String(err));
+          }
+        },
+      }),
     ],
     [
+      t,
+      database,
+      can.createChildDocument,
       collectionName,
       canCollection.createDocument,
       document.id,

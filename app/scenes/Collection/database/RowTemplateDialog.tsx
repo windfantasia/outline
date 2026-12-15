@@ -24,8 +24,8 @@ import { showError } from "./common";
 import PropertyValue from "./PropertyValue";
 
 type Props = {
-  /** The collection the template is for. */
-  collectionId: string;
+  /** The database the template is for. */
+  databaseId: string;
   /** The template to edit, a new one is created when left out. */
   template?: DatabaseRowTemplate;
 };
@@ -45,12 +45,13 @@ const isTemplatable = (property: DatabaseProperty) =>
  * in the dialog and only stored with the template, never on a row.
  */
 export const RowTemplateDialog = observer(function RowTemplateDialog_({
-  collectionId,
+  databaseId,
   template,
 }: Props) {
   const { t } = useTranslation();
-  const { database, templates, dialogs } = useStores();
-  const properties = database.propertiesFor(collectionId).filter(isTemplatable);
+  const { database, documents, templates, dialogs } = useStores();
+  const collectionId = documents.get(databaseId)?.collectionId;
+  const properties = database.propertiesFor(databaseId).filter(isTemplatable);
   const [name, setName] = useState(template?.name ?? "");
   const [title, setTitle] = useState(template?.title ?? "");
   const [values, setValues] = useState<Record<string, JSONValue>>(() => {
@@ -111,7 +112,7 @@ export const RowTemplateDialog = observer(function RowTemplateDialog_({
           name: name.trim(),
         });
       } else {
-        await database.createRowTemplate(collectionId, {
+        await database.createRowTemplate(databaseId, {
           ...attrs,
           name: name.trim(),
         });

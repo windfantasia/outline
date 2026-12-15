@@ -31,7 +31,7 @@ const cardWidths = { small: 180, medium: 260, large: 320 };
  * a card to add a row.
  */
 const GalleryView = observer(function GalleryView_({
-  collection,
+  document: databaseDocument,
   view,
   properties,
   filters,
@@ -40,13 +40,16 @@ const GalleryView = observer(function GalleryView_({
 }: ViewProps) {
   const { t } = useTranslation();
   const { database, documents } = useStores();
-  const can = usePolicy(collection);
+  const can = usePolicy(databaseDocument);
   const { openRow } = useRowPeek();
-  const { rowIds, hasMore, loadMore, addRow } = usePagedRows(collection.id, {
-    filters,
-    filterOperator,
-    sorts,
-  });
+  const { rowIds, hasMore, loadMore, addRow } = usePagedRows(
+    databaseDocument.id,
+    {
+      filters,
+      filterOperator,
+      sorts,
+    }
+  );
 
   const width = cardWidths[view.config.gallery?.cardSize ?? "medium"];
   const preview = view.config.gallery?.preview !== "none";
@@ -73,7 +76,7 @@ const GalleryView = observer(function GalleryView_({
 
   const handleAdd = async () => {
     try {
-      addRow(await database.createRow(collection.id, {}));
+      addRow(await database.createRow(databaseDocument.id, {}));
     } catch (err) {
       showError(err);
     }
@@ -96,7 +99,7 @@ const GalleryView = observer(function GalleryView_({
             </Card>
           );
         })}
-        {can.createDocument && (
+        {can.createChildDocument && (
           <NewCard type="button" onClick={() => void handleAdd()}>
             {t("+ New")}
           </NewCard>

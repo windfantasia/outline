@@ -39,7 +39,7 @@ const defaultColor = "#8a94a6";
  * Dragging a card to another column changes the value of that property.
  */
 const BoardView = observer(function BoardView_({
-  collection,
+  document: databaseDocument,
   view,
   properties,
   filters,
@@ -48,12 +48,12 @@ const BoardView = observer(function BoardView_({
 }: ViewProps) {
   const { t } = useTranslation();
   const { database, documents, policies } = useStores();
-  const can = usePolicy(collection);
+  const can = usePolicy(databaseDocument);
   const isMobile = useMobile();
   const groupBy = boardGroupProperty(properties, view.config.groupByPropertyId);
 
   const { rowIds, truncated, addRow } = useAllRows(
-    collection.id,
+    databaseDocument.id,
     { filters, filterOperator, sorts },
     !!groupBy
   );
@@ -107,7 +107,7 @@ const BoardView = observer(function BoardView_({
 
   const handleAdd = async (columnId: string) => {
     try {
-      const id = await database.createRow(collection.id, {
+      const id = await database.createRow(databaseDocument.id, {
         values: columnId === noValue ? undefined : { [groupBy.id]: columnId },
       });
       addRow(id);
@@ -142,7 +142,7 @@ const BoardView = observer(function BoardView_({
                     properties={shown}
                   />
                 ))}
-                {can.createDocument && (
+                {can.createChildDocument && (
                   <TextButton
                     type="button"
                     onClick={() => handleAdd(column.id)}

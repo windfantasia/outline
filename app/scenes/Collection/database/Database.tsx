@@ -13,7 +13,7 @@ import {
   type DatabaseViewConfig,
 } from "@shared/types";
 import { DatabasePropertyHelper } from "@shared/utils/DatabasePropertyHelper";
-import type Collection from "~/models/Collection";
+import type Document from "~/models/Document";
 import useMobile from "~/hooks/useMobile";
 import usePolicy from "~/hooks/usePolicy";
 import useStores from "~/hooks/useStores";
@@ -47,8 +47,8 @@ import { ViewTabs } from "./ViewTabs";
 import { boardGroupProperty } from "./viewProperties";
 
 type Props = {
-  /** The collection to display as a database. */
-  collection: Collection;
+  /** The database document to display. */
+  document: Document;
   /** Whether the database is shown inside a document, without the app around it. */
   embedded?: boolean;
   /** The id of the view to show first, used when embedded. */
@@ -56,13 +56,14 @@ type Props = {
 };
 
 /**
- * Displays the documents of a collection as rows of a table, with a column
- * for each property defined on the collection. Values are edited in place.
+ * Displays the rows of a database document as a table or another layout, with
+ * a column for each property defined on the database. Values are edited in
+ * place.
  * The toolbar above holds the tabs of the views and the filter, sort and
  * layout options of the view that is shown.
  */
 const Database = observer(function Database_({
-  collection,
+  document: databaseDocument,
   embedded = false,
   viewId: initialViewId,
 }: Props) {
@@ -70,12 +71,12 @@ const Database = observer(function Database_({
   const { database, users, documents } = useStores();
   const history = useHistory();
   const location = useLocation();
-  const can = usePolicy(collection);
+  const can = usePolicy(databaseDocument);
   const isMobile = useMobile();
-  const collectionId = collection.id;
+  const databaseId = databaseDocument.id;
 
-  const properties = database.propertiesFor(collectionId);
-  const views = database.viewsFor(collectionId);
+  const properties = database.propertiesFor(databaseId);
+  const views = database.viewsFor(databaseId);
   const [selectedId, setSelectedId] = useState<string | undefined>(
     () =>
       initialViewId ??
@@ -115,12 +116,15 @@ const Database = observer(function Database_({
 
   useEffect(() => {
     void database
-      .fetchSchema(collectionId)
+      .fetchSchema(databaseId)
       .catch(showError)
       .finally(() => setLoaded(true));
-    void database.fetchRowTemplates(collectionId).catch(() => undefined);
+    void database.fetchRowTemplates(databaseId).catch(() => undefined);
+    void database
+      .fetchDatabases(databaseDocument.collectionId ?? undefined)
+      .catch(() => undefined);
     void users.fetchPage({ limit: 100 }).catch(() => undefined);
-  }, [database, users, collectionId]);
+  }, [database, users, databaseId, databaseDocument.collectionId]);
 
   const openRow = useCallback(
     (id: string, rowIds?: string[]) => {
@@ -229,7 +233,7 @@ const Database = observer(function Database_({
 
   const handleNew = async (rowTemplateId?: string | null) => {
     try {
-      await database.createRow(collectionId, {
+      await database.createRow(databaseId, {
         values: newRowValues(),
         rowTemplateId,
       });
@@ -246,17 +250,15 @@ const Database = observer(function Database_({
   if (properties.length === 0) {
     return (
       <EmptyState>
-        <p>
-          {t(
-            "Add a property to use the documents in this collection as rows of a database."
-          )}
-        </p>
+        <p>{t("Add a property to use the pages in this database as rows.")}</p>
         {can.update ? (
-          <AddPropertyMenu collectionId={collectionId} properties={properties}>
+          <AddPropertyMenu databaseId={databaseId} properties={properties}>
             <TextButton type="button">+ {t("Property")}</TextButton>
           </AddPropertyMenu>
         ) : (
-          <p>{t("Only managers of the collection can add properties.")}</p>
+          <p>
+            {t("Only people who can edit this database can add properties.")}
+          </p>
         )}
       </EmptyState>
     );
@@ -270,7 +272,7 @@ const Database = observer(function Database_({
       <Wrapper $embedded={embedded}>
         <Toolbar>
           <ViewTabs
-            collectionId={collectionId}
+            databaseId={databaseId}
             views={views}
             activeId={view?.id}
             readOnly={!can.update}
@@ -339,9 +341,9 @@ const Database = observer(function Database_({
                 onImported={() => setRowsVersion((version) => version + 1)}
               />
             )}
-            {can.createDocument && (
+            {can.createChildDocument && (
               <NewRowMenu
-                collectionId={collectionId}
+                databaseId={databaseId}
                 canEdit={can.update}
                 onCreate={(rowTemplateId) => void handleNew(rowTemplateId)}
               />
@@ -363,7 +365,7 @@ const Database = observer(function Database_({
         {view && view.type === DatabaseViewType.Board && (
           <BoardView
             key={viewKey}
-            collection={collection}
+            document={databaseDocument}
             view={view}
             properties={properties}
             filters={completeFilters}
@@ -374,7 +376,7 @@ const Database = observer(function Database_({
         {view && view.type === DatabaseViewType.Calendar && (
           <CalendarView
             key={viewKey}
-            collection={collection}
+            document={databaseDocument}
             view={view}
             properties={properties}
             filters={completeFilters}
@@ -385,7 +387,7 @@ const Database = observer(function Database_({
         {view && view.type === DatabaseViewType.Timeline && (
           <TimelineView
             key={viewKey}
-            collection={collection}
+            document={databaseDocument}
             view={view}
             properties={properties}
             filters={completeFilters}
@@ -396,7 +398,7 @@ const Database = observer(function Database_({
         {view && view.type === DatabaseViewType.List && (
           <ListView
             key={viewKey}
-            collection={collection}
+            document={databaseDocument}
             view={view}
             properties={properties}
             filters={completeFilters}
@@ -407,7 +409,7 @@ const Database = observer(function Database_({
         {view && view.type === DatabaseViewType.Gallery && (
           <GalleryView
             key={viewKey}
-            collection={collection}
+            document={databaseDocument}
             view={view}
             properties={properties}
             filters={completeFilters}
@@ -418,7 +420,7 @@ const Database = observer(function Database_({
         {isTable && (
           <TableView
             key={viewKey}
-            collection={collection}
+            document={databaseDocument}
             view={view}
             properties={properties}
             filters={completeFilters}

@@ -19,10 +19,10 @@ const pageSize = 100;
 export const maxRows = 1000;
 
 /**
- * Loads all the rows of a collection that match a query, a page at a time,
+ * Loads all the rows of a database that match a query, a page at a time,
  * for the views that lay rows out by a value instead of listing them.
  *
- * @param collectionId the collection to load rows of.
+ * @param databaseId the database to load rows of.
  * @param query the filters, sorts and period rows must match.
  * @param enabled whether to load, false while the view is not ready.
  * @returns the ids of the rows in order, whether the limit was reached, a
@@ -30,7 +30,7 @@ export const maxRows = 1000;
  * deleted, and one to load the rows again.
  */
 export default function useAllRows(
-  collectionId: string,
+  databaseId: string,
   query: Query,
   enabled = true
 ) {
@@ -43,8 +43,8 @@ export default function useAllRows(
   // Results of formulas are calculated again when a formula changes.
   const formulaRevision = database.formulaRevision;
   // Rows are loaded again when documents are added to or removed from the
-  // collection, also by someone else.
-  const structure = useStructureKey(collectionId);
+  // database, also by someone else.
+  const structure = useStructureKey(databaseId);
 
   useEffect(() => {
     if (!enabled) {
@@ -57,7 +57,7 @@ export default function useAllRows(
       let hasMore = true;
       try {
         while (hasMore && ids.length < maxRows) {
-          const res = await database.fetchRows(collectionId, {
+          const res = await database.fetchRows(databaseId, {
             ...(JSON.parse(key) as Query),
             offset: ids.length,
             limit: pageSize,
@@ -77,15 +77,7 @@ export default function useAllRows(
     }
 
     void load();
-  }, [
-    database,
-    collectionId,
-    key,
-    enabled,
-    version,
-    formulaRevision,
-    structure,
-  ]);
+  }, [database, databaseId, key, enabled, version, formulaRevision, structure]);
 
   const addRow = useCallback(
     (id: string) => setRowIds((ids) => (ids.includes(id) ? ids : [...ids, id])),

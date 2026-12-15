@@ -7,14 +7,12 @@ import { toast } from "sonner";
 import Icon from "@shared/components/Icon";
 import { EmbedDescriptor } from "@shared/editor/embeds";
 import type { MenuItem } from "@shared/editor/types";
-import { DatabasePropertyType, DatabaseViewType } from "@shared/types";
+import { DatabaseViewType } from "@shared/types";
 import { ProsemirrorHelper } from "@shared/utils/ProsemirrorHelper";
 import { TextHelper } from "@shared/utils/TextHelper";
 import useCurrentUser from "~/hooks/useCurrentUser";
 import usePolicy from "~/hooks/usePolicy";
 import useStores from "~/hooks/useStores";
-import { CollectionTab } from "~/scenes/Collection/components/Navigation";
-import { collectionPath } from "~/utils/routeHelpers";
 import getMenuItems from "../menus/block";
 import { useEditor } from "./EditorContext";
 import type { Props as SuggestionsMenuProps } from "./SuggestionsMenu";
@@ -117,22 +115,19 @@ function useTemplateMenuItem(isActive: boolean): MenuItem | undefined {
 /**
  * Hook that returns menu items that show a view of a database in the document.
  * One asks for the link of a view and embeds it, as the database view embed
- * does. The others, one per layout such as a calendar, add a view of that
- * layout to the collection of the document and embed it. They only appear when
- * searched for.
+ * does. The others, one per layout such as a calendar, create a database of
+ * that layout below the document and embed its first view. They only appear
+ * when searched for.
  *
  * @param embeds the embeds that are available in the editor.
  */
 function useDatabaseViewMenuItems(embeds: EmbedDescriptor[]): MenuItem[] {
   const { t } = useTranslation();
-  const { documents, collections, database } = useStores();
+  const { documents, database } = useStores();
   const editor = useEditor();
   const documentId = editor.props.id;
   const document = documentId ? documents.get(documentId) : undefined;
-  const collection = document?.collectionId
-    ? collections.get(document.collectionId)
-    : undefined;
-  const can = usePolicy(collection);
+  const can = usePolicy(document);
 
   return useMemo(() => {
     const embed = embeds.find((item) => item.id === "database-view");
@@ -152,29 +147,25 @@ function useDatabaseViewMenuItems(embeds: EmbedDescriptor[]): MenuItem[] {
       ) as unknown as MenuItem,
     ];
 
-    if (!collection || !can.update) {
+    if (!document?.collectionId || !can.createChildDocument) {
       return items;
     }
 
+    const collectionId = document.collectionId;
     const insert = async (type: DatabaseViewType, name: string) => {
       try {
-        const needsDate =
-          type === DatabaseViewType.Calendar ||
-          type === DatabaseViewType.Timeline;
-        if (needsDate) {
-          await database.fetchSchema(collection.id);
-          const hasDate = database
-            .propertiesFor(collection.id)
-            .some((property) => property.type === DatabasePropertyType.Date);
-          if (!hasDate) {
-            await database.createProperty(collection.id, {
-              name: t("Date"),
-              type: DatabasePropertyType.Date,
-            });
-          }
+        const created = await database.createDatabase({
+          collectionId,
+          parentDocumentId: document.id,
+          viewType: type,
+          viewName: name,
+          datePropertyName: t("Date"),
+        });
+        const view = created.views[0];
+        if (!view) {
+          return;
         }
-        const view = await database.createView(collection.id, { name, type });
-        const href = `${window.location.origin}${collectionPath(collection, CollectionTab.Database)}?view=${encodeURIComponent(view.id)}`;
+        const href = `${window.location.origin}${created.url}?view=${encodeURIComponent(view.id)}`;
         editor.commands.embed({ href });
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));
@@ -183,23 +174,39 @@ function useDatabaseViewMenuItems(embeds: EmbedDescriptor[]): MenuItem[] {
 
     const layouts = [
       {
+        type: DatabaseViewType.Table,
+        name: t("Table"),
+        title: t("Table database"),
+        keywords: "table database 데이터베이스 표",
+      },
+      {
+        type: DatabaseViewType.Board,
+        name: t("Board"),
+        title: t("Board"),
+        keywords: "board kanban 보드 칸반",
+      },
+      {
         type: DatabaseViewType.Calendar,
+        name: t("Calendar"),
         title: t("Calendar"),
         keywords: "calendar month week 달력 캘린더 일정",
         icon: <CalendarIcon />,
       },
       {
         type: DatabaseViewType.Timeline,
+        name: t("Timeline"),
         title: t("Timeline"),
         keywords: "timeline gantt 타임라인 간트",
       },
       {
-        type: DatabaseViewType.Board,
-        title: t("Board"),
-        keywords: "board kanban 보드 칸반",
+        type: DatabaseViewType.List,
+        name: t("List"),
+        title: t("List"),
+        keywords: "list 리스트 목록",
       },
       {
         type: DatabaseViewType.Gallery,
+        name: t("Gallery"),
         title: t("Gallery"),
         keywords: "gallery cards 갤러리 카드",
       },
@@ -212,11 +219,11 @@ function useDatabaseViewMenuItems(embeds: EmbedDescriptor[]): MenuItem[] {
         keywords: layout.keywords,
         icon: layout.icon ?? embed.icon,
         defaultHidden: true,
-        onClick: () => void insert(layout.type, layout.title),
+        onClick: () => void insert(layout.type, layout.name),
       });
     }
     return items;
-  }, [embeds, t, collection, can.update, database, editor]);
+  }, [embeds, t, document, can.createChildDocument, database, editor]);
 }
 
 type Props = Omit<SuggestionsMenuProps, "renderMenuItem" | "items"> &

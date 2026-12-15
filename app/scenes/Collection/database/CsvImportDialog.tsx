@@ -27,8 +27,8 @@ import {
 import { uniqueName } from "./propertyTypes";
 
 type Props = {
-  /** The collection the rows are added to. */
-  collectionId: string;
+  /** The database the rows are added to. */
+  databaseId: string;
   /** The parsed file, the header row first. */
   table: string[][];
   /** Called when rows have been added, to load the view again. */
@@ -66,7 +66,7 @@ const targetOf = (value: string): CsvTarget =>
  * are created first, then the rows are sent in batches.
  */
 export const CsvImportDialog = observer(function CsvImportDialog_({
-  collectionId,
+  databaseId,
   table,
   onImported,
 }: Props) {
@@ -75,14 +75,14 @@ export const CsvImportDialog = observer(function CsvImportDialog_({
   const headers = table[0] ?? [];
   const rows = dataRows(table);
   const [mapping, setMapping] = useState<CsvTarget[]>(() =>
-    guessMapping(headers, database.propertiesFor(collectionId))
+    guessMapping(headers, database.propertiesFor(databaseId))
   );
   const [progress, setProgress] = useState<{ done: number; total: number }>();
   const [error, setError] = useState<string>();
   const importing = progress !== undefined;
   const tooMany = rows.length > DatabaseValidation.maxImportRows;
 
-  const candidates = importableProperties(database.propertiesFor(collectionId));
+  const candidates = importableProperties(database.propertiesFor(databaseId));
   const options: Option[] = [
     { type: "item", label: t("Name"), value: titleValue },
     ...candidates.map((property): Option => ({
@@ -128,9 +128,9 @@ export const CsvImportDialog = observer(function CsvImportDialog_({
           continue;
         }
         const taken = database
-          .propertiesFor(collectionId)
+          .propertiesFor(databaseId)
           .map((property) => property.name);
-        const propertyId = await database.createProperty(collectionId, {
+        const propertyId = await database.createProperty(databaseId, {
           name: uniqueName(headers[index].trim() || t("Text"), taken),
           type: DatabasePropertyType.Text,
         });
@@ -144,12 +144,12 @@ export const CsvImportDialog = observer(function CsvImportDialog_({
       const first = buildRows(
         table,
         resolved,
-        database.propertiesFor(collectionId),
+        database.propertiesFor(databaseId),
         lookups()
       );
       for (const [propertyId, names] of Object.entries(first.newChoices)) {
         const property = database
-          .propertiesFor(collectionId)
+          .propertiesFor(databaseId)
           .find((item) => item.id === propertyId);
         if (!property) {
           continue;
@@ -174,14 +174,14 @@ export const CsvImportDialog = observer(function CsvImportDialog_({
       const { rows: converted } = buildRows(
         table,
         resolved,
-        database.propertiesFor(collectionId),
+        database.propertiesFor(databaseId),
         lookups()
       );
       const size = DatabaseValidation.maxImportBatch;
       for (let start = 0; start < converted.length; start += size) {
         const batch = converted.slice(start, start + size);
         await client.post("/databaseRows.import", {
-          collectionId,
+          databaseId,
           rows: batch,
         });
         added += batch.length;

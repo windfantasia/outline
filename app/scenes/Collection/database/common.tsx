@@ -2,16 +2,16 @@ import { toast } from "sonner";
 import styled from "styled-components";
 import { breakpoints, s } from "@shared/styles";
 import type { DatabaseFilterItem, DatabaseSort } from "@shared/types";
-import type Collection from "~/models/Collection";
+import type Document from "~/models/Document";
 import type { DatabaseProperty, DatabaseView } from "~/stores/DatabaseStore";
 
 /** What every kind of database view is given to display. */
 export type ViewProps = {
-  /** The collection the rows belong to. */
-  collection: Collection;
+  /** The database document the rows belong to. */
+  document: Document;
   /** The view being displayed. */
   view: DatabaseView;
-  /** The properties of the collection, in display order. */
+  /** The properties of the database, in display order. */
   properties: DatabaseProperty[];
   /** The filters of the view that are complete enough to apply. */
   filters: DatabaseFilterItem[];

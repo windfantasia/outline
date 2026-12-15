@@ -17,26 +17,41 @@ import {
 } from "@shared/types";
 import type { JSONValue } from "@shared/types/prosemirror";
 import { client } from "~/utils/ApiClient";
+import type Document from "~/models/Document";
 import type RootStore from "./RootStore";
 
-/** A property defined on a collection. */
+/** A property defined on a database. */
 export type DatabaseProperty = {
   id: string;
-  collectionId: string;
+  databaseId: string;
   name: string;
   type: DatabasePropertyType;
   options: DatabasePropertyOptions;
   index: string | null;
 };
 
-/** A saved view of a collection database. */
+/** A saved view of a database. */
 export type DatabaseView = {
   id: string;
-  collectionId: string;
+  databaseId: string;
   name: string;
   type: DatabaseViewType;
   config: DatabaseViewConfig;
   index: string | null;
+};
+
+/** A database, which is a document, as listed by the API. */
+export type DatabaseSummary = {
+  /** The id of the database, the same as the id of its document. */
+  id: string;
+  /** The collection the database document belongs to. */
+  collectionId: string;
+  /** The parent of the database document, if any. */
+  parentDocumentId: string | null;
+  title: string;
+  icon: string | null;
+  /** The path of the database document in the app. */
+  url: string;
 };
 
 /** The value a document holds for a property, as sent by the API. */
@@ -101,19 +116,33 @@ const byIndex = <T extends { index: string | null }>(a: T, b: T) =>
       : 0;
 
 /**
- * Holds the properties, views and property values of collection databases.
+ * Holds the databases, their properties, views and property values.
  * Values are written optimistically and reverted if the request fails.
  */
 export default class DatabaseStore {
-  /** Properties by collection id, in display order. */
+  /** Databases by id, which is the id of the database document. */
+  @observable
+  databases = new Map<string, DatabaseSummary>();
+
+  /** The collections whose databases were requested by fetchDatabasesIfNeeded. */
+  private databaseCollections = new Set<string>();
+
+  /**
+   * The database each document is a row of, by document id. Null for a
+   * document known not to be a row.
+   */
+  @observable.shallow
+  rowDatabases = new Map<string, string | null>();
+
+  /** Properties by database id, in display order. */
   @observable
   properties = new Map<string, DatabaseProperty[]>();
 
-  /** Views by collection id, in display order. */
+  /** Views by database id, in display order. */
   @observable
   views = new Map<string, DatabaseView[]>();
 
-  /** Row templates by collection id, in display order. */
+  /** Row templates by database id, in display order. */
   @observable
   rowTemplates = new Map<string, DatabaseRowTemplate[]>();
 
@@ -148,43 +177,77 @@ export default class DatabaseStore {
   }
 
   /**
-   * Returns the properties of a collection.
+   * Whether a document is a database document.
    *
-   * @param collectionId the collection to return properties of.
+   * @param documentId the id of the document.
+   * @returns true if the document is a loaded database.
+   */
+  isDatabase(documentId: string): boolean {
+    return this.databases.has(documentId);
+  }
+
+  /**
+   * Returns the database a document is a row of.
+   *
+   * @param documentId the id of the document.
+   * @returns the id of the database, or undefined if it is not known or the
+   * document is not a row.
+   */
+  databaseIdFor(documentId: string): string | undefined {
+    return this.rowDatabases.get(documentId) ?? undefined;
+  }
+
+  /**
+   * Returns the loaded rows of a database: its descendants whose nearest
+   * database ancestor is the database itself.
+   *
+   * @param databaseId the database.
+   * @returns the documents that are rows of the database.
+   */
+  rowDocumentsOf(databaseId: string): Document[] {
+    return this.rootStore.documents.all.filter(
+      (document) => this.nearestDatabaseId(document) === databaseId
+    );
+  }
+
+  /**
+   * Returns the properties of a database.
+   *
+   * @param databaseId the database to return properties of.
    * @returns the properties in display order, empty until they are fetched.
    */
-  propertiesFor(collectionId: string): DatabaseProperty[] {
-    return this.properties.get(collectionId) ?? [];
+  propertiesFor(databaseId: string): DatabaseProperty[] {
+    return this.properties.get(databaseId) ?? [];
   }
 
   /**
-   * Returns the views of a collection.
+   * Returns the views of a database.
    *
-   * @param collectionId the collection to return views of.
+   * @param databaseId the database to return views of.
    * @returns the views in display order, empty until they are fetched.
    */
-  viewsFor(collectionId: string): DatabaseView[] {
-    return this.views.get(collectionId) ?? [];
+  viewsFor(databaseId: string): DatabaseView[] {
+    return this.views.get(databaseId) ?? [];
   }
 
   /**
-   * Returns the row templates of a collection.
+   * Returns the row templates of a database.
    *
-   * @param collectionId the collection to return templates of.
+   * @param databaseId the database to return templates of.
    * @returns the templates in display order, empty until they are fetched.
    */
-  rowTemplatesFor(collectionId: string): DatabaseRowTemplate[] {
-    return this.rowTemplates.get(collectionId) ?? [];
+  rowTemplatesFor(databaseId: string): DatabaseRowTemplate[] {
+    return this.rowTemplates.get(databaseId) ?? [];
   }
 
   /**
-   * Returns the template new rows of a collection are created from.
+   * Returns the template new rows of a database are created from.
    *
-   * @param collectionId the collection.
+   * @param databaseId the database.
    * @returns the default template, or undefined if there is none.
    */
-  defaultRowTemplateFor(collectionId: string): DatabaseRowTemplate | undefined {
-    return this.rowTemplatesFor(collectionId).find((item) => item.isDefault);
+  defaultRowTemplateFor(databaseId: string): DatabaseRowTemplate | undefined {
+    return this.rowTemplatesFor(databaseId).find((item) => item.isDefault);
   }
 
   /**
@@ -241,33 +304,104 @@ export default class DatabaseStore {
   }
 
   /**
-   * Loads the properties of a collection, without its views.
+   * Loads the databases the user can read.
    *
-   * @param collectionId the collection to load.
+   * @param collectionId limits the databases to those in this collection.
+   * @returns the databases that were loaded.
    */
-  async fetchProperties(collectionId: string) {
+  async fetchDatabases(collectionId?: string): Promise<DatabaseSummary[]> {
+    const res = await client.post(
+      "/databases.list",
+      collectionId ? { collectionId } : {}
+    );
+    const items: DatabaseSummary[] = res.data;
+    runInAction(() => {
+      for (const item of items) {
+        this.databases.set(item.id, item);
+      }
+    });
+    return items;
+  }
+
+  /**
+   * Loads the databases of a collection unless that was done before.
+   *
+   * @param collectionId the collection to load the databases of.
+   */
+  async fetchDatabasesIfNeeded(collectionId: string) {
+    if (this.databaseCollections.has(collectionId)) {
+      return;
+    }
+    runInAction(() => this.databaseCollections.add(collectionId));
+    try {
+      await this.fetchDatabases(collectionId);
+    } catch (err) {
+      runInAction(() => this.databaseCollections.delete(collectionId));
+      throw err;
+    }
+  }
+
+  /**
+   * Creates a database document in a collection, with its default view. The
+   * views and properties are added to the store.
+   *
+   * @param attrs the collection and parent to create the database in, and the
+   * title, icon and first view.
+   * @returns the created database with its views and properties.
+   */
+  async createDatabase(attrs: {
+    collectionId: string;
+    parentDocumentId?: string;
+    title?: string;
+    icon?: string;
+    viewType?: DatabaseViewType;
+    viewName?: string;
+    datePropertyName?: string;
+  }): Promise<
+    DatabaseSummary & {
+      documentId: string;
+      views: DatabaseView[];
+      properties: DatabaseProperty[];
+    }
+  > {
+    const res = await client.post("/databases.create", attrs);
+    const { views, properties, ...summary } = res.data;
+    runInAction(() => {
+      this.databases.set(summary.id, summary);
+      this.views.set(summary.id, [...views].sort(byIndex));
+      this.properties.set(summary.id, [...properties].sort(byIndex));
+    });
+    return res.data;
+  }
+
+  /**
+   * Loads the properties of a database, without its views.
+   *
+   * @param databaseId the database to load.
+   */
+  async fetchProperties(databaseId: string) {
     const res = await client.post("/databaseProperties.list", {
-      collectionId,
+      databaseId,
     });
     runInAction(() => {
-      this.properties.set(collectionId, res.data);
+      this.properties.set(databaseId, res.data);
     });
   }
 
   /**
-   * Searches the rows of a collection by title, to pick the target of a
+   * Searches the rows of a database by title, to pick the target of a
    * relation. The rows are remembered as related documents.
    *
-   * @param collectionId the collection to search.
+   * @param databaseId the database to search.
    * @param text the text the title contains, any row when empty.
    * @returns the rows that were found.
    */
   async searchRows(
-    collectionId: string,
+    databaseId: string,
     text: string
   ): Promise<DatabaseRelatedDocument[]> {
     const title = text.trim();
-    const { ids } = await this.fetchRows(collectionId, {
+    const { ids } = await this.fetchRows(databaseId, {
       filters: title
         ? [
             {
@@ -289,7 +423,7 @@ export default class DatabaseStore {
             title: document.title,
             icon: document.icon,
             color: document.color,
-            collectionId,
+            collectionId: document.collectionId ?? "",
             path: document.path,
           };
           this.related.set(item.id, item);
@@ -301,51 +435,51 @@ export default class DatabaseStore {
   }
 
   /**
-   * Loads the properties and views of a collection.
+   * Loads the properties and views of a database.
    *
-   * @param collectionId the collection to load.
+   * @param databaseId the database to load.
    */
-  async fetchSchema(collectionId: string) {
+  async fetchSchema(databaseId: string) {
     const [properties, views] = await Promise.all([
-      client.post("/databaseProperties.list", { collectionId }),
-      client.post("/databaseViews.list", { collectionId }),
+      client.post("/databaseProperties.list", { databaseId }),
+      client.post("/databaseViews.list", { databaseId }),
     ]);
     runInAction(() => {
-      this.properties.set(collectionId, properties.data);
-      this.views.set(collectionId, views.data);
+      this.properties.set(databaseId, properties.data);
+      this.views.set(databaseId, views.data);
     });
   }
 
   /**
-   * Loads the row templates of a collection.
+   * Loads the row templates of a database.
    *
-   * @param collectionId the collection to load.
+   * @param databaseId the database to load.
    */
-  async fetchRowTemplates(collectionId: string) {
+  async fetchRowTemplates(databaseId: string) {
     const res = await client.post("/databaseRowTemplates.list", {
-      collectionId,
+      databaseId,
     });
     runInAction(() => {
-      this.rowTemplates.set(collectionId, res.data);
+      this.rowTemplates.set(databaseId, res.data);
     });
   }
 
   /**
    * Creates a row template.
    *
-   * @param collectionId the collection the template is for.
+   * @param databaseId the database the template is for.
    * @param attrs the attributes of the template.
    * @returns the created template.
    */
   async createRowTemplate(
-    collectionId: string,
+    databaseId: string,
     attrs: RowTemplateAttrs & { name: string; isDefault?: boolean }
   ): Promise<DatabaseRowTemplate> {
     const res = await client.post("/databaseRowTemplates.create", {
-      collectionId,
+      databaseId,
       ...attrs,
     });
-    await this.fetchRowTemplates(collectionId);
+    await this.fetchRowTemplates(databaseId);
     return res.data;
   }
 
@@ -366,7 +500,7 @@ export default class DatabaseStore {
       id: template.id,
       ...attrs,
     });
-    await this.fetchRowTemplates(template.collectionId);
+    await this.fetchRowTemplates(template.databaseId);
     return res.data;
   }
 
@@ -379,8 +513,8 @@ export default class DatabaseStore {
     await client.post("/databaseRowTemplates.delete", { id: template.id });
     runInAction(() => {
       this.rowTemplates.set(
-        template.collectionId,
-        this.rowTemplatesFor(template.collectionId).filter(
+        template.databaseId,
+        this.rowTemplatesFor(template.databaseId).filter(
           (item) => item.id !== template.id
         )
       );
@@ -391,14 +525,14 @@ export default class DatabaseStore {
    * Loads a page of rows with their values. The documents are added to the
    * documents store.
    *
-   * @param collectionId the collection to query.
+   * @param databaseId the database to query.
    * @param query the filters, sorts and pagination to apply.
    * @returns the ids of the documents in order, and whether more rows exist.
    */
-  async fetchRows(collectionId: string, query: RowsQuery = {}) {
+  async fetchRows(databaseId: string, query: RowsQuery = {}) {
     const limit = query.limit ?? 100;
     const res = await client.post("/databaseRows.query", {
-      collectionId,
+      databaseId,
       ...query,
       limit,
     });
@@ -421,14 +555,14 @@ export default class DatabaseStore {
   /**
    * Computes calculations over the rows that match some filters.
    *
-   * @param collectionId the collection to query.
+   * @param databaseId the database to query.
    * @param query the filters the rows must match and the calculation of each
    * column, keyed by property id or "title".
    * @returns the result of each calculation, and whether too many rows matched
    * for all of them to be included.
    */
   async calculate(
-    collectionId: string,
+    databaseId: string,
     query: {
       filters?: DatabaseFilterItem[];
       filterOperator?: "and" | "or";
@@ -436,7 +570,7 @@ export default class DatabaseStore {
     }
   ) {
     const res = await client.post("/databaseRows.calculate", {
-      collectionId,
+      databaseId,
       ...query,
     });
     return {
@@ -453,22 +587,23 @@ export default class DatabaseStore {
   async fetchValues(documentId: string) {
     const res = await client.post("/documentProperties.list", { documentId });
     runInAction(() => {
+      this.rowDatabases.set(documentId, res.databaseId ?? null);
       this.addValues(res.data);
       this.addRelated(res.related);
     });
   }
 
   /**
-   * Creates a property on a collection. The first property also creates a
+   * Creates a property on a database. The first property also creates a
    * default view on the server, so the schema is loaded again.
    *
-   * @param collectionId the collection to add the property to.
+   * @param databaseId the database to add the property to.
    * @param attrs the name, type and options of the property. A two-way
-   * relation also names the paired property created in the other collection.
+   * relation also names the paired property created in the other database.
    * @returns the id of the created property.
    */
   async createProperty(
-    collectionId: string,
+    databaseId: string,
     attrs: {
       name: string;
       type: DatabasePropertyType;
@@ -477,13 +612,13 @@ export default class DatabaseStore {
     }
   ) {
     const res = await client.post("/databaseProperties.create", {
-      collectionId,
+      databaseId,
       ...attrs,
     });
-    await this.fetchSchema(collectionId);
+    await this.fetchSchema(databaseId);
     const pair: DatabaseProperty | undefined = res.relatedProperty;
-    // The other collection may not be loaded, it loads the pair with the rest.
-    if (pair && this.properties.has(pair.collectionId)) {
+    // The other database may not be loaded, it loads the pair with the rest.
+    if (pair && this.properties.has(pair.databaseId)) {
       this.addProperty(pair);
     }
     return res.data.id as string;
@@ -523,22 +658,22 @@ export default class DatabaseStore {
    */
   async deleteProperty(property: DatabaseProperty) {
     await client.post("/databaseProperties.delete", { id: property.id });
-    this.removeProperty(property.collectionId, property.id);
+    this.removeProperty(property.databaseId, property.id);
   }
 
   /**
-   * Creates a view on a collection.
+   * Creates a view on a database.
    *
-   * @param collectionId the collection to add the view to.
+   * @param databaseId the database to add the view to.
    * @param attrs the name, type and settings of the view.
    * @returns the created view.
    */
   async createView(
-    collectionId: string,
+    databaseId: string,
     attrs: { name: string; type: DatabaseViewType; config?: DatabaseViewConfig }
   ): Promise<DatabaseView> {
     const res = await client.post("/databaseViews.create", {
-      collectionId,
+      databaseId,
       ...attrs,
     });
     this.addView(res.data);
@@ -577,7 +712,7 @@ export default class DatabaseStore {
    */
   async deleteView(view: DatabaseView) {
     await client.post("/databaseViews.delete", { id: view.id });
-    this.removeView(view.collectionId, view.id);
+    this.removeView(view.databaseId, view.id);
   }
 
   /**
@@ -623,19 +758,19 @@ export default class DatabaseStore {
   }
 
   /**
-   * Creates a published document in a collection together with its values.
-   * The row starts from the default row template of the collection, unless
+   * Creates a published row in a database together with its values.
+   * The row starts from the default row template of the database, unless
    * another template is given, or null for an empty row.
    *
-   * @param collectionId the collection to add the row to.
+   * @param databaseId the database to add the row to.
    * @param attrs the title, values and row template of the row.
    * @returns the id of the created document.
    */
   async createRow(
-    collectionId: string,
+    databaseId: string,
     attrs: {
       title?: string;
-      /** The row to create the new row below, as a sub-item. */
+      /** The row to create the new row below, as a sub-item. The database document itself when unset. */
       parentDocumentId?: string;
       values?: Record<string, DatabasePropertyValue>;
       /** The row template to start from, null for none, the default if unset. */
@@ -644,11 +779,9 @@ export default class DatabaseStore {
   ): Promise<string> {
     const { rowTemplateId: given, ...rest } = attrs;
     const rowTemplateId =
-      given === undefined
-        ? this.defaultRowTemplateFor(collectionId)?.id
-        : given;
+      given === undefined ? this.defaultRowTemplateFor(databaseId)?.id : given;
     const res = await client.post("/databaseRows.create", {
-      collectionId,
+      databaseId,
       ...rest,
       ...(rowTemplateId ? { rowTemplateId } : {}),
     });
@@ -682,11 +815,11 @@ export default class DatabaseStore {
    */
   @action
   addProperty(property: DatabaseProperty) {
-    const others = this.propertiesFor(property.collectionId).filter(
+    const others = this.propertiesFor(property.databaseId).filter(
       (p) => p.id !== property.id
     );
     this.properties.set(
-      property.collectionId,
+      property.databaseId,
       [...others, property].sort(byIndex)
     );
   }
@@ -694,14 +827,14 @@ export default class DatabaseStore {
   /**
    * Removes a property and nothing else, values are left to be collected.
    *
-   * @param collectionId the collection of the property.
+   * @param databaseId the database of the property.
    * @param propertyId the property to remove.
    */
   @action
-  removeProperty(collectionId: string, propertyId: string) {
+  removeProperty(databaseId: string, propertyId: string) {
     this.properties.set(
-      collectionId,
-      this.propertiesFor(collectionId).filter((p) => p.id !== propertyId)
+      databaseId,
+      this.propertiesFor(databaseId).filter((p) => p.id !== propertyId)
     );
   }
 
@@ -712,23 +845,23 @@ export default class DatabaseStore {
    */
   @action
   addView(view: DatabaseView) {
-    const others = this.viewsFor(view.collectionId).filter(
+    const others = this.viewsFor(view.databaseId).filter(
       (v) => v.id !== view.id
     );
-    this.views.set(view.collectionId, [...others, view].sort(byIndex));
+    this.views.set(view.databaseId, [...others, view].sort(byIndex));
   }
 
   /**
    * Removes a view.
    *
-   * @param collectionId the collection of the view.
+   * @param databaseId the database of the view.
    * @param viewId the view to remove.
    */
   @action
-  removeView(collectionId: string, viewId: string) {
+  removeView(databaseId: string, viewId: string) {
     this.views.set(
-      collectionId,
-      this.viewsFor(collectionId).filter((v) => v.id !== viewId)
+      databaseId,
+      this.viewsFor(databaseId).filter((v) => v.id !== viewId)
     );
   }
 
@@ -765,6 +898,26 @@ export default class DatabaseStore {
         this.values.set(key, item.value);
       }
     }
+  }
+
+  /**
+   * Finds the database a document is a row of by walking up its loaded
+   * ancestors, which is the first database document that is met.
+   */
+  private nearestDatabaseId(document: Document): string | undefined {
+    const known = this.rowDatabases.get(document.id);
+    if (known !== undefined) {
+      return known ?? undefined;
+    }
+    let parentId = document.parentDocumentId;
+    // Bounded, so that a broken tree cannot loop forever.
+    for (let depth = 0; parentId && depth < 100; depth++) {
+      if (this.databases.has(parentId)) {
+        return parentId;
+      }
+      parentId = this.rootStore.documents.get(parentId)?.parentDocumentId;
+    }
+    return undefined;
   }
 
   @action

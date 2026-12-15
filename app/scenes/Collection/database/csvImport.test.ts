@@ -14,7 +14,7 @@ const property = (
   options: DatabaseProperty["options"] = {}
 ): DatabaseProperty => ({
   id,
-  collectionId: "c",
+  databaseId: "c",
   name,
   type,
   options,

@@ -22,9 +22,9 @@ import { RelationSetup } from "./RelationSetup";
 import { RollupSetup } from "./RollupSetup";
 
 type Props = {
-  /** The collection to add the property to. */
-  collectionId: string;
-  /** The properties the collection has, to find a free name. */
+  /** The database to add the property to. */
+  databaseId: string;
+  /** The properties the database has, to find a free name. */
   properties: DatabaseProperty[];
   /** The element that opens the menu. */
   children: ReactNode;
@@ -38,7 +38,7 @@ type Props = {
  * and rollups need to be set up first, which a dialog asks for.
  */
 export function AddPropertyMenu({
-  collectionId,
+  databaseId,
   properties,
   children,
   onCreated,
@@ -52,7 +52,7 @@ export function AddPropertyMenu({
       dialogs.openModal({
         title: propertyTypeLabels(t)[type],
         content: (
-          <RelationSetup collectionId={collectionId} onCreated={onCreated} />
+          <RelationSetup databaseId={databaseId} onCreated={onCreated} />
         ),
       });
       return;
@@ -60,14 +60,12 @@ export function AddPropertyMenu({
     if (type === DatabasePropertyType.Rollup) {
       dialogs.openModal({
         title: propertyTypeLabels(t)[type],
-        content: (
-          <RollupSetup collectionId={collectionId} onCreated={onCreated} />
-        ),
+        content: <RollupSetup databaseId={databaseId} onCreated={onCreated} />,
       });
       return;
     }
     try {
-      const id = await database.createProperty(collectionId, {
+      const id = await database.createProperty(databaseId, {
         name: uniqueName(
           propertyTypeLabels(t)[type],
           properties.map((property) => property.name)
@@ -78,7 +76,7 @@ export function AddPropertyMenu({
       onCreated?.(id);
       // A formula is worth nothing until it is written, so the editor opens.
       const created = database
-        .propertiesFor(collectionId)
+        .propertiesFor(databaseId)
         .find((property) => property.id === id);
       if (created && type === DatabasePropertyType.Formula) {
         dialogs.openModal({

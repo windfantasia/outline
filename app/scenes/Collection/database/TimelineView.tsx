@@ -71,7 +71,7 @@ const isDateValue = (value: unknown): value is DatabaseDateValue =>
  * Rows without a date are listed below.
  */
 const TimelineView = observer(function TimelineView_({
-  collection,
+  document: databaseDocument,
   view,
   properties,
   filters,
@@ -80,7 +80,7 @@ const TimelineView = observer(function TimelineView_({
 }: ViewProps) {
   const { t, i18n } = useTranslation();
   const { database, documents, policies } = useStores();
-  const can = usePolicy(collection);
+  const can = usePolicy(databaseDocument);
   const isMobile = useMobile();
   const theme = useTheme();
   const scroller = useRef<HTMLDivElement>(null);
@@ -123,7 +123,7 @@ const TimelineView = observer(function TimelineView_({
   );
 
   const { rowIds, truncated, addRow } = useAllRows(
-    collection.id,
+    databaseDocument.id,
     { filters, filterOperator, sorts },
     !!dateProperty
   );
@@ -160,7 +160,7 @@ const TimelineView = observer(function TimelineView_({
       ? (sectionProperty.options.choices ?? []).map((choice) => choice.id)
       : undefined,
     collapsed,
-    editable: can.createDocument,
+    editable: can.createChildDocument,
     hideEmpty: filters.length > 0,
   });
   const linesHeight = Math.max(lines.length, 1) * rowHeight;
@@ -467,7 +467,7 @@ const TimelineView = observer(function TimelineView_({
       if (sectionProperty && section !== null) {
         values[sectionProperty.id] = section;
       }
-      const id = await database.createRow(collection.id, { values });
+      const id = await database.createRow(databaseDocument.id, { values });
       addRow(id);
     } catch (err) {
       showError(err);

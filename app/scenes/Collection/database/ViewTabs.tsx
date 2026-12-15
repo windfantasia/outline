@@ -46,14 +46,13 @@ import {
 } from "~/components/primitives/components/Menu";
 import useStores from "~/hooks/useStores";
 import type { DatabaseView } from "~/stores/DatabaseStore";
-import { collectionPath } from "~/utils/routeHelpers";
-import { CollectionTab } from "../components/Navigation";
+import { documentPath } from "~/utils/routeHelpers";
 import { mobileQuery, showError } from "./common";
 import { useViewLayouts } from "./viewTypes";
 
 type Props = {
-  /** The id of the collection the views belong to. */
-  collectionId: string;
+  /** The id of the database the views belong to. */
+  databaseId: string;
   /** The views in display order. */
   views: DatabaseView[];
   /** The view that is shown. */
@@ -72,7 +71,7 @@ type Props = {
  * of a layout that is chosen. Tabs are dragged to put them in order.
  */
 export const ViewTabs = observer(function ViewTabs_({
-  collectionId,
+  databaseId,
   views,
   activeId,
   readOnly,
@@ -89,7 +88,7 @@ export const ViewTabs = observer(function ViewTabs_({
 
   const handleAdd = async (type: DatabaseViewType, name: string) => {
     try {
-      const created = await database.createView(collectionId, { name, type });
+      const created = await database.createView(databaseId, { name, type });
       onSelect(created.id);
     } catch (err) {
       showError(err);
@@ -135,7 +134,7 @@ export const ViewTabs = observer(function ViewTabs_({
             <ViewTab
               key={view.id}
               view={view}
-              collectionId={collectionId}
+              databaseId={databaseId}
               active={view.id === activeId}
               readOnly={readOnly}
               embedded={embedded}
@@ -176,7 +175,7 @@ export const ViewTabs = observer(function ViewTabs_({
 
 type ViewTabProps = {
   view: DatabaseView;
-  collectionId: string;
+  databaseId: string;
   active: boolean;
   readOnly: boolean;
   embedded?: boolean;
@@ -189,7 +188,7 @@ type ViewTabProps = {
 /** A tab that can be dragged, with the popover menu of the view. */
 function ViewTab({
   view,
-  collectionId,
+  databaseId,
   active,
   readOnly,
   embedded,
@@ -199,7 +198,7 @@ function ViewTab({
   onSelect,
 }: ViewTabProps) {
   const { t } = useTranslation();
-  const { database, dialogs, collections } = useStores();
+  const { database, dialogs, documents } = useStores();
   const manage = !readOnly && !embedded;
   const { attributes, listeners, setNodeRef, transform, transition } =
     useSortable({ id: view.id, disabled: !manage });
@@ -214,11 +213,11 @@ function ViewTab({
 
   const handleCopyLink = () => {
     onMenuOpenChange(false);
-    const collection = collections.get(collectionId);
-    if (!collection) {
+    const document = documents.get(databaseId);
+    if (!document) {
       return;
     }
-    const url = `${window.location.origin}${collectionPath(collection, CollectionTab.Database)}?view=${encodeURIComponent(view.id)}`;
+    const url = `${window.location.origin}${documentPath(document)}?view=${encodeURIComponent(view.id)}`;
     copy(url);
     toast.success(t("Link copied"));
   };
@@ -226,7 +225,7 @@ function ViewTab({
   const handleDuplicate = async () => {
     onMenuOpenChange(false);
     try {
-      const created = await database.createView(collectionId, {
+      const created = await database.createView(databaseId, {
         name: `${view.name} (1)`,
         type: view.type,
         config: view.config,

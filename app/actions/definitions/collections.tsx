@@ -558,6 +558,32 @@ export const createDocument = createInternalLinkAction({
   },
 });
 
+export const createDatabase = createAction({
+  name: ({ t }) => t("New database"),
+  analyticsName: "New database",
+  section: ActiveCollectionSection,
+  icon: <NewDocumentIcon />,
+  keywords: "new create database",
+  visible: ({ getActivePolicies }) =>
+    getActivePolicies(Collection).some(
+      (policy) => policy.abilities.createDocument
+    ),
+  perform: async ({ getActiveModel, stores, sidebarContext }) => {
+    const collection = getActiveModel(Collection);
+    if (!collection) {
+      return;
+    }
+    try {
+      const created = await stores.database.createDatabase({
+        collectionId: collection.id,
+      });
+      history.push({ pathname: created.url, state: { sidebarContext } });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  },
+});
+
 export const createTemplate = createInternalLinkAction({
   name: ({ t }) => t("New template"),
   analyticsName: "New template",

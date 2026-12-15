@@ -24,8 +24,8 @@ import { showError } from "./common";
 import { RowTemplateDialog } from "./RowTemplateDialog";
 
 type Props = {
-  /** The collection the rows are added to. */
-  collectionId: string;
+  /** The database the rows are added to. */
+  databaseId: string;
   /** Whether the user may add, change and delete templates. */
   canEdit: boolean;
   /**
@@ -43,7 +43,7 @@ type Props = {
  * from, and for users who may edit, to add, edit and delete templates.
  */
 export const NewRowMenu = observer(function NewRowMenu_({
-  collectionId,
+  databaseId,
   canEdit,
   onCreate,
 }: Props) {
@@ -51,14 +51,14 @@ export const NewRowMenu = observer(function NewRowMenu_({
   const { database, dialogs } = useStores();
   const isMobile = useMobile();
   const [open, setOpen] = useState(false);
-  const templates = database.rowTemplatesFor(collectionId);
+  const templates = database.rowTemplatesFor(databaseId);
 
   // Templates change without an event, so the list is loaded when it is shown.
   useEffect(() => {
     if (open) {
-      database.fetchRowTemplates(collectionId).catch(showError);
+      database.fetchRowTemplates(databaseId).catch(showError);
     }
-  }, [open, database, collectionId]);
+  }, [open, database, databaseId]);
 
   const main = (
     <Button
@@ -80,7 +80,7 @@ export const NewRowMenu = observer(function NewRowMenu_({
     dialogs.openModal({
       title: template ? t("Edit template") : t("New template"),
       content: (
-        <RowTemplateDialog collectionId={collectionId} template={template} />
+        <RowTemplateDialog databaseId={databaseId} template={template} />
       ),
     });
   };

@@ -22,9 +22,9 @@ const keepsFormat = new Set<DatabaseRollupCalculation>([
 ]);
 
 /**
- * Returns the relation properties of a collection, which a rollup can read.
+ * Returns the relation properties of a database, which a rollup can read.
  *
- * @param properties the properties of the collection.
+ * @param properties the properties of the database.
  * @returns the properties that are relations.
  */
 export function relationProperties(
@@ -36,24 +36,24 @@ export function relationProperties(
 }
 
 /**
- * Tells whether a property is a relation to the collection it belongs to.
+ * Tells whether a property is a relation to the database it belongs to.
  *
  * @param property the property to check.
- * @returns true for a relation whose target is its own collection.
+ * @returns true for a relation whose target is its own database.
  */
 export function isSelfRelation(property: DatabaseProperty): boolean {
   return (
     property.type === DatabasePropertyType.Relation &&
-    DatabasePropertyHelper.relationTarget(property) === property.collectionId
+    DatabasePropertyHelper.relationTarget(property) === property.databaseId
   );
 }
 
 /**
- * Returns the relation properties that point at the collection they belong
+ * Returns the relation properties that point at the database they belong
  * to, which are the ones a timeline can draw dependencies with.
  *
- * @param properties the properties of the collection.
- * @returns the relations whose target is their own collection.
+ * @param properties the properties of the database.
+ * @returns the relations whose target is their own database.
  */
 export function selfRelationProperties(
   properties: DatabaseProperty[]
@@ -62,10 +62,10 @@ export function selfRelationProperties(
 }
 
 /**
- * Returns the properties of the related collection a rollup can read. The
+ * Returns the properties of the related database a rollup can read. The
  * server refuses rollups, formulas and relations as targets.
  *
- * @param properties the properties of the related collection.
+ * @param properties the properties of the related database.
  * @returns the properties that can be the target of a rollup.
  */
 export function rollupTargetProperties(

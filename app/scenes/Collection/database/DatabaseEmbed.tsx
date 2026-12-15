@@ -4,10 +4,8 @@ import { useTranslation } from "react-i18next";
 import { useLocation, useParams } from "react-router-dom";
 import styled from "styled-components";
 import { s } from "@shared/styles";
-import CollectionIcon from "~/components/Icons/CollectionIcon";
 import useStores from "~/hooks/useStores";
-import { collectionPath } from "~/utils/routeHelpers";
-import { CollectionTab } from "../components/Navigation";
+import { documentPath } from "~/utils/routeHelpers";
 import Database from "./Database";
 
 /** The least height reported to the document, so that popovers are not cut. */
@@ -15,23 +13,23 @@ const minReportedHeight = 420;
 
 /**
  * The page that a database view of a document is shown with, in a frame. It
- * has no sidebar or header of the app, only the name of the collection above
+ * has no sidebar or header of the app, only the title of the document above
  * the database, and it reports its height to the document that holds it.
  */
 const DatabaseEmbed = observer(function DatabaseEmbed_() {
   const { t } = useTranslation();
-  const { collections } = useStores();
-  const { collectionSlug = "" } = useParams<{ collectionSlug?: string }>();
+  const { documents } = useStores();
+  const { documentSlug = "" } = useParams<{ documentSlug?: string }>();
   const location = useLocation();
   const viewId = new URLSearchParams(location.search).get("view") ?? undefined;
-  const collection = collections.get(collectionSlug);
+  const document = documents.get(documentSlug);
   const [failed, setFailed] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let stale = false;
     setFailed(false);
-    collections.fetch(collectionSlug).catch(() => {
+    documents.fetch(documentSlug).catch(() => {
       if (!stale) {
         setFailed(true);
       }
@@ -39,7 +37,7 @@ const DatabaseEmbed = observer(function DatabaseEmbed_() {
     return () => {
       stale = true;
     };
-  }, [collections, collectionSlug]);
+  }, [documents, documentSlug]);
 
   useEffect(() => {
     const root = rootRef.current;
@@ -60,9 +58,9 @@ const DatabaseEmbed = observer(function DatabaseEmbed_() {
     resize.observe(root);
     report();
     return () => resize.disconnect();
-  }, [collection, failed]);
+  }, [document, failed]);
 
-  if (!collection) {
+  if (!document) {
     return (
       <Root ref={rootRef}>
         <Status>
@@ -74,14 +72,10 @@ const DatabaseEmbed = observer(function DatabaseEmbed_() {
 
   return (
     <Root ref={rootRef}>
-      <Header
-        href={collectionPath(collection, CollectionTab.Database)}
-        target="_top"
-      >
-        <CollectionIcon collection={collection} size={18} />
-        <span>{collection.name}</span>
+      <Header href={documentPath(document)} target="_top">
+        <span>{document.title || t("Untitled")}</span>
       </Header>
-      <Database collection={collection} embedded viewId={viewId} />
+      <Database document={document} embedded viewId={viewId} />
     </Root>
   );
 });

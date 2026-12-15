@@ -45,7 +45,7 @@ export const ChoiceCell = observer(function ChoiceCell_({
     property.type === DatabasePropertyType.MultiSelect ||
     property.type === DatabasePropertyType.Status;
   const canCreate =
-    hasChoices && !!policies.abilities(property.collectionId).update;
+    hasChoices && !!policies.abilities(property.databaseId).update;
   const ids = Array.isArray(value)
     ? value
     : typeof value === "string"

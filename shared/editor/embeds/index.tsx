@@ -241,7 +241,7 @@ const embeds: EmbedDescriptor[] = [
     keywords: "database table board calendar timeline",
     placeholder: "Paste a database view link",
     regexMatch: [
-      /^https?:\/\/[^/?#]+\/collection\/[A-Za-z0-9-]+\/database(?:\?[^#]*)?$/,
+      /^https?:\/\/[^/?#]+\/doc\/[A-Za-z0-9-]+\?(?:[^#]*&)?view=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:&[^#]*)?$/i,
     ],
     icon: <DatabaseIcon />,
     component: DatabaseView,

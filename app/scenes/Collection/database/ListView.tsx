@@ -26,7 +26,7 @@ import { viewProperties } from "./viewProperties";
  * left and the values of the shown properties on the right.
  */
 const ListView = observer(function ListView_({
-  collection,
+  document: databaseDocument,
   view,
   properties,
   filters,
@@ -35,13 +35,16 @@ const ListView = observer(function ListView_({
 }: ViewProps) {
   const { t } = useTranslation();
   const { database, documents } = useStores();
-  const can = usePolicy(collection);
+  const can = usePolicy(databaseDocument);
   const { openRow } = useRowPeek();
-  const { rowIds, hasMore, loadMore, addRow } = usePagedRows(collection.id, {
-    filters,
-    filterOperator,
-    sorts,
-  });
+  const { rowIds, hasMore, loadMore, addRow } = usePagedRows(
+    databaseDocument.id,
+    {
+      filters,
+      filterOperator,
+      sorts,
+    }
+  );
 
   const shown = useMemo(
     () =>
@@ -70,7 +73,7 @@ const ListView = observer(function ListView_({
 
   const handleAdd = async () => {
     try {
-      addRow(await database.createRow(collection.id, {}));
+      addRow(await database.createRow(databaseDocument.id, {}));
     } catch (err) {
       showError(err);
     }
@@ -98,7 +101,7 @@ const ListView = observer(function ListView_({
         <Message>{t("No rows match this view.")}</Message>
       )}
       <Footer>
-        {can.createDocument && (
+        {can.createChildDocument && (
           <TextButton type="button" onClick={() => void handleAdd()}>
             {t("+ New")}
           </TextButton>

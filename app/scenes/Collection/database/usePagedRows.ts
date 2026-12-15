@@ -13,16 +13,16 @@ type Query = {
 const pageSize = 100;
 
 /**
- * Loads the rows of a collection that match a query a page of 100 at a time,
+ * Loads the rows of a database that match a query a page of 100 at a time,
  * for the views that list rows and have a "Load more" button.
  *
- * @param collectionId the collection to load rows of.
+ * @param databaseId the database to load rows of.
  * @param query the filters and sorts rows must match.
  * @returns the ids of the rows loaded in order, whether there are more rows
  * to load, a function to load the next page, and one to add a row that was
  * just created at the end.
  */
-export default function usePagedRows(collectionId: string, query: Query) {
+export default function usePagedRows(databaseId: string, query: Query) {
   const { database } = useStores();
   const [rowIds, setRowIds] = useState<string[]>([]);
   const [hasMore, setHasMore] = useState(false);
@@ -31,14 +31,14 @@ export default function usePagedRows(collectionId: string, query: Query) {
   // Results of formulas are calculated again when a formula changes.
   const formulaRevision = database.formulaRevision;
   // Rows are loaded again when documents are added to or removed from the
-  // collection, also by someone else.
-  const structure = useStructureKey(collectionId);
+  // database, also by someone else.
+  const structure = useStructureKey(databaseId);
 
   const fetchPage = useCallback(
     async (offset: number) => {
       const current = ++request.current;
       try {
-        const res = await database.fetchRows(collectionId, {
+        const res = await database.fetchRows(databaseId, {
           ...(JSON.parse(key) as Query),
           offset,
           limit: pageSize,
@@ -53,14 +53,14 @@ export default function usePagedRows(collectionId: string, query: Query) {
         showError(err);
       }
     },
-    [database, collectionId, key]
+    [database, databaseId, key]
   );
 
-  // The first page is requested again when the collection or query changes.
+  // The first page is requested again when the database or query changes.
   useEffect(() => {
     const current = ++request.current;
     database
-      .fetchRows(collectionId, {
+      .fetchRows(databaseId, {
         ...(JSON.parse(key) as Query),
         offset: 0,
         limit: pageSize,
@@ -73,7 +73,7 @@ export default function usePagedRows(collectionId: string, query: Query) {
         return undefined;
       })
       .catch(showError);
-  }, [database, collectionId, key, formulaRevision, structure]);
+  }, [database, databaseId, key, formulaRevision, structure]);
 
   const loadMore = useCallback(
     () => fetchPage(rowIds.length),

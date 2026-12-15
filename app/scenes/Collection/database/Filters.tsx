@@ -50,15 +50,15 @@ export function useOperatorLabels(): Record<DatabaseFilterOperator, string> {
  */
 function useChoices() {
   const { t } = useTranslation();
-  const { users, documents } = useStores();
+  const { users, database } = useStores();
 
   return (property: DatabaseProperty | undefined) => {
     if (!property) {
       return [];
     }
     if (property.type === DatabasePropertyType.Relation) {
-      return documents
-        .inCollection(DatabasePropertyHelper.relationTarget(property))
+      return database
+        .rowDocumentsOf(DatabasePropertyHelper.relationTarget(property))
         .map((document) => ({
           id: document.id,
           name: document.title || t("Untitled"),

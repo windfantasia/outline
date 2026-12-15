@@ -40,6 +40,7 @@ import { decodeURIComponentSafe } from "~/utils/urls";
 import MultiplayerEditor from "./AsyncMultiplayerEditor";
 import DocumentMeta from "./DocumentMeta";
 import DocumentProperties from "./DocumentProperties";
+import Database from "~/scenes/Collection/database/Database";
 import DocumentTitle from "./DocumentTitle";
 import { first } from "es-toolkit/compat";
 import useShare from "@shared/hooks/useShare";
@@ -78,7 +79,7 @@ function DocumentEditor(props: Props) {
   const location = useLocation();
   const { setFocusedCommentId } = useDocumentContext();
   const focusedComment = useFocusedComment();
-  const { ui, comments } = useStores();
+  const { ui, comments, database } = useStores();
   const { pane } = useSplitView();
   const user = useCurrentUser({ rejectOnEmpty: false });
   const team = useCurrentTeam({ rejectOnEmpty: false });
@@ -97,6 +98,19 @@ function DocumentEditor(props: Props) {
     ...rest
   } = props;
   const can = usePolicy(document);
+  const collectionId = document.collectionId;
+
+  React.useEffect(() => {
+    if (collectionId && !shareId && !rest.template) {
+      void database.fetchDatabasesIfNeeded(collectionId).catch(() => undefined);
+    }
+  }, [database, collectionId, shareId, rest.template]);
+
+  const showDatabase =
+    !shareId &&
+    !rest.template &&
+    document instanceof Document &&
+    database.isDatabase(document.id);
   const commentingEnabled = !!team?.commentingEnabled;
 
   const iconColor = document.color ?? (first(colorPalette) as string);
@@ -265,45 +279,49 @@ function DocumentEditor(props: Props) {
       {/* The editor core loads lazily and can suspend after the title and
           meta above have mounted. A nested boundary prevents that suspension
           from hiding mounted content, which would detach refs mid-commit. */}
-      <React.Suspense fallback={<PlaceholderDocument />}>
-        <EditorComponent
-          ref={mergedRef}
-          lang={getLangFor(document.language)}
-          placeholder={t("Type '/' to insert, or start writing…")}
-          scrollTo={decodeURIComponentSafe(location.hash)}
-          readOnly={readOnly}
-          userId={user?.id}
-          focusedCommentId={focusedComment?.id}
-          onClickCommentMark={
-            commentingEnabled && can.comment
-              ? handleClickCommentMark
-              : undefined
-          }
-          onCreateCommentMark={
-            commentingEnabled && can.comment ? handleDraftComment : undefined
-          }
-          onDeleteCommentMark={
-            commentingEnabled && can.comment ? handleRemoveComment : undefined
-          }
-          onOpenCommentsSidebar={
-            commentingEnabled
-              ? () => ui.setRightSidebar("comments", pane)
-              : undefined
-          }
-          onInit={handleInit}
-          onDestroy={handleDestroy}
-          onChange={updateDocState}
-          headingPrefix={
-            document instanceof Document
-              ? document.getPreference(DocumentPreference.HeadingPrefix)
-              : undefined
-          }
-          extensions={extensions}
-          editorStyle={editorStyle}
-          {...rest}
-          canComment={commentingEnabled && can.comment}
-        />
-      </React.Suspense>
+      {showDatabase ? (
+        <Database document={document} />
+      ) : (
+        <React.Suspense fallback={<PlaceholderDocument />}>
+          <EditorComponent
+            ref={mergedRef}
+            lang={getLangFor(document.language)}
+            placeholder={t("Type '/' to insert, or start writing…")}
+            scrollTo={decodeURIComponentSafe(location.hash)}
+            readOnly={readOnly}
+            userId={user?.id}
+            focusedCommentId={focusedComment?.id}
+            onClickCommentMark={
+              commentingEnabled && can.comment
+                ? handleClickCommentMark
+                : undefined
+            }
+            onCreateCommentMark={
+              commentingEnabled && can.comment ? handleDraftComment : undefined
+            }
+            onDeleteCommentMark={
+              commentingEnabled && can.comment ? handleRemoveComment : undefined
+            }
+            onOpenCommentsSidebar={
+              commentingEnabled
+                ? () => ui.setRightSidebar("comments", pane)
+                : undefined
+            }
+            onInit={handleInit}
+            onDestroy={handleDestroy}
+            onChange={updateDocState}
+            headingPrefix={
+              document instanceof Document
+                ? document.getPreference(DocumentPreference.HeadingPrefix)
+                : undefined
+            }
+            extensions={extensions}
+            editorStyle={editorStyle}
+            {...rest}
+            canComment={commentingEnabled && can.comment}
+          />
+        </React.Suspense>
+      )}
       <div ref={childRef}>{children}</div>
     </Flex>
   );

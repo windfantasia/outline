@@ -47,10 +47,10 @@ export const FormulaEditor = observer(function FormulaEditor_({
   property,
 }: Props) {
   const { t } = useTranslation();
-  const { database, documents, users, dialogs } = useStores();
+  const { database, users, dialogs } = useStores();
   const user = useCurrentUser({ rejectOnEmpty: false });
-  const { collectionId } = property;
-  const properties: FormulaProperty[] = database.propertiesFor(collectionId);
+  const { databaseId } = property;
+  const properties: FormulaProperty[] = database.propertiesFor(databaseId);
   const others = properties.filter((item) => item.id !== property.id);
   const groups = formulaFunctionGroups(t);
 
@@ -101,7 +101,7 @@ export const FormulaEditor = observer(function FormulaEditor_({
   const resultType = ast ? formulaResultType(ast, properties) : "unknown";
 
   // The preview reads the first row that has any value, or else the first.
-  const rows = documents.inCollection(collectionId);
+  const rows = database.rowDocumentsOf(databaseId);
   const row =
     rows.find((document) =>
       others.some(

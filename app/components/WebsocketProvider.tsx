@@ -833,8 +833,8 @@ function useDatabaseHandlers() {
 
     socket.on(
       "database_properties.delete",
-      (event: { modelId: string; collectionId: string }) => {
-        database.removeProperty(event.collectionId, event.modelId);
+      (event: { modelId: string; databaseId: string }) => {
+        database.removeProperty(event.databaseId, event.modelId);
       }
     );
 
@@ -848,8 +848,8 @@ function useDatabaseHandlers() {
 
     socket.on(
       "database_views.delete",
-      (event: { modelId: string; collectionId: string }) => {
-        database.removeView(event.collectionId, event.modelId);
+      (event: { modelId: string; databaseId: string }) => {
+        database.removeView(event.databaseId, event.modelId);
       }
     );
 

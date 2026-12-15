@@ -89,7 +89,7 @@ export default function Routes() {
           />
 
           <Route
-            path="/embed/database/:collectionSlug"
+            path="/embed/database/:documentSlug"
             render={() => (
               <Authenticated>
                 <DatabaseEmbed />

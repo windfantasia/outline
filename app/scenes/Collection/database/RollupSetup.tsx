@@ -11,8 +11,8 @@ import { relationProperties, rollupTitle } from "./rollup";
 import { RollupFields, type RollupConfig } from "./RollupFields";
 
 type Props = {
-  /** The collection to add the rollup to. */
-  collectionId: string;
+  /** The database to add the rollup to. */
+  databaseId: string;
   /** Called with the id of the property once it is created. */
   onCreated?: (id: string) => void;
 };
@@ -22,13 +22,13 @@ type Props = {
  * property of the related rows to read and how to calculate.
  */
 export const RollupSetup = observer(function RollupSetup_({
-  collectionId,
+  databaseId,
   onCreated,
 }: Props) {
   const { t } = useTranslation();
   const { database, dialogs } = useStores();
   const [config, setConfig] = useState<RollupConfig>(() => {
-    const first = relationProperties(database.propertiesFor(collectionId))[0];
+    const first = relationProperties(database.propertiesFor(databaseId))[0];
     return first
       ? {
           relationId: first.id,
@@ -44,10 +44,10 @@ export const RollupSetup = observer(function RollupSetup_({
   const handleAdd = async () => {
     setSaving(true);
     try {
-      const id = await database.createProperty(collectionId, {
+      const id = await database.createProperty(databaseId, {
         name: uniqueName(
           t("Rollup"),
-          database.propertiesFor(collectionId).map((property) => property.name)
+          database.propertiesFor(databaseId).map((property) => property.name)
         ),
         type: DatabasePropertyType.Rollup,
         options: {
@@ -67,7 +67,7 @@ export const RollupSetup = observer(function RollupSetup_({
   return (
     <Flex column gap={16}>
       <RollupFields
-        collectionId={collectionId}
+        databaseId={databaseId}
         value={config}
         onChange={setConfig}
       />

@@ -89,7 +89,7 @@ function dayAt(x: number, y: number): string | undefined {
  * be dragged from a list onto a day.
  */
 const CalendarView = observer(function CalendarView_({
-  collection,
+  document: databaseDocument,
   view,
   properties,
   filters,
@@ -97,7 +97,7 @@ const CalendarView = observer(function CalendarView_({
 }: ViewProps) {
   const { t, i18n } = useTranslation();
   const { database, documents, policies } = useStores();
-  const can = usePolicy(collection);
+  const can = usePolicy(databaseDocument);
   const isMobile = useMobile();
   const [selected, setSelected] = useState<string | undefined>();
   const [anchor, setAnchor] = useState(() => new Date());
@@ -124,7 +124,7 @@ const CalendarView = observer(function CalendarView_({
     [mode, anchor]
   );
   const { rowIds, truncated, addRow } = useAllRows(
-    collection.id,
+    databaseDocument.id,
     {
       filters,
       filterOperator,
@@ -135,7 +135,7 @@ const CalendarView = observer(function CalendarView_({
     !!dateProperty
   );
   const { rowIds: undatedIds } = useAllRows(
-    collection.id,
+    databaseDocument.id,
     {
       filters,
       filterOperator,
@@ -293,7 +293,7 @@ const CalendarView = observer(function CalendarView_({
 
   const handleAdd = async (day: string) => {
     try {
-      const id = await database.createRow(collection.id, {
+      const id = await database.createRow(databaseDocument.id, {
         values: { [dateProperty.id]: { start: day, end: day, time: false } },
       });
       addRow(id);
@@ -364,7 +364,9 @@ const CalendarView = observer(function CalendarView_({
           selectedDay={selectedDay}
           locale={locale}
           onSelectDay={setSelected}
-          onAdd={can.createDocument ? (day) => void handleAdd(day) : undefined}
+          onAdd={
+            can.createChildDocument ? (day) => void handleAdd(day) : undefined
+          }
         />
       ) : (
         <Frame>
@@ -401,7 +403,9 @@ const CalendarView = observer(function CalendarView_({
                       today={day === today}
                       label={String(Number(day.slice(8)))}
                       onAdd={
-                        can.createDocument ? () => handleAdd(day) : undefined
+                        can.createChildDocument
+                          ? () => handleAdd(day)
+                          : undefined
                       }
                       addLabel={t("New row")}
                       spacer={shown * (laneHeight + laneGap)}

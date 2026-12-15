@@ -15,7 +15,7 @@ const property = (
   options: DatabaseProperty["options"] = {}
 ): DatabaseProperty => ({
   id,
-  collectionId: "c",
+  databaseId: "c",
   name: id,
   type,
   options,
@@ -26,7 +26,7 @@ describe("relation helpers", () => {
   const list = [
     property("a", DatabasePropertyType.Relation),
     property("b", DatabasePropertyType.Relation, {
-      relationCollectionId: "other",
+      relationDatabaseId: "other",
     }),
     property("c", DatabasePropertyType.Text),
   ];

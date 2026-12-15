@@ -17,17 +17,17 @@ import {
 
 /** What a rollup reads and how it calculates. */
 export type RollupConfig = {
-  /** The id of the relation property of this collection. */
+  /** The id of the relation property of this database. */
   relationId?: string;
-  /** The id of the property of the related collection, or "title". */
+  /** The id of the property of the related database, or "title". */
   targetId?: string;
   /** The calculation applied to the values that are read. */
   calculation?: DatabaseRollupCalculation;
 };
 
 type Props = {
-  /** The collection the rollup belongs to. */
-  collectionId: string;
+  /** The database the rollup belongs to. */
+  databaseId: string;
   /** The settings that are chosen. */
   value: RollupConfig;
   /** Called with the settings after one is changed. */
@@ -39,19 +39,19 @@ type Props = {
  * related rows to read and the calculation to apply to it.
  */
 export const RollupFields = observer(function RollupFields_({
-  collectionId,
+  databaseId,
   value,
   onChange,
 }: Props) {
   const { t } = useTranslation();
   const { database } = useStores();
-  const relations = relationProperties(database.propertiesFor(collectionId));
+  const relations = relationProperties(database.propertiesFor(databaseId));
   const relation = relations.find((item) => item.id === value.relationId);
-  const targetCollectionId = relation
+  const targetDatabaseId = relation
     ? DatabasePropertyHelper.relationTarget(relation)
     : undefined;
-  const targets = targetCollectionId
-    ? rollupTargetProperties(database.propertiesFor(targetCollectionId))
+  const targets = targetDatabaseId
+    ? rollupTargetProperties(database.propertiesFor(targetDatabaseId))
     : [];
   const targetType =
     value.targetId === rollupTitle
@@ -59,10 +59,10 @@ export const RollupFields = observer(function RollupFields_({
       : targets.find((item) => item.id === value.targetId)?.type;
 
   useEffect(() => {
-    if (targetCollectionId && !database.properties.has(targetCollectionId)) {
-      void database.fetchProperties(targetCollectionId).catch(() => undefined);
+    if (targetDatabaseId && !database.properties.has(targetDatabaseId)) {
+      void database.fetchProperties(targetDatabaseId).catch(() => undefined);
     }
-  }, [database, targetCollectionId]);
+  }, [database, targetDatabaseId]);
 
   if (relations.length === 0) {
     return <Hint>{t("Add a relation property first")}</Hint>;

@@ -25,7 +25,7 @@ export const RollupCell = observer(function RollupCell_({
     : undefined;
 
   const relation = database
-    .propertiesFor(property.collectionId)
+    .propertiesFor(property.databaseId)
     .find((item) => item.id === property.options.rollupRelationPropertyId);
   const target = relation
     ? database

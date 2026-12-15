@@ -73,7 +73,7 @@ import useAllRows, { maxRows } from "./useAllRows";
 import type { ViewProps } from "./common";
 
 type Props = Omit<ViewProps, "view"> & {
-  /** The view being displayed, none while the collection has no views. */
+  /** The view being displayed, none while the database has no views. */
   view?: DatabaseView;
   /** Saves a change of the configuration of the view. */
   onSaveConfig: (config: DatabaseViewConfig) => void;
@@ -98,11 +98,11 @@ const addColumnWidth = 120;
 const indentWidth = 20;
 
 /**
- * Displays the rows of a collection as a table, with a column for each
+ * Displays the rows of a database as a table, with a column for each
  * property that is shown. Values are edited in place.
  */
 const TableView = observer(function TableView_({
-  collection,
+  document: databaseDocument,
   view,
   properties,
   filters,
@@ -113,9 +113,9 @@ const TableView = observer(function TableView_({
 }: Props) {
   const { t } = useTranslation();
   const { database, documents, policies } = useStores();
-  const can = usePolicy(collection);
+  const can = usePolicy(databaseDocument);
   const isMobile = useMobile();
-  const collectionId = collection.id;
+  const databaseId = databaseDocument.id;
   const config = view?.config;
   const subItems = config?.subItems === true;
   const locale = dateLocale(useUserLocale());
@@ -148,14 +148,14 @@ const TableView = observer(function TableView_({
   // Results of formulas are calculated again when a formula changes.
   const formulaRevision = database.formulaRevision;
   // Rows are loaded again when documents are added to or removed from the
-  // collection, also by someone else.
-  const structure = useStructureKey(collectionId);
+  // database, also by someone else.
+  const structure = useStructureKey(databaseId);
 
   const fetchRows = useCallback(
     async (offset: number) => {
       const current = ++request.current;
       try {
-        const res = await database.fetchRows(collectionId, {
+        const res = await database.fetchRows(databaseId, {
           filters,
           filterOperator,
           sorts,
@@ -174,7 +174,7 @@ const TableView = observer(function TableView_({
     },
     // The query key stands in for the filters and sorts it is built from.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
-    [database, collectionId, queryKey, formulaRevision, structure]
+    [database, databaseId, queryKey, formulaRevision, structure]
   );
 
   useEffect(() => {
@@ -184,7 +184,7 @@ const TableView = observer(function TableView_({
   }, [allRows, fetchRows]);
 
   const all = useAllRows(
-    collectionId,
+    databaseId,
     { filters, filterOperator, sorts },
     allRows
   );
@@ -254,7 +254,7 @@ const TableView = observer(function TableView_({
     let cancelled = false;
     const timer = setTimeout(() => {
       database
-        .calculate(collectionId, {
+        .calculate(databaseId, {
           filters: calcFilters,
           // An operator that is not set comes back from JSON as null.
           filterOperator: calcOperator ?? undefined,
@@ -271,7 +271,7 @@ const TableView = observer(function TableView_({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [database, collectionId, calculateKey]);
+  }, [database, databaseId, calculateKey]);
 
   const recalculate = () => setRefresh((value) => value + 1);
 
@@ -280,7 +280,7 @@ const TableView = observer(function TableView_({
     values?: Record<string, DatabasePropertyValue>
   ) => {
     try {
-      const id = await database.createRow(collectionId, {
+      const id = await database.createRow(databaseId, {
         ...(parentDocumentId ? { parentDocumentId } : {}),
         ...(values ? { values } : {}),
       });
@@ -577,7 +577,7 @@ const TableView = observer(function TableView_({
               placeholder={t("Untitled")}
               onSaved={recalculate}
             />
-            {subItems && can.createDocument && (
+            {subItems && can.createChildDocument && (
               <AddSubItem
                 type="button"
                 title={t("Add sub-item")}
@@ -671,7 +671,7 @@ const TableView = observer(function TableView_({
                 {can.update && (
                   <Th>
                     <AddPropertyMenu
-                      collectionId={collectionId}
+                      databaseId={databaseId}
                       properties={properties}
                       onCreated={handlePropertyCreated}
                     >
@@ -701,7 +701,7 @@ const TableView = observer(function TableView_({
                           entriesOf(group.rowIds).map((entry) =>
                             renderRow(entry, groupRowValues(groupBy, group))
                           )}
-                        {can.createDocument && (
+                        {can.createChildDocument && (
                           <tr>
                             <NewCell colSpan={columnCount}>
                               <TextButton
@@ -739,7 +739,7 @@ const TableView = observer(function TableView_({
       {ids.length === 0 && <NoRows>{t("No rows match this view.")}</NoRows>}
 
       <Footer>
-        {can.createDocument && !groupBy && (
+        {can.createChildDocument && !groupBy && (
           <TextButton type="button" onClick={() => handleAddRow()}>
             {t("+ New")}
           </TextButton>

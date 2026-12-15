@@ -20,34 +20,43 @@ type Props = {
 };
 
 /**
- * Lists the database properties of the collection a document belongs to,
- * with the values this document holds. Renders nothing when the collection
- * defines no properties. Properties without a value are left out until they
+ * Lists the database properties of the database a document is a row of,
+ * with the values this document holds. Renders nothing when the document is
+ * not a row or the database defines no properties. Properties without a value are left out until they
  * are asked for, and the list as a whole can be collapsed, which is
- * remembered per collection.
+ * remembered per database.
  */
 const DocumentProperties = observer(function DocumentProperties_({
   document,
 }: Props) {
   const { database, users } = useStores();
   const can = usePolicy(document);
-  const { id, collectionId } = document;
-  const properties = collectionId ? database.propertiesFor(collectionId) : [];
+  const { id, parentDocumentId } = document;
+  const databaseId = database.databaseIdFor(id);
+  const properties = databaseId ? database.propertiesFor(databaseId) : [];
   const hasProperties = properties.length > 0;
   const { t } = useTranslation();
   const [collapsed, setCollapsed] = usePersistedState<boolean>(
-    `document-properties-collapsed:${collectionId ?? ""}`,
+    `document-properties-collapsed:${databaseId ?? ""}`,
     false
   );
   const [showEmptyOf, setShowEmptyOf] = useState<string>();
   const showEmpty = showEmptyOf === id;
 
   useEffect(() => {
-    if (collectionId) {
-      // Failing to load properties must not get in the way of the document.
-      void database.fetchSchema(collectionId).catch(() => undefined);
+    // A row always has a parent, the database or another row.
+    if (parentDocumentId) {
+      // Tells which database the document is a row of, if any.
+      void database.fetchValues(id).catch(() => undefined);
     }
-  }, [database, collectionId]);
+  }, [database, id, parentDocumentId]);
+
+  useEffect(() => {
+    if (databaseId) {
+      // Failing to load properties must not get in the way of the document.
+      void database.fetchSchema(databaseId).catch(() => undefined);
+    }
+  }, [database, databaseId]);
 
   useEffect(() => {
     if (hasProperties) {
