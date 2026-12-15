@@ -1,37 +1,49 @@
 import {
   addDays,
   addMonths,
-  addQuarters,
   addYears,
   differenceInCalendarDays,
   endOfMonth,
-  getQuarter,
   parseISO,
   startOfMonth,
-  startOfQuarter,
   startOfWeek,
   startOfYear,
 } from "date-fns";
 import type { DatabaseDateValue } from "@shared/types";
 import { daysOf, toDay } from "./calendarDates";
 
-/** How far the timeline is zoomed in. */
-export type Zoom = "day" | "week" | "month" | "quarter";
+/** How far the timeline is zoomed in, named after the period in sight. */
+export type Zoom = "week" | "biweek" | "month" | "quarter" | "year";
+
+/** The zooms from the closest to the widest. */
+export const zooms: Zoom[] = ["week", "biweek", "month", "quarter", "year"];
+
+/**
+ * Returns the zoom a view is displayed at.
+ *
+ * @param stored the zoom stored in the view. Views stored before zooms were
+ * named after the period in sight can hold "day", which is now "month".
+ * @returns the zoom, a month when none is stored.
+ */
+export const zoomOf = (stored: string | undefined): Zoom =>
+  zooms.find((zoom) => zoom === stored) ?? "month";
 
 /** The width of one day in pixels at each zoom. */
 export const dayWidths: Record<Zoom, number> = {
-  day: 48,
-  week: 20,
-  month: 6,
-  quarter: 2,
+  week: 140,
+  biweek: 72,
+  month: 40,
+  quarter: 14,
+  year: 4,
 };
 
 /** The number of days a drag moves by at each zoom. */
 export const dragUnits: Record<Zoom, number> = {
-  day: 1,
   week: 1,
+  biweek: 1,
   month: 1,
-  quarter: 7,
+  quarter: 1,
+  year: 7,
 };
 
 /** A labelled stretch of the scale above the bars. */
@@ -127,7 +139,7 @@ export function segments(
   start: string,
   end: string,
   zoom: Zoom,
-  unit: "day" | "week" | "month" | "quarter" | "year"
+  unit: "day" | "week" | "month" | "year"
 ): Segment[] {
   const first = parseISO(start);
   const limit = addDays(parseISO(end), 1);
@@ -135,14 +147,12 @@ export function segments(
     day: (date: Date) => date,
     week: (date: Date) => startOfWeek(date, { weekStartsOn: 1 }),
     month: startOfMonth,
-    quarter: startOfQuarter,
     year: startOfYear,
   }[unit];
   const next = {
     day: (date: Date) => addDays(date, 1),
     week: (date: Date) => addDays(date, 7),
     month: (date: Date) => addMonths(date, 1),
-    quarter: (date: Date) => addQuarters(date, 1),
     year: (date: Date) => addYears(date, 1),
   }[unit];
 
@@ -165,21 +175,58 @@ export function segments(
 /** The units of the two rows of the scale at each zoom, top then bottom. */
 export const scaleUnits: Record<
   Zoom,
-  ["month" | "year", "day" | "week" | "month" | "quarter"]
+  ["month" | "year", "day" | "week" | "month"]
 > = {
-  day: ["month", "day"],
-  week: ["month", "week"],
-  month: ["year", "month"],
-  quarter: ["year", "quarter"],
+  week: ["month", "day"],
+  biweek: ["month", "day"],
+  month: ["month", "day"],
+  quarter: ["month", "week"],
+  year: ["year", "month"],
 };
 
 /**
- * Returns the quarter a day falls in.
+ * Moves a day by the period a zoom is named after.
  *
  * @param day the day, formatted as YYYY-MM-DD.
- * @returns the quarter, from 1 to 4.
+ * @param zoom the zoom of the timeline.
+ * @param direction 1 to move forward, -1 to move back.
+ * @returns the day, formatted as YYYY-MM-DD.
  */
-export const quarterOf = (day: string) => getQuarter(parseISO(day));
+export function stepPeriod(day: string, zoom: Zoom, direction: 1 | -1): string {
+  const date = parseISO(day);
+  return toDay(
+    {
+      week: () => addDays(date, 7 * direction),
+      biweek: () => addDays(date, 14 * direction),
+      month: () => addMonths(date, direction),
+      quarter: () => addMonths(date, 3 * direction),
+      year: () => addYears(date, direction),
+    }[zoom]()
+  );
+}
+
+/**
+ * Extends a period so that it covers another one, in whole months.
+ *
+ * @param range the period to extend.
+ * @param start the first day to cover, formatted as YYYY-MM-DD.
+ * @param end the last day to cover, formatted as YYYY-MM-DD.
+ * @returns the period that covers both, or the same one when it already does.
+ */
+export function extendRange(
+  range: { start: string; end: string },
+  start: string,
+  end: string
+): { start: string; end: string } {
+  if (start >= range.start && end <= range.end) {
+    return range;
+  }
+  return {
+    start:
+      start < range.start ? toDay(startOfMonth(parseISO(start))) : range.start,
+    end: end > range.end ? toDay(endOfMonth(parseISO(end))) : range.end,
+  };
+}
 
 /**
  * Changes one end of a date value by a number of days. The start does not

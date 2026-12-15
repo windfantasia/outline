@@ -162,7 +162,10 @@ const ViewConfigSchema = z.object({
   datePropertyId: z.uuid().optional(),
   timeline: z
     .object({
-      zoom: z.enum(["day", "week", "month", "quarter"]).optional(),
+      zoom: z
+        .enum(["day", "week", "biweek", "month", "quarter", "year"])
+        .optional(),
+      showTable: z.boolean().optional(),
       showWeekends: z.boolean().optional(),
       dependencyPropertyId: z.uuid().optional(),
       autoShift: z.boolean().optional(),

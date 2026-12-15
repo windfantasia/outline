@@ -308,7 +308,13 @@ export type DatabaseViewConfig = {
   datePropertyId?: string;
   /** Settings of the timeline. */
   timeline?: {
-    zoom?: "day" | "week" | "month" | "quarter";
+    /**
+     * The period in sight, and when unset it is month. Views stored earlier
+     * can hold "day", which is displayed as month.
+     */
+    zoom?: "day" | "week" | "biweek" | "month" | "quarter" | "year";
+    /** Whether the table of titles is shown, and when unset it is. */
+    showTable?: boolean;
     showWeekends?: boolean;
     /** The relation property drawn as arrows between rows, none when unset. */
     dependencyPropertyId?: string;

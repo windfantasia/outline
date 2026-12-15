@@ -183,6 +183,7 @@ function fromViewConfig(config: DatabaseViewConfig, properties: Properties) {
     openIn: config.openIn,
     timeline: config.timeline && {
       zoom: config.timeline.zoom,
+      showTable: config.timeline.showTable,
       showWeekends: config.timeline.showWeekends,
       dependencyProperty: nameOf(
         properties,
@@ -246,7 +247,14 @@ export const viewConfigFields = {
     .describe("How a row opens when clicked."),
   timeline: z
     .object({
-      zoom: z.enum(["day", "week", "month", "quarter"]).optional(),
+      zoom: z
+        .enum(["day", "week", "biweek", "month", "quarter", "year"])
+        .optional()
+        .describe('The period in sight. "day" is kept for older views.'),
+      showTable: z
+        .boolean()
+        .optional()
+        .describe("Whether the table of titles is shown beside the bars."),
       showWeekends: z.boolean().optional(),
       dependencyProperty: propertyRef
         .nullable()

@@ -18,14 +18,14 @@ type Props = {
   rowIds: string[];
   /** The ids of the rows in the order the view shows them. */
   allRowIds: string[];
-  /** Turns off dragging the rows onto the calendar, as on narrow screens. */
+  /** Turns off dragging the rows, as on narrow screens and the timeline. */
   dragDisabled?: boolean;
 };
 
 /**
  * A button that opens the list of rows without a date. A row of the list can
  * be dragged onto a day of the calendar to give it that date, when the user
- * may edit it. Must be rendered inside the drag context of the calendar.
+ * may edit it, which needs the drag context of the calendar around it.
  */
 export const CalendarNoDate = observer(function CalendarNoDate_({
   rowIds,

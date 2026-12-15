@@ -37,7 +37,6 @@ import { PropertiesEditor } from "./PropertiesEditor";
 import { selfRelationProperties } from "./rollup";
 import { setPropertyVisible } from "./tableColumns";
 import { isGroupable } from "./tableGroups";
-import type { Zoom } from "./timelineScale";
 import { viewProperties } from "./viewProperties";
 
 /** The largest CSV file that is imported, in bytes. */
@@ -68,8 +67,8 @@ type Props = {
 /**
  * A "⋯" button that opens the options of the layout of a view: what the board
  * is grouped by, the date property of a calendar and timeline, the timeline
- * color, the property it is grouped by, dependencies, auto shift and zoom, the card preview and size of a
- * gallery, and the sub-items and grouping of a table, and how pages are
+ * color, the property it is grouped by, dependencies, auto shift and whether
+ * its table is shown, the card preview and size of a gallery, and the sub-items and grouping of a table, and how pages are
  * opened from rows. The properties of the database are edited here as well.
  */
 export function ViewOptions({
@@ -149,13 +148,6 @@ export function ViewOptions({
     { type: "item", label: t("Small"), value: "small" },
     { type: "item", label: t("Medium"), value: "medium" },
     { type: "item", label: t("Large"), value: "large" },
-  ];
-
-  const zoomOptions: Option[] = [
-    { type: "item", label: t("Day"), value: "day" },
-    { type: "item", label: t("Week"), value: "week" },
-    { type: "item", label: t("Month"), value: "month" },
-    { type: "item", label: t("Quarter"), value: "quarter" },
   ];
 
   const dateField = field(
@@ -270,14 +262,13 @@ export function ViewOptions({
             </Field>
           )}
           <Field>
-            <InputSelect
-              label={t("Zoom")}
+            <Switch
+              label={t("Show table")}
+              checked={config.timeline?.showTable !== false}
               disabled={readOnly}
-              value={config.timeline?.zoom ?? "week"}
-              options={zoomOptions}
-              onChange={(zoom) =>
+              onChange={(checked) =>
                 onChange({
-                  timeline: { ...config.timeline, zoom: zoom as Zoom },
+                  timeline: { ...config.timeline, showTable: checked },
                 })
               }
             />

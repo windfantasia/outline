@@ -8,6 +8,8 @@ import { defaultChoiceColor } from "./cells/choices";
 type Props = {
   /** The choice the section is of, undefined for the rows without a value. */
   choice?: DatabasePropertyChoice;
+  /** The name of the property the rows are grouped by. */
+  propertyName: string;
   /** Whether the section is the one of rows without a value. */
   empty: boolean;
   /** The number of rows in the section. */
@@ -24,13 +26,16 @@ type Props = {
  */
 export function TimelineGroupHeader({
   choice,
+  propertyName,
   empty,
   count,
   collapsed,
   onToggle,
 }: Props) {
   const { t } = useTranslation();
-  const name = empty ? t("No value") : (choice?.name ?? t("Unknown"));
+  const name = empty
+    ? t("No {{ property }}", { property: propertyName })
+    : (choice?.name ?? t("Unknown"));
 
   return (
     <Inner>
@@ -42,7 +47,12 @@ export function TimelineGroupHeader({
       >
         {collapsed ? "▸" : "▾"}
       </ToggleButton>
-      <Chip $color={choice?.color ?? defaultChoiceColor}>{name}</Chip>
+      <Chip $color={choice?.color ?? defaultChoiceColor}>
+        {choice?.group && (
+          <Dot style={{ background: choice.color ?? defaultChoiceColor }} />
+        )}
+        {name}
+      </Chip>
       <Count>{count}</Count>
     </Inner>
   );
@@ -63,6 +73,14 @@ const ToggleButton = styled.button`
   background: none;
   color: ${s("textTertiary")};
   cursor: var(--pointer);
+`;
+
+/** Marks the choices of a status property. */
+const Dot = styled.span`
+  width: 8px;
+  height: 8px;
+  margin-inline-end: 3px;
+  border-radius: 50%;
 `;
 
 const Count = styled.span`
