@@ -1,4 +1,4 @@
-import { QuestionMarkIcon } from "outline-icons";
+import { DatabaseIcon, QuestionMarkIcon } from "outline-icons";
 import * as React from "react";
 import Icon from "@shared/components/Icon";
 import CollectionIcon from "~/components/Icons/CollectionIcon";
@@ -24,7 +24,7 @@ export function useSidebarLabelAndIcon({
   collectionId,
   groupId,
 }: SidebarItem) {
-  const { collections, documents } = useStores();
+  const { collections, documents, database } = useStores();
   const document = documentId ? documents.get(documentId) : undefined;
   const collection =
     !document && collectionId ? collections.get(collectionId) : undefined;
@@ -35,6 +35,15 @@ export function useSidebarLabelAndIcon({
   const color = document?.color;
   const isEmpty = document?.isEmpty;
   const collectionName = collection?.displayName;
+  const isDatabase = !!documentId && database.isDatabase(documentId);
+
+  // Databases are marked with an icon, failing to load them only leaves the
+  // icon out.
+  React.useEffect(() => {
+    if (documentId) {
+      void database.fetchDatabasesIfNeeded().catch(() => undefined);
+    }
+  }, [database, documentId]);
 
   return React.useMemo(() => {
     if (document) {
@@ -46,7 +55,9 @@ export function useSidebarLabelAndIcon({
             initial={initial ?? ""}
             color={color ?? undefined}
           />
-        ) : groupId ? null : (
+        ) : groupId ? null : isDatabase ? (
+          <DatabaseIcon />
+        ) : (
           <DocumentIcon empty={isEmpty} />
         ),
       };
@@ -70,6 +81,7 @@ export function useSidebarLabelAndIcon({
     initial,
     color,
     isEmpty,
+    isDatabase,
     groupId,
     collection,
     collectionName,
