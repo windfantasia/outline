@@ -79,6 +79,12 @@ function NotificationListItem({ notification, onNavigate }: Props) {
     [notification.comment?.data]
   );
 
+  // The message of a database automation is shown as plain text.
+  const message =
+    notification.event === NotificationEventType.DatabaseAutomation
+      ? notification.data?.message
+      : undefined;
+
   return (
     <ContextMenu action={menuAction} ariaLabel={t("Notification options")}>
       <StyledLink to={notification.path ?? ""} onClick={handleClick}>
@@ -116,6 +122,7 @@ function NotificationListItem({ notification, onNavigate }: Props) {
             {commentData && (
               <StyledCommentEditor value={commentData} readOnly />
             )}
+            {message && <Message size="small">{message}</Message>}
             {isAccessRequestPending && (
               <AccessRequestActions notification={notification} />
             )}
@@ -179,6 +186,14 @@ const StyledCommentEditor = styled(CommentEditor)`
   font-size: 0.9em;
   margin-top: 4px;
   pointer-events: none;
+
+  ${truncateMultiline(3)}
+`;
+
+const Message = styled(Text)`
+  margin-top: 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 
   ${truncateMultiline(3)}
 `;

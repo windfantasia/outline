@@ -41,6 +41,8 @@ type Props = Optional<
   publish?: boolean;
   template?: Template | null;
   index?: number;
+  /** Extra data recorded on the create and publish events, if any. */
+  eventData?: { automationId?: string };
 };
 
 type CreateLocation = {
@@ -173,12 +175,19 @@ export default async function documentCreator(
     createdById,
     lastModifiedById,
     ownerIds,
+    eventData: extraEventData,
   }: Props
 ): Promise<Document> {
   const { user } = ctx.auth;
   const { transaction } = ctx;
   const templateId = template ? template.id : undefined;
-  const eventData = apiImportId ? { source: "import" } : undefined;
+  const eventData =
+    apiImportId || extraEventData
+      ? {
+          ...(apiImportId ? { source: "import" } : {}),
+          ...extraEventData,
+        }
+      : undefined;
 
   if (state && template) {
     throw new Error(

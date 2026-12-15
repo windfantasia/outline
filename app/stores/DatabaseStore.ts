@@ -3,7 +3,13 @@ import {
   DatabaseFilterOperator,
   DatabasePropertyType,
   DatabaseRowField,
+  DatabaseViewType,
+  type DatabaseAction,
+  type DatabaseAggregateResult,
+  type DatabaseAutomation,
+  type DatabaseAutomationTrigger,
   type DatabaseCalculation,
+  type DatabaseCalendarFeed,
   type DatabaseFilterItem,
   type DatabaseFormulaValue,
   type DatabasePropertyOptions,
@@ -13,7 +19,6 @@ import {
   type DatabaseRowTemplate,
   type DatabaseSort,
   type DatabaseViewConfig,
-  type DatabaseViewType,
 } from "@shared/types";
 import type { JSONValue } from "@shared/types/prosemirror";
 import { client } from "~/utils/ApiClient";
@@ -186,6 +191,10 @@ export default class DatabaseStore {
    */
   @observable
   formulaRevision = 0;
+
+  /** Automations by database id. */
+  @observable
+  automations = new Map<string, DatabaseAutomation[]>();
 
   /** The documents that relation values refer to, by document id. */
   @observable.shallow
@@ -1000,6 +1009,8 @@ export default class DatabaseStore {
       databaseId,
       ...rest,
       ...(rowTemplateId ? { rowTemplateId } : {}),
+      // Only a form view checks that its required questions are answered.
+      ...(view?.type === DatabaseViewType.Form ? { viewId } : {}),
     });
     return runInAction(() => {
       this.rootStore.documents.add(res.data.document);
@@ -1009,6 +1020,214 @@ export default class DatabaseStore {
       this.addValues(res.data.values);
       return res.data.document.id as string;
     });
+  }
+
+  /**
+   * Runs the actions of a button property on a row, then loads the values of
+   * the row again as the actions may have written to it.
+   *
+   * @param documentId the row the button is clicked on.
+   * @param propertyId the button property.
+   * @returns the ids of the rows the actions created.
+   */
+  async runButton(documentId: string, propertyId: string): Promise<string[]> {
+    const res = await client.post("/databaseRows.runButton", {
+      documentId,
+      propertyId,
+    });
+    await this.fetchValues(documentId).catch((err) =>
+      Logger.warn("Failed to load values after a button was run", { err })
+    );
+    return res.data?.createdDocumentIds ?? [];
+  }
+
+  /**
+   * Returns the automations of a database.
+   *
+   * @param databaseId the database to return automations of.
+   * @returns the automations in display order, empty until they are fetched.
+   */
+  automationsFor(databaseId: string): DatabaseAutomation[] {
+    return [...(this.automations.get(databaseId) ?? [])].sort(byIndex);
+  }
+
+  /**
+   * Loads the automations of a database.
+   *
+   * @param databaseId the database to load automations of.
+   */
+  async fetchAutomations(databaseId: string) {
+    const res = await client.post("/databaseAutomations.list", { databaseId });
+    runInAction(() => {
+      this.automations.set(databaseId, res.data);
+    });
+  }
+
+  /**
+   * Creates an automation on a database.
+   *
+   * @param databaseId the database the automation belongs to.
+   * @param attrs the name, trigger and actions of the automation.
+   * @returns the created automation.
+   */
+  async createAutomation(
+    databaseId: string,
+    attrs: {
+      name: string;
+      enabled?: boolean;
+      trigger: DatabaseAutomationTrigger;
+      actions: DatabaseAction[];
+      index?: string;
+    }
+  ): Promise<DatabaseAutomation> {
+    const res = await client.post("/databaseAutomations.create", {
+      databaseId,
+      ...attrs,
+    });
+    const automation: DatabaseAutomation = res.data;
+    runInAction(() => this.putAutomation(automation));
+    return automation;
+  }
+
+  /**
+   * Changes an automation.
+   *
+   * @param automation the automation to change.
+   * @param attrs the attributes to change.
+   * @returns the changed automation.
+   */
+  async updateAutomation(
+    automation: DatabaseAutomation,
+    attrs: {
+      name?: string;
+      enabled?: boolean;
+      trigger?: DatabaseAutomationTrigger;
+      actions?: DatabaseAction[];
+      index?: string;
+    }
+  ): Promise<DatabaseAutomation> {
+    const res = await client.post("/databaseAutomations.update", {
+      id: automation.id,
+      ...attrs,
+    });
+    const updated: DatabaseAutomation = res.data;
+    runInAction(() => this.putAutomation(updated));
+    return updated;
+  }
+
+  /**
+   * Deletes an automation.
+   *
+   * @param automation the automation to delete.
+   */
+  async deleteAutomation(automation: DatabaseAutomation) {
+    await client.post("/databaseAutomations.delete", { id: automation.id });
+    runInAction(() => {
+      const list = this.automations.get(automation.databaseId) ?? [];
+      this.automations.set(
+        automation.databaseId,
+        list.filter((item) => item.id !== automation.id)
+      );
+    });
+  }
+
+  /**
+   * Groups the rows of a chart view and calculates a value for each group.
+   *
+   * @param databaseId the database of the view.
+   * @param viewId the chart view whose filters and settings apply.
+   * @param query only rows whose title, text or choice names contain this text.
+   * @returns the groups of the chart and the number of rows that matched.
+   */
+  async aggregate(
+    databaseId: string,
+    viewId: string,
+    query?: string
+  ): Promise<DatabaseAggregateResult> {
+    const res = await client.post("/databaseRows.aggregate", {
+      databaseId,
+      viewId,
+      ...(query ? { query } : {}),
+    });
+    return res.data;
+  }
+
+  /**
+   * Lists the rows of one group of a chart. The rows are remembered as
+   * related documents.
+   *
+   * @param databaseId the database of the view.
+   * @param viewId the chart view whose filters and settings apply.
+   * @param groupId the id of the group, as returned by aggregate.
+   * @param options only rows that contain the query, and the most to return.
+   * @returns the rows of the group.
+   */
+  async chartRows(
+    databaseId: string,
+    viewId: string,
+    groupId: string,
+    options: { query?: string; limit?: number } = {}
+  ): Promise<DatabaseRelatedDocument[]> {
+    const res = await client.post("/databaseRows.chartRows", {
+      databaseId,
+      viewId,
+      groupId,
+      ...(options.query ? { query: options.query } : {}),
+      ...(options.limit ? { limit: options.limit } : {}),
+    });
+    const items: DatabaseRelatedDocument[] = res.data;
+    runInAction(() => this.addRelated(items));
+    return items;
+  }
+
+  /**
+   * Reads the rows of a spreadsheet file on the server.
+   *
+   * @param databaseId the database the rows are to be imported into.
+   * @param file the spreadsheet file, at most 5 MB.
+   * @returns the cells by row, the row of headers first, as parsed from a CSV
+   * file.
+   */
+  async parseSpreadsheet(databaseId: string, file: File): Promise<string[][]> {
+    const body = new FormData();
+    body.append("databaseId", databaseId);
+    body.append("file", file);
+    const res = await client.post("/databaseRows.parseSpreadsheet", body);
+    return res.data.rows;
+  }
+
+  /**
+   * Loads the calendar feeds the user made of a view.
+   *
+   * @param viewId the calendar or timeline view.
+   * @returns the feeds of the user.
+   */
+  async fetchCalendarFeeds(viewId: string): Promise<DatabaseCalendarFeed[]> {
+    const res = await client.post("/databaseCalendarFeeds.list", { viewId });
+    return res.data;
+  }
+
+  /**
+   * Makes a calendar feed of a view. A feed that the user had of the view
+   * stops working.
+   *
+   * @param viewId the calendar or timeline view.
+   * @returns the feed, and its address, which is only returned this once.
+   */
+  async createCalendarFeed(
+    viewId: string
+  ): Promise<{ feed: DatabaseCalendarFeed; url: string }> {
+    const res = await client.post("/databaseCalendarFeeds.create", { viewId });
+    return res.data;
+  }
+
+  /**
+   * Turns a calendar feed off.
+   *
+   * @param id the id of the feed.
+   */
+  async deleteCalendarFeed(id: string) {
+    await client.post("/databaseCalendarFeeds.delete", { id });
   }
 
   /**
@@ -1079,6 +1298,15 @@ export default class DatabaseStore {
       databaseId,
       this.allViewsFor(databaseId).filter((v) => v.id !== viewId)
     );
+  }
+
+  @action
+  private putAutomation(automation: DatabaseAutomation) {
+    const list = this.automations.get(automation.databaseId) ?? [];
+    this.automations.set(automation.databaseId, [
+      ...list.filter((item) => item.id !== automation.id),
+      automation,
+    ]);
   }
 
   @action

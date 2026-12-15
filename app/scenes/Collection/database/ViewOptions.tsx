@@ -5,6 +5,7 @@ import {
   ImportIcon,
   MoreIcon,
   PaletteIcon,
+  SubscribeIcon,
 } from "outline-icons";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -41,6 +42,8 @@ import useStores from "~/hooks/useStores";
 import type { DatabaseProperty, DatabaseView } from "~/stores/DatabaseStore";
 import { client } from "~/utils/ApiClient";
 import { download } from "~/utils/download";
+import { CalendarFeedDialog } from "./CalendarFeedDialog";
+import { ChartOptions } from "./ChartOptions";
 import { ColorRulesEditor } from "./ColorRulesEditor";
 import { CsvImportDialog } from "./CsvImportDialog";
 import { ToolbarButton, showError } from "./common";
@@ -50,7 +53,11 @@ import { setPropertyVisible } from "./tableColumns";
 import { isGroupable } from "./tableGroups";
 import { viewProperties } from "./viewProperties";
 
-/** The largest CSV file that is imported, in bytes. */
+/** The type of an Excel workbook, as the file of an export is made. */
+const xlsxType =
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+/** The largest CSV or Excel file that is imported, in bytes. */
 const maxCsvBytes = 5 * 1024 * 1024;
 
 /** The value standing for no property in a select. */
@@ -96,7 +103,7 @@ export function ViewOptions({
   onImported,
 }: Props) {
   const { t } = useTranslation();
-  const { dialogs } = useStores();
+  const { dialogs, database } = useStores();
   const [open, setOpen] = useState(false);
   // The page of the popover that edits the properties, or one of them.
   const [propertiesOpen, setPropertiesOpen] = useState(false);
@@ -219,6 +226,18 @@ export function ViewOptions({
       );
       break;
     case DatabaseViewType.List:
+    case DatabaseViewType.Form:
+      break;
+    case DatabaseViewType.Chart:
+      content = (
+        <ChartOptions
+          view={view}
+          databaseId={view.databaseId}
+          properties={properties}
+          readOnly={readOnly}
+          onChange={onChange}
+        />
+      );
       break;
     case DatabaseViewType.Gallery:
       content = (
@@ -395,11 +414,13 @@ export function ViewOptions({
     setEditingId(id);
   };
 
-  const handleExport = async () => {
+  const handleExport = async (format: "csv" | "xlsx") => {
     setOpen(false);
     const shown =
       view.type === DatabaseViewType.Calendar ||
-      view.type === DatabaseViewType.Timeline
+      view.type === DatabaseViewType.Timeline ||
+      view.type === DatabaseViewType.Chart ||
+      view.type === DatabaseViewType.Form
         ? properties
         : viewProperties(properties, view.type, config.visiblePropertyIds);
     try {
@@ -409,8 +430,20 @@ export function ViewOptions({
         filterOperator,
         sorts,
         propertyIds: shown.map((property) => property.id),
+        ...(format === "xlsx" ? { format } : {}),
       });
-      download(res.data.csv, res.data.fileName, "text/csv;charset=utf-8");
+      if (format === "xlsx") {
+        const bytes = Uint8Array.from(atob(res.data.xlsx), (char) =>
+          char.charCodeAt(0)
+        );
+        download(
+          new Blob([bytes], { type: xlsxType }),
+          res.data.fileName,
+          xlsxType
+        );
+      } else {
+        download(res.data.csv, res.data.fileName, "text/csv;charset=utf-8");
+      }
       if (res.data.truncated) {
         toast.info(
           t("Only the first {{count}} rows were exported", {
@@ -432,14 +465,18 @@ export function ViewOptions({
       return;
     }
     try {
-      const table = parseCsv(decodeCsv(await file.arrayBuffer()));
+      const isExcel = file.name.toLowerCase().endsWith(".xlsx");
+      // Excel files are read by the server, which returns the cells like a CSV file.
+      const table = isExcel
+        ? await database.parseSpreadsheet(view.databaseId, file)
+        : parseCsv(decodeCsv(await file.arrayBuffer()));
       if (table.length === 0 || table[0].every((cell) => cell.trim() === "")) {
         toast.error(t("The file has no rows"));
         return;
       }
       setOpen(false);
       dialogs.openModal({
-        title: t("Merge with CSV"),
+        title: t("Merge with CSV or Excel"),
         content: (
           <CsvImportDialog
             databaseId={view.databaseId}
@@ -452,6 +489,20 @@ export function ViewOptions({
       showError(err);
     }
   };
+
+  const handleOpenSubscription = () => {
+    setOpen(false);
+    dialogs.openModal({
+      title: t("Calendar subscription"),
+      content: <CalendarFeedDialog viewId={view.id} />,
+    });
+  };
+
+  const hasRows =
+    view.type !== DatabaseViewType.Chart && view.type !== DatabaseViewType.Form;
+  const canSubscribe =
+    view.type === DatabaseViewType.Calendar ||
+    view.type === DatabaseViewType.Timeline;
 
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
@@ -495,24 +546,31 @@ export function ViewOptions({
             {!readOnly && (
               <>
                 {content}
-                <Field>
-                  <InputSelect
-                    label={t("Open pages in")}
-                    value={config.openIn ?? "side"}
-                    options={openInOptions}
-                    onChange={(openIn) =>
-                      onChange({
-                        openIn: openIn as DatabaseViewConfig["openIn"],
-                      })
-                    }
-                  />
-                </Field>
-                <MenuButton type="button" onClick={() => setColorsOpen(true)}>
-                  <MenuIconWrapper aria-hidden>
-                    <PaletteIcon size={20} />
-                  </MenuIconWrapper>
-                  <MenuLabel>{t("Conditional color")}</MenuLabel>
-                </MenuButton>
+                {hasRows && (
+                  <>
+                    <Field>
+                      <InputSelect
+                        label={t("Open pages in")}
+                        value={config.openIn ?? "side"}
+                        options={openInOptions}
+                        onChange={(openIn) =>
+                          onChange({
+                            openIn: openIn as DatabaseViewConfig["openIn"],
+                          })
+                        }
+                      />
+                    </Field>
+                    <MenuButton
+                      type="button"
+                      onClick={() => setColorsOpen(true)}
+                    >
+                      <MenuIconWrapper aria-hidden>
+                        <PaletteIcon size={20} />
+                      </MenuIconWrapper>
+                      <MenuLabel>{t("Conditional color")}</MenuLabel>
+                    </MenuButton>
+                  </>
+                )}
                 <MenuButton
                   type="button"
                   onClick={() => setPropertiesOpen(true)}
@@ -524,11 +582,25 @@ export function ViewOptions({
                 </MenuButton>
               </>
             )}
-            <MenuButton type="button" onClick={() => void handleExport()}>
+            {canSubscribe && (
+              <MenuButton type="button" onClick={handleOpenSubscription}>
+                <MenuIconWrapper aria-hidden>
+                  <SubscribeIcon size={20} />
+                </MenuIconWrapper>
+                <MenuLabel>{t("Calendar subscription")}</MenuLabel>
+              </MenuButton>
+            )}
+            <MenuButton type="button" onClick={() => void handleExport("csv")}>
               <MenuIconWrapper aria-hidden>
                 <ExportIcon size={20} />
               </MenuIconWrapper>
               <MenuLabel>{t("Export CSV")}</MenuLabel>
+            </MenuButton>
+            <MenuButton type="button" onClick={() => void handleExport("xlsx")}>
+              <MenuIconWrapper aria-hidden>
+                <ExportIcon size={20} />
+              </MenuIconWrapper>
+              <MenuLabel>{t("Export as Excel")}</MenuLabel>
             </MenuButton>
             {!readOnly && (
               <>
@@ -539,12 +611,12 @@ export function ViewOptions({
                   <MenuIconWrapper aria-hidden>
                     <ImportIcon size={20} />
                   </MenuIconWrapper>
-                  <MenuLabel>{t("Merge with CSV")}</MenuLabel>
+                  <MenuLabel>{t("Merge with CSV or Excel")}</MenuLabel>
                 </MenuButton>
                 <input
                   ref={fileInput}
                   type="file"
-                  accept=".csv,text/csv"
+                  accept=".csv,.xlsx,text/csv"
                   hidden
                   onChange={(ev) => {
                     const file = ev.target.files?.[0];

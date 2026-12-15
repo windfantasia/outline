@@ -21,7 +21,9 @@ export const RowValues = observer(function RowValues_({
   documentId,
   properties,
 }: Props) {
-  const { database } = useStores();
+  const { database, policies } = useStores();
+  // The values are read only, but the buttons of a row run for those who can edit it.
+  const canEdit = policies.abilities(documentId).update;
 
   return (
     <>
@@ -36,6 +38,20 @@ export const RowValues = observer(function RowValues_({
                 documentId={documentId}
                 value={undefined}
                 readOnly
+                compact
+                onChange={() => undefined}
+              />
+            </Value>
+          );
+        }
+        if (property.type === DatabasePropertyType.Button) {
+          return (
+            <Value key={property.id} title={property.name}>
+              <PropertyValue
+                property={property}
+                documentId={documentId}
+                value={undefined}
+                readOnly={!canEdit}
                 compact
                 onChange={() => undefined}
               />

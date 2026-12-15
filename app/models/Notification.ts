@@ -57,6 +57,7 @@ class Notification extends Model {
         NotificationEventType.AddUserToDocument,
         NotificationEventType.AddOwnerToDocument,
         NotificationEventType.RequestDocumentAccess,
+        NotificationEventType.DatabaseAutomation,
       ],
       collections: [
         NotificationEventType.CreateCollection,
@@ -263,6 +264,8 @@ class Notification extends Model {
           return t("requested access to");
         }
         return t("is requesting access to");
+      case NotificationEventType.DatabaseAutomation:
+        return t("sent you a notification about");
       default:
         return this.event;
     }
@@ -328,6 +331,7 @@ class Notification extends Model {
       case NotificationEventType.RequestDocumentAccess:
       case NotificationEventType.AddUserToDocument:
       case NotificationEventType.AddOwnerToDocument:
+      case NotificationEventType.DatabaseAutomation:
       case NotificationEventType.GroupMentionedInDocument:
       case NotificationEventType.MentionedInDocument: {
         return this.document?.path;

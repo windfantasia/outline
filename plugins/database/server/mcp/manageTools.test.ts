@@ -828,3 +828,132 @@ describe("database document tools", () => {
     expect(res?.result?.isError).toBe(true);
   });
 });
+
+describe("chart, form and button tools", () => {
+  type View = { id: string; type: string; config: Record<string, unknown> };
+
+  it("reads and writes chart and form settings by name", async () => {
+    const { call } = await buildDatabase();
+    parse(
+      await call("create_database_property", {
+        name: "Size",
+        type: "select",
+        choices: [{ name: "Small" }, { name: "Large" }],
+      })
+    );
+    parse(
+      await call("create_database_property", { name: "Points", type: "number" })
+    );
+    parse(
+      await call("create_database_property", { name: "Notes", type: "text" })
+    );
+
+    const chart = parse<View>(
+      await call("create_database_view", {
+        name: "Chart",
+        type: "chart",
+        chart: {
+          kind: "donut",
+          groupProperty: "Size",
+          calculation: "sum",
+          valueProperty: "Points",
+          showValues: true,
+        },
+      })
+    );
+    expect(chart.type).toEqual("chart");
+    expect(chart.config.chart).toEqual({
+      kind: "donut",
+      groupProperty: "Size",
+      calculation: "sum",
+      valueProperty: "Points",
+      showValues: true,
+    });
+
+    const ungrouped = parse<View>(
+      await call("update_database_view", {
+        viewId: chart.id,
+        chart: { groupProperty: null, sort: "desc" },
+      })
+    );
+    expect(ungrouped.config.chart).toEqual({
+      kind: "donut",
+      calculation: "sum",
+      valueProperty: "Points",
+      showValues: true,
+      sort: "desc",
+    });
+
+    const groupedByNumber = await call("update_database_view", {
+      viewId: chart.id,
+      chart: { groupProperty: "Points" },
+    });
+    expect(groupedByNumber?.result?.isError).toBe(true);
+
+    const form = parse<View>(
+      await call("create_database_view", {
+        name: "Request",
+        type: "form",
+        form: {
+          title: "New request",
+          questions: [
+            { property: "title", required: true },
+            { property: "Notes", label: "What is it about?" },
+          ],
+          submitLabel: "Send",
+        },
+      })
+    );
+    expect(form.config.form).toEqual({
+      title: "New request",
+      questions: [
+        { property: "title", required: true },
+        { property: "Notes", label: "What is it about?" },
+      ],
+      submitLabel: "Send",
+    });
+  });
+
+  it("creates a button and lists it among the properties", async () => {
+    const { call } = await buildDatabase();
+    const done = parse<{ id: string }>(
+      await call("create_database_property", { name: "Done", type: "checkbox" })
+    );
+
+    const button = parse<{
+      id: string;
+      type: string;
+      canSet: boolean;
+      label?: string;
+      actions?: unknown[];
+    }>(
+      await call("create_database_property", {
+        name: "Complete",
+        type: "button",
+        label: "Mark done",
+        actions: [{ type: "set_values", values: { [done.id]: true } }],
+      })
+    );
+    expect(button.type).toEqual("button");
+    expect(button.canSet).toBe(false);
+    expect(button.label).toEqual("Mark done");
+    expect(button.actions).toEqual([
+      { type: "set_values", values: { [done.id]: true } },
+    ]);
+
+    const listed = parse<{ properties: { name: string; type: string }[] }>(
+      await call("list_database_properties")
+    );
+    expect(
+      listed.properties.find((property) => property.name === "Complete")?.type
+    ).toEqual("button");
+
+    const row = parse<Row>(
+      await call("create_database_row", {
+        title: "Row",
+        values: { Done: true },
+      })
+    );
+    expect(row.properties).not.toHaveProperty("Complete");
+  });
+});

@@ -159,7 +159,8 @@ export function FilterCondition({
       .filter(
         (item) =>
           item.type !== DatabasePropertyType.Rollup &&
-          item.type !== DatabasePropertyType.Formula
+          item.type !== DatabasePropertyType.Formula &&
+          item.type !== DatabasePropertyType.Button
       )
       .map((item): Option => ({
         type: "item",

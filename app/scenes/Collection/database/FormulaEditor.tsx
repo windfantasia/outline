@@ -12,6 +12,7 @@ import {
   formulaResultType,
   parseFormula,
   toFormulaInput,
+  toFormulaListInput,
   toDisplayFormula,
   toStoredFormula,
   type FormulaInput,
@@ -167,7 +168,7 @@ export const FormulaEditor = observer(function FormulaEditor_({
         }
       }
     }
-    return toFormulaInput(item, value, lookups);
+    return toFormulaListInput(item, value, lookups);
   };
 
   const result =

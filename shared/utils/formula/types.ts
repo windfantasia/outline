@@ -41,6 +41,15 @@ export type FormulaNode =
       position: number;
     }
   | {
+      /**
+       * The item a list function is at, or its position, inside the
+       * expression a list function calculates for each item.
+       */
+      type: "variable";
+      name: "current" | "index";
+      position: number;
+    }
+  | {
       type: "unary";
       operator: "-" | "not";
       operand: FormulaNode;
@@ -55,7 +64,12 @@ export type FormulaNode =
     }
   | {
       type: "call";
-      /** The name of the function as written. */
+      /**
+       * The name of the function as written. A method call, such as
+       * x.map(...), is the call of the function with x as first argument. The
+       * method x.prop("id") is a call of prop with two arguments, which reads
+       * a property of the related row x.
+       */
       name: string;
       args: FormulaNode[];
       position: number;
@@ -72,6 +86,22 @@ export type FormulaInput =
   | { kind: "boolean"; value: boolean }
   | { kind: "date"; value: DatabaseDateValue }
   | { kind: "error"; message: string }
+  | {
+      /**
+       * The values of a property that holds many, such as people, choices of
+       * a multi-select, related rows or the original values of a rollup.
+       */
+      kind: "list";
+      items: FormulaInput[];
+      /** The list as text, used where the list is read as text. */
+      text: string;
+    }
+  | {
+      /** A related row, whose properties are read with prop(). */
+      kind: "row";
+      id: string;
+      title: string;
+    }
   | { kind: "empty" };
 
 /** What evaluateFormula needs to read values and tell the time. */
@@ -83,6 +113,16 @@ export type FormulaContext = {
    * @returns the value, empty when the row has none.
    */
   getValue: (key: string) => FormulaInput;
+  /**
+   * Gives the value of a property of a related row, as read by
+   * current.prop("id"). Related rows read as empty when unset.
+   *
+   * @param rowId the id of the related row.
+   * @param key the id of a property of the database of the related row, or
+   * "title".
+   * @returns the value, empty when the row or property is not known.
+   */
+  getRelatedValue?: (rowId: string, key: string) => FormulaInput;
   /** The current time, as now() and today() read it. */
   now: Date;
   /** The IANA time zone dates are read in, UTC when unset or not valid. */

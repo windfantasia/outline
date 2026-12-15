@@ -13,7 +13,7 @@ export type FormulaFunctionDoc = {
 /** A group of functions that belong together. */
 export type FormulaFunctionGroup = {
   /** Identifies the group. */
-  id: "logic" | "numbers" | "text" | "dates";
+  id: "logic" | "numbers" | "text" | "lists" | "dates";
   /** The name of the group. */
   label: string;
   /** The functions of the group. */
@@ -36,7 +36,7 @@ export function formulaFunctionGroups(t: TFunction): FormulaFunctionGroup[] {
         {
           name: "if",
           description: t(
-            "Gives the second value when the condition is true, otherwise the third"
+            "Gives the second value when the condition is true, or else the third"
           ),
           example: 'if(prop("Done"), "Yes", "No")',
         },
@@ -216,6 +216,101 @@ export function formulaFunctionGroups(t: TFunction): FormulaFunctionGroup[] {
           name: "join",
           description: t("Joins values with a separator between them"),
           example: 'join(", ", prop("First"), prop("Last"))',
+        },
+      ],
+    },
+    {
+      id: "lists",
+      label: t("Lists"),
+      functions: [
+        {
+          name: "map",
+          description: t(
+            "Calculates a value for each item of a list, read as current and its position as index"
+          ),
+          example: 'prop("Tasks").map(current.prop("title"))',
+        },
+        {
+          name: "filter",
+          description: t("Keeps the items of a list the condition is true for"),
+          example: 'prop("Tags").filter(current != "Done")',
+        },
+        {
+          name: "some",
+          description: t(
+            "True when the condition is true for at least one item of a list"
+          ),
+          example: 'prop("Tags").some(current == "Urgent")',
+        },
+        {
+          name: "every",
+          description: t(
+            "True when the condition is true for all items of a list"
+          ),
+          example: 'prop("Tasks").every(current.prop("Done"))',
+        },
+        {
+          name: "find",
+          description: t(
+            "Gives the first item of a list the condition is true for"
+          ),
+          example: 'prop("Tags").find(startsWith(current, "P"))',
+        },
+        {
+          name: "includes",
+          description: t("Tells whether a list has an item"),
+          example: 'prop("Tags").includes("Urgent")',
+        },
+        {
+          name: "length",
+          description: t("Counts the items of a list"),
+          example: 'prop("Tags").length()',
+        },
+        {
+          name: "at",
+          description: t(
+            "Gives the item of a list at a position, counted from 0 or from the end when negative"
+          ),
+          example: 'prop("Tags").at(1)',
+        },
+        {
+          name: "first",
+          description: t("Gives the first item of a list"),
+          example: 'prop("Tags").first()',
+        },
+        {
+          name: "last",
+          description: t("Gives the last item of a list"),
+          example: 'prop("Tags").last()',
+        },
+        {
+          name: "sort",
+          description: t(
+            "Sorts the items of a list, by the value given for each item when there is one"
+          ),
+          example: 'prop("Tasks").sort(current.prop("Due"))',
+        },
+        {
+          name: "reverse",
+          description: t("Reverses the order of the items of a list"),
+          example: 'prop("Tags").reverse()',
+        },
+        {
+          name: "unique",
+          description: t("Leaves out the items of a list that are repeated"),
+          example: 'prop("Tags").unique()',
+        },
+        {
+          name: "join",
+          description: t(
+            "Joins the items of a list with a separator between them"
+          ),
+          example: 'prop("Tasks").map(current.prop("title")).join(" / ")',
+        },
+        {
+          name: "sum",
+          description: t("Adds the numbers of a list together"),
+          example: 'prop("Tasks").map(current.prop("Hours")).sum()',
         },
       ],
     },

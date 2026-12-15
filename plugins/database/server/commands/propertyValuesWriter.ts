@@ -30,6 +30,8 @@ type Props = {
   document: Document;
   /** The values to write by property id, where null clears the value. */
   values: Record<string, unknown>;
+  /** The automation that writes the values, recorded on the event, if any. */
+  source?: { automationId: string };
 };
 
 /**
@@ -46,7 +48,7 @@ type Props = {
  */
 export default async function propertyValuesWriter(
   ctx: Context,
-  { document, values }: Props
+  { document, values, source }: Props
 ): Promise<DocumentPropertyValue[]> {
   const { user } = ctx.auth;
   const { transaction } = ctx;
@@ -352,7 +354,9 @@ export default async function propertyValuesWriter(
     modelId: document.id,
     documentId: document.id,
     collectionId: document.collectionId,
-    data: { propertyIds },
+    data: source
+      ? { propertyIds, automationId: source.automationId }
+      : { propertyIds },
   });
 
   return stored;

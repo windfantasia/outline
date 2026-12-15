@@ -144,10 +144,11 @@ function propertyCondition(
         operator === Operator.Is ? "=" : "!="
       } ${escape(value)}`;
     }
-    // A rollup or formula is calculated when it is read, so it has nothing to
-    // filter by.
+    // A rollup or formula is calculated when it is read, and a button holds
+    // no value, so they have nothing to filter by.
     case DatabasePropertyType.Rollup:
     case DatabasePropertyType.Formula:
+    case DatabasePropertyType.Button:
       throw unsupported(operator, property.type);
     default:
   }

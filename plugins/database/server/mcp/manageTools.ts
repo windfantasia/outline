@@ -325,7 +325,7 @@ function propertyTools(server: McpServer, can: (route: string) => boolean) {
       {
         title: "Create database property",
         description:
-          "Adds a property (column) to a database. Types: text, number, select, multi_select, status, date, person, checkbox, url, email, phone, file, relation, rollup, formula, unique_id, created_time, created_by, updated_time, updated_by. A relation refers to rows of the same database unless relationDatabaseId names another. A rollup reads a property of the rows a relation refers to. A formula calculates from other properties.",
+          "Adds a property (column) to a database. Types: text, number, select, multi_select, status, date, person, checkbox, url, email, phone, file, relation, rollup, formula, button, unique_id, created_time, created_by, updated_time, updated_by. A relation refers to rows of the same database unless relationDatabaseId names another. A rollup reads a property of the rows a relation refers to. A formula calculates from other properties. A button holds no value, it runs its actions on the row it is clicked on.",
         annotations: creates,
         inputSchema: z.object({
           databaseId,
@@ -551,7 +551,7 @@ function viewTools(server: McpServer, can: (route: string) => boolean) {
       {
         title: "Create database view",
         description:
-          "Adds a view to a database. A board needs groupBy with a select, status or person property. A calendar and a timeline need dateProperty.",
+          "Adds a view to a database. A board needs groupBy with a select, status or person property. A calendar and a timeline need dateProperty. A chart groups and counts rows by the chart settings, a form creates rows from the answers to its questions.",
         annotations: creates,
         inputSchema: z.object({
           databaseId,

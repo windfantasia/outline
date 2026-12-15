@@ -33,6 +33,7 @@ import NudeButton from "~/components/NudeButton";
 import Switch from "~/components/Switch";
 import useStores from "~/hooks/useStores";
 import type { DatabaseProperty } from "~/stores/DatabaseStore";
+import { ButtonSetup } from "./ButtonSetup";
 import { choiceColors, createChoice, statusGroups } from "./cells/choices";
 import { TextButton, showError } from "./common";
 import { NumberFormatSelect } from "./NumberFormatSelect";
@@ -196,6 +197,14 @@ export function PropertyEditor({ property, onBack, showName }: Props) {
               rollupCalculation: next.calculation,
             })
           }
+        />
+      )}
+
+      {property.type === DatabasePropertyType.Button && (
+        <ButtonSetup
+          databaseId={property.databaseId}
+          options={options}
+          onChange={(next) => void save(next)}
         />
       )}
 

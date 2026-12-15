@@ -41,6 +41,7 @@ const unsortableTypes = new Set<DatabasePropertyType>([
   DatabasePropertyType.File,
   DatabasePropertyType.Rollup,
   DatabasePropertyType.Formula,
+  DatabasePropertyType.Button,
 ]);
 
 type Props = {
@@ -195,6 +196,7 @@ export function PropertyMenu({
             )}
             {property.type !== DatabasePropertyType.Rollup &&
               property.type !== DatabasePropertyType.Formula &&
+              property.type !== DatabasePropertyType.Button &&
               item(t("Filter"), <SearchIcon size={20} />, () => {
                 onFilter();
                 close();

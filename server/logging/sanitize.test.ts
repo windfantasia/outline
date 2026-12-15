@@ -1,4 +1,4 @@
-import { sanitize } from "./sanitize";
+import { filterQueryString, filterRequestLine, sanitize } from "./sanitize";
 
 describe("sanitize", () => {
   it("should return primitives unchanged", () => {
@@ -203,5 +203,59 @@ describe("sanitize", () => {
   it("should not change URLs without sensitive query parameters", () => {
     const text = "see https://example.com/page?id=1&q=test";
     expect(sanitize(text)).toEqual(text);
+  });
+
+  it("should filter the token of a calendar feed address", () => {
+    expect(filterQueryString("token=secret&x=1")).toEqual(
+      "token=%5BFiltered%5D&x=1"
+    );
+    const result = sanitize({
+      url: "https://example.com/api/databaseCalendarFeeds.ics?token=secret",
+    });
+    expect(JSON.stringify(result)).not.toContain("secret");
+  });
+});
+
+describe("filterRequestLine", () => {
+  const gray = (text: string) => `\u001b[90m${text}\u001b[39m`;
+  const bold = (text: string) => `\u001b[1m${text}\u001b[22m`;
+
+  it("should filter the token in a colored request line", () => {
+    const line = `  ${gray("<--")} ${bold("GET")} ${gray(
+      "/api/databaseCalendarFeeds.ics?token=secret&q=a%20b+c"
+    )}`;
+    const result = filterRequestLine(line);
+
+    expect(result).not.toContain("secret");
+    expect(result).toEqual(
+      `  ${gray("<--")} ${bold("GET")} ${gray(
+        "/api/databaseCalendarFeeds.ics?token=%5BFiltered%5D&q=a%20b+c"
+      )}`
+    );
+  });
+
+  it("should filter the token in a colored response line", () => {
+    const line = `  \u001b[32m-->\u001b[39m ${bold("GET")} ${gray(
+      "/api/databaseCalendarFeeds.ics?x=1&token=secret"
+    )} \u001b[32m200\u001b[39m ${gray("12ms")} ${gray("1.2kb")}`;
+    const result = filterRequestLine(line);
+
+    expect(result).not.toContain("secret");
+    expect(result).toContain("?x=1&token=%5BFiltered%5D\u001b[39m");
+    expect(result).toContain("\u001b[32m200\u001b[39m");
+  });
+
+  it("should filter an encoded parameter name", () => {
+    expect(filterRequestLine("GET /api/x?%74oken=secret")).toEqual(
+      "GET /api/x?%74oken=%5BFiltered%5D"
+    );
+  });
+
+  it("should keep lines without sensitive parameters", () => {
+    const withoutQuery = `  ${gray("<--")} ${bold("POST")} ${gray("/api/documents.info")}`;
+    const withQuery = "  <-- GET /api/shares.sitemap?id=abc&q=a%2Fb";
+
+    expect(filterRequestLine(withoutQuery)).toEqual(withoutQuery);
+    expect(filterRequestLine(withQuery)).toEqual(withQuery);
   });
 });

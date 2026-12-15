@@ -40,14 +40,69 @@ const SensitiveQueryParamPattern = /^(code|state|sig)$/i;
 export function filterQueryString(query: string): string {
   const params = new URLSearchParams(query);
   for (const name of Array.from(params.keys())) {
-    if (
-      SensitiveQueryParamPattern.test(name) ||
-      SensitiveHeaderPattern.test(name)
-    ) {
+    if (isSensitiveQueryParam(name)) {
       params.set(name, "[Filtered]");
     }
   }
   return params.toString();
+}
+
+/**
+ * Checks if the value of a query parameter should not appear in logs.
+ *
+ * @param name the decoded name of the parameter.
+ * @returns true if the value should be filtered.
+ */
+function isSensitiveQueryParam(name: string): boolean {
+  return (
+    SensitiveQueryParamPattern.test(name) || SensitiveHeaderPattern.test(name)
+  );
+}
+
+// The query string of a path inside a log line. ANSI color codes end it, as
+// they follow the path in colored request logs.
+// oxlint-disable-next-line no-control-regex
+const PathQueryPattern = /(\/[^\s?#\u001b]*\?)([^\s#\u001b]+)/g;
+
+/**
+ * Replaces the values of sensitive query parameters in the request paths of a
+ * log line, such as a line of the request logger. Other parameters are kept
+ * exactly as they were written.
+ *
+ * @param line the log line, which may contain ANSI color codes.
+ * @returns the filtered line.
+ */
+export function filterRequestLine(line: string): string {
+  return line.replace(
+    PathQueryPattern,
+    (_match, prefix: string, query: string) =>
+      prefix +
+      query
+        .split("&")
+        .map((pair) => {
+          const separator = pair.indexOf("=");
+          const name = separator === -1 ? pair : pair.slice(0, separator);
+          return isSensitiveQueryParam(decodeName(name))
+            ? `${name}=${encodeURIComponent("[Filtered]")}`
+            : pair;
+        })
+        .join("&")
+  );
+}
+
+/**
+ * Decodes the name of a query parameter, keeping it as it is when it is not
+ * validly encoded.
+ *
+ * @param name the name as written in the query string.
+ * @returns the decoded name.
+ */
+function decodeName(name: string): string {
+  try {
+    return decodeURIComponent(name.replace(/\+/g, " "));
+  } catch {
+    return name;
+  }
 }
 
 /**

@@ -371,7 +371,8 @@ const Tabs = styled.div`
   gap: 4px;
 
   ${mobileQuery} {
-    flex: 1 1 auto;
+    /* A line of its own, the buttons beside it would leave no space. */
+    flex: 1 0 100%;
     min-width: 0;
     flex-wrap: nowrap;
     overflow-x: auto;

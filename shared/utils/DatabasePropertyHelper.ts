@@ -1,5 +1,6 @@
 import {
   DatabaseCalculation,
+  DatabaseFeatureValidation,
   DatabasePropertyType,
   type DatabaseDateValue,
   type DatabaseFileValue,
@@ -152,6 +153,7 @@ export class DatabasePropertyHelper {
       case DatabasePropertyType.UpdatedBy:
       case DatabasePropertyType.Rollup:
       case DatabasePropertyType.Formula:
+      case DatabasePropertyType.Button:
         return [CountAll];
       case DatabasePropertyType.CreatedTime:
       case DatabasePropertyType.UpdatedTime:
@@ -216,7 +218,8 @@ export class DatabasePropertyHelper {
 
   /**
    * Whether the values of a property type are computed by the server and
-   * cannot be written by clients.
+   * cannot be written by clients. A button holds no value at all, so it is
+   * treated as computed.
    *
    * @param type the type of the property.
    * @returns true if the type is computed.
@@ -229,7 +232,8 @@ export class DatabasePropertyHelper {
       type === DatabasePropertyType.UpdatedBy ||
       type === DatabasePropertyType.UniqueId ||
       type === DatabasePropertyType.Rollup ||
-      type === DatabasePropertyType.Formula
+      type === DatabasePropertyType.Formula ||
+      type === DatabasePropertyType.Button
     );
   }
 
@@ -584,6 +588,22 @@ export class DatabasePropertyHelper {
           ...(formula ? { formula } : {}),
           numberFormat: input.numberFormat ?? "plain",
         };
+      }
+
+      case DatabasePropertyType.Button: {
+        const label = input.label?.trim() ?? "";
+        if (label.length > DatabaseFeatureValidation.maxButtonLabelLength) {
+          throw new Error(
+            `Label must be ${DatabaseFeatureValidation.maxButtonLabelLength} characters or less`
+          );
+        }
+        const actions = input.actions ?? [];
+        if (actions.length > DatabaseFeatureValidation.maxActions) {
+          throw new Error(
+            `A button cannot have more than ${DatabaseFeatureValidation.maxActions} actions`
+          );
+        }
+        return { actions, ...(label ? { label } : {}) };
       }
 
       case DatabasePropertyType.Number:

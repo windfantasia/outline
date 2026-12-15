@@ -1,14 +1,20 @@
 import type { DatabaseFormulaValue } from "../../types";
-import { findFormulaFunction, toCondition } from "./functions";
+import {
+  findFormulaFunction,
+  toCondition,
+  type FormulaScope,
+} from "./functions";
 import type { FormulaContext, FormulaNode } from "./types";
 import {
   emptyValue,
   fail,
   fromInput,
   FormulaRuntimeError,
+  maxFormulaSteps,
   numberValue,
   textValue,
   toDateValue,
+  toScalar,
   valueToText,
   type FormulaValue,
 } from "./values";
@@ -79,11 +85,22 @@ function arithmetic(
 
 /** Calculates a tree against the values of one row. */
 class Evaluator {
+  /** The number of nodes calculated so far. */
+  private steps = 0;
+  /** The items the list functions being calculated are at, innermost last. */
+  private readonly scopes: FormulaScope[] = [];
+
   constructor(private readonly context: FormulaContext) {}
 
   evaluate(node: FormulaNode, depth = 0): FormulaValue {
     if (depth > maxEvaluationDepth) {
       return fail("Formula is too deep to calculate");
+    }
+    this.steps++;
+    if (this.steps > maxFormulaSteps) {
+      return fail(
+        `Formula takes more than ${maxFormulaSteps} steps to calculate`
+      );
     }
     switch (node.type) {
       case "number":
@@ -94,8 +111,17 @@ class Evaluator {
         return bool(node.value);
       case "prop":
         return fromInput(this.context.getValue(node.key));
+      case "variable": {
+        const scope = this.scopes[this.scopes.length - 1];
+        if (!scope) {
+          return fail(
+            `${node.name} can only be used inside list functions such as map()`
+          );
+        }
+        return node.name === "index" ? numberValue(scope.index) : scope.current;
+      }
       case "unary": {
-        const operand = this.evaluate(node.operand, depth + 1);
+        const operand = toScalar(this.evaluate(node.operand, depth + 1));
         if (node.operator === "not") {
           return bool(!toCondition(operand, "not"));
         }
@@ -126,8 +152,8 @@ class Evaluator {
       return bool(toCondition(this.evaluate(node.right, depth + 1), operator));
     }
 
-    const a = this.evaluate(node.left, depth + 1);
-    const b = this.evaluate(node.right, depth + 1);
+    const a = toScalar(this.evaluate(node.left, depth + 1));
+    const b = toScalar(this.evaluate(node.right, depth + 1));
     switch (operator) {
       case "+":
         if (a.kind === "text" || b.kind === "text") {
@@ -167,6 +193,9 @@ class Evaluator {
     node: Extract<FormulaNode, { type: "call" }>,
     depth: number
   ): FormulaValue {
+    if (node.name.toLowerCase() === "prop" && node.args.length === 2) {
+      return this.relatedProp(node.args[0], node.args[1], depth);
+    }
     const definition = findFormulaFunction(node.name);
     if (!definition) {
       return fail(`Unknown function ${node.name}()`);
@@ -185,12 +214,52 @@ class Evaluator {
     };
     if (definition.runLazy) {
       return definition.runLazy(
-        node.args.map((arg) => () => this.evaluate(arg, depth + 1)),
+        node.args.map(
+          (arg) => (scope?: FormulaScope) =>
+            scope
+              ? this.inScope(scope, () => this.evaluate(arg, depth + 1))
+              : this.evaluate(arg, depth + 1)
+        ),
         env
       );
     }
-    const args = node.args.map((arg) => this.evaluate(arg, depth + 1));
+    // Functions that do not take lists read them as text.
+    const args = node.args.map((arg) => {
+      const value = this.evaluate(arg, depth + 1);
+      return definition.lists ? value : toScalar(value);
+    });
     return definition.run(args, env);
+  }
+
+  /** Calculates an expression with current and index set to an item. */
+  private inScope(scope: FormulaScope, calculate: () => FormulaValue) {
+    this.scopes.push(scope);
+    try {
+      return calculate();
+    } finally {
+      this.scopes.pop();
+    }
+  }
+
+  /** Reads a property of a related row, as in current.prop("id"). */
+  private relatedProp(
+    receiver: FormulaNode,
+    key: FormulaNode,
+    depth: number
+  ): FormulaValue {
+    const row = this.evaluate(receiver, depth + 1);
+    if (key.type !== "string") {
+      return fail("prop() expects the id of a property as a string");
+    }
+    if (row.kind === "empty") {
+      return emptyValue;
+    }
+    if (row.kind !== "row") {
+      return fail("prop() can only read the properties of related rows");
+    }
+    return fromInput(
+      this.context.getRelatedValue?.(row.id, key.value) ?? { kind: "empty" }
+    );
   }
 }
 
@@ -207,7 +276,7 @@ export function evaluateFormula(
   context: FormulaContext
 ): DatabaseFormulaValue | null {
   try {
-    const value = new Evaluator(context).evaluate(ast);
+    const value = toScalar(new Evaluator(context).evaluate(ast));
     switch (value.kind) {
       case "number":
       case "text":

@@ -76,6 +76,7 @@ const DocumentProperties = observer(function DocumentProperties_({
       case DatabasePropertyType.UpdatedTime:
       case DatabasePropertyType.UpdatedBy:
       case DatabasePropertyType.UniqueId:
+      case DatabasePropertyType.Button:
         return false;
       case DatabasePropertyType.Rollup:
         return !database.getRollup(id, property.id);
@@ -119,7 +120,8 @@ const DocumentProperties = observer(function DocumentProperties_({
                   value={database.getValue(id, property.id)}
                   readOnly={
                     !can.update ||
-                    DatabasePropertyHelper.isComputed(property.type)
+                    (DatabasePropertyHelper.isComputed(property.type) &&
+                      property.type !== DatabasePropertyType.Button)
                   }
                   onChange={(value) =>
                     database

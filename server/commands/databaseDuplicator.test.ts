@@ -10,6 +10,8 @@ import { DatabaseValidation } from "@shared/utils/DatabasePropertyHelper";
 import {
   Collection,
   Database,
+  DatabaseAutomation,
+  DatabaseCalendarFeed,
   DatabaseProperty,
   DatabaseRowTemplate,
   DatabaseView,
@@ -87,17 +89,23 @@ async function duplicate(
 /** Everything stored for the given databases and documents, as JSON. */
 async function snapshot(databaseIds: string[], documentIds: string[]) {
   const order: [string, string][] = [["id", "ASC"]];
-  const [properties, views, templates, values] = await Promise.all([
-    DatabaseProperty.findAll({ where: { databaseId: databaseIds }, order }),
-    DatabaseView.findAll({ where: { databaseId: databaseIds }, order }),
-    DatabaseRowTemplate.findAll({ where: { databaseId: databaseIds }, order }),
-    DocumentPropertyValue.findAll({
-      where: { documentId: documentIds },
-      order,
-    }),
-  ]);
+  const [properties, views, templates, automations, values] = await Promise.all(
+    [
+      DatabaseProperty.findAll({ where: { databaseId: databaseIds }, order }),
+      DatabaseView.findAll({ where: { databaseId: databaseIds }, order }),
+      DatabaseRowTemplate.findAll({
+        where: { databaseId: databaseIds },
+        order,
+      }),
+      DatabaseAutomation.findAll({ where: { databaseId: databaseIds }, order }),
+      DocumentPropertyValue.findAll({
+        where: { documentId: documentIds },
+        order,
+      }),
+    ]
+  );
   return JSON.stringify(
-    [properties, views, templates, values].map((list) =>
+    [properties, views, templates, automations, values].map((list) =>
       list.map((item) => item.toJSON())
     )
   );
@@ -164,6 +172,34 @@ describe("databaseDuplicator", () => {
       { prefix: "T" }
     );
     const date = await buildProperty(database, DatabasePropertyType.Date, "h");
+    const person = await buildProperty(
+      database,
+      DatabasePropertyType.Person,
+      "i"
+    );
+    const button = await buildProperty(
+      database,
+      DatabasePropertyType.Button,
+      "j",
+      {
+        label: "Done",
+        actions: [
+          {
+            type: "set_values",
+            values: {
+              [date.id]: { $now: true },
+              [person.id]: { $actor: true },
+            },
+          },
+          {
+            type: "create_row",
+            databaseId: database.id,
+            values: { [text.id]: "follow up" },
+          },
+          { type: "notify", personPropertyId: person.id, message: "Done" },
+        ],
+      }
+    );
 
     const row1 = await buildRow(database, user);
     const row2 = await buildRow(database, user);
@@ -222,6 +258,72 @@ describe("databaseDuplicator", () => {
       values: { [text.id]: "from template", [relation.id]: [row1.id] },
       index: "a",
     });
+    const chart = await DatabaseView.create({
+      databaseId: database.id,
+      teamId: database.teamId,
+      name: "Chart",
+      type: DatabaseViewType.Chart,
+      index: "b",
+      config: {
+        chart: {
+          kind: "bar",
+          groupPropertyId: select.id,
+          calculation: "sum",
+          valuePropertyId: number.id,
+        },
+      },
+    });
+    await DatabaseView.create({
+      databaseId: database.id,
+      teamId: database.teamId,
+      name: "Form",
+      type: DatabaseViewType.Form,
+      index: "c",
+      config: {
+        form: {
+          questions: [
+            { propertyId: "title", required: true },
+            { propertyId: text.id, label: "Text" },
+          ],
+        },
+      },
+    });
+    const author = await buildUser({ teamId: user.teamId });
+    await DatabaseAutomation.create({
+      databaseId: database.id,
+      teamId: database.teamId,
+      createdById: author.id,
+      name: "When selected",
+      enabled: true,
+      trigger: {
+        type: "values_changed",
+        propertyId: select.id,
+        filter: {
+          propertyId: number.id,
+          operator: DatabaseFilterOperator.GreaterThan,
+          value: 1,
+        },
+      },
+      actions: [
+        { type: "set_values", values: { [text.id]: "changed" } },
+        {
+          type: "notify",
+          userIds: [author.id],
+          personPropertyId: person.id,
+          message: "Selected",
+        },
+      ],
+      index: "a",
+    });
+    await DatabaseCalendarFeed.create({
+      databaseId: database.id,
+      viewId: chart.id,
+      userId: user.id,
+      teamId: user.teamId,
+      tokenHash: DatabaseCalendarFeed.hashToken(
+        DatabaseCalendarFeed.generateToken()
+      ),
+    });
 
     const originalProperties = [
       text,
@@ -232,6 +334,8 @@ describe("databaseDuplicator", () => {
       formula,
       uniqueId,
       date,
+      person,
+      button,
     ];
     const originalIds = [
       database.id,
@@ -264,6 +368,9 @@ describe("databaseDuplicator", () => {
       copyRollup,
       copyFormula,
       copyUniqueId,
+      copyDate,
+      copyPerson,
+      copyButton,
     ] = properties;
     expect(copySelect.options.choices).toEqual(select.options.choices);
     expect(copyRelation.options.relationDatabaseId).toEqual(copy.id);
@@ -275,27 +382,87 @@ describe("databaseDuplicator", () => {
       `prop("${copyNumber.id}") * 2 + length(prop("${copyText.id}"))`
     );
     expect(copyUniqueId.options.prefix).toEqual("T");
+    expect(copyButton.options.label).toEqual("Done");
+    expect(copyButton.options.actions).toEqual([
+      {
+        type: "set_values",
+        values: {
+          [copyDate.id]: { $now: true },
+          [copyPerson.id]: { $actor: true },
+        },
+      },
+      {
+        type: "create_row",
+        databaseId: copy.id,
+        values: { [copyText.id]: "follow up" },
+      },
+      { type: "notify", personPropertyId: copyPerson.id, message: "Done" },
+    ]);
 
     const views = await DatabaseView.findAll({
       where: { databaseId: copy.id },
+      order: [["index", "ASC"]],
     });
     const templates = await DatabaseRowTemplate.findAll({
       where: { databaseId: copy.id },
     });
-    expect(views).toHaveLength(1);
+    expect(views).toHaveLength(3);
     expect(templates).toHaveLength(1);
-    expect(views[0].config.groupByPropertyId).toEqual(copySelect.id);
-    expect(views[0].config.columnWidths).toEqual({
+    const [copyBoard, copyChart, copyForm] = views;
+    expect(copyBoard.config.groupByPropertyId).toEqual(copySelect.id);
+    expect(copyBoard.config.columnWidths).toEqual({
       [copyText.id]: 120,
       title: 300,
     });
+    expect(copyChart.config.chart).toEqual({
+      kind: "bar",
+      groupPropertyId: copySelect.id,
+      calculation: "sum",
+      valuePropertyId: copyNumber.id,
+    });
+    expect(copyForm.config.form?.questions).toEqual([
+      { propertyId: "title", required: true },
+      { propertyId: copyText.id, label: "Text" },
+    ]);
     expect(templates[0].values[copyText.id]).toEqual("from template");
+
+    // Automations are copied turned off, by the user who duplicated them.
+    const automations = await DatabaseAutomation.findAll({
+      where: { databaseId: copy.id },
+    });
+    expect(automations).toHaveLength(1);
+    expect(automations[0].enabled).toBe(false);
+    expect(automations[0].createdById).toEqual(user.id);
+    expect(automations[0].trigger).toEqual({
+      type: "values_changed",
+      propertyId: copySelect.id,
+      filter: {
+        propertyId: copyNumber.id,
+        operator: DatabaseFilterOperator.GreaterThan,
+        value: 1,
+      },
+    });
+    expect(automations[0].actions).toEqual([
+      { type: "set_values", values: { [copyText.id]: "changed" } },
+      {
+        type: "notify",
+        userIds: [author.id],
+        personPropertyId: copyPerson.id,
+        message: "Selected",
+      },
+    ]);
+
+    // Calendar feeds belong to a user and are not copied.
+    expect(
+      await DatabaseCalendarFeed.count({ where: { databaseId: copy.id } })
+    ).toEqual(0);
 
     // No id of the original is left in the settings of the copy.
     const settings = JSON.stringify([
       properties.map((property) => property.options),
       views.map((view) => view.config),
       templates.map((template) => template.values),
+      automations.map((automation) => [automation.trigger, automation.actions]),
     ]);
     for (const id of originalIds) {
       expect(settings).not.toContain(id);

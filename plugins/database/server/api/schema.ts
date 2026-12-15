@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   DatabaseCalculation,
+  DatabaseFeatureValidation,
   DatabaseFilterOperator,
   DatabaseNoValueGroupId,
   DatabasePropertyType,
@@ -33,6 +34,70 @@ const ChoiceSchema = z.object({
   group: z.enum(["todo", "in_progress", "done"]).optional(),
 });
 
+/**
+ * A value an action writes: a value as a property stores it, the moment the
+ * action runs ($now) or the user it runs for ($actor). Whether the value fits
+ * its property is checked when the button or automation is saved.
+ */
+const ActionValueSchema = z.union([
+  z.object({ $now: z.literal(true) }).strict(),
+  z.object({ $actor: z.literal(true) }).strict(),
+  z.string().max(DatabaseValidation.maxTextLength),
+  z.number(),
+  z.boolean(),
+  z
+    .array(z.string().max(DatabaseValidation.maxTextLength))
+    .max(DatabaseValidation.maxRelations),
+  z.object({
+    start: z.string().max(40),
+    end: z.string().max(40).optional(),
+    time: z.boolean().optional(),
+  }),
+]);
+
+/** Action values by property id, the number written at once is limited. */
+const actionValues = <T extends z.ZodType>(value: T) =>
+  z
+    .record(z.uuid(), value)
+    .refine(
+      (val) => Object.keys(val).length <= DatabaseValidation.maxValuesPerUpdate,
+      {
+        error: `No more than ${DatabaseValidation.maxValuesPerUpdate} values can be written at once`,
+      }
+    );
+
+/** An action run by a button or an automation. */
+export const DatabaseActionSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("set_values"),
+    values: actionValues(ActionValueSchema.nullable()),
+  }),
+  z.object({
+    type: z.literal("create_row"),
+    databaseId: z.uuid(),
+    title: z.string().max(DocumentValidation.maxTitleLength).optional(),
+    values: actionValues(ActionValueSchema).optional(),
+  }),
+  z.object({
+    type: z.literal("notify"),
+    userIds: z
+      .array(z.uuid())
+      .max(DatabaseFeatureValidation.maxNotifyUsers)
+      .optional(),
+    personPropertyId: z.uuid().optional(),
+    message: z
+      .string()
+      .trim()
+      .min(1)
+      .max(DatabaseFeatureValidation.maxMessageLength),
+  }),
+]);
+
+/** The actions of a button or an automation, in order. */
+const actions = z
+  .array(DatabaseActionSchema)
+  .max(DatabaseFeatureValidation.maxActions);
+
 const PropertyOptionsSchema = z.object({
   choices: z.array(ChoiceSchema).max(DatabaseValidation.maxChoices).optional(),
   numberFormat: z.enum(["plain", "comma", "percent"]).optional(),
@@ -46,6 +111,11 @@ const PropertyOptionsSchema = z.object({
   formula: z.string().max(DatabaseValidation.maxFormulaLength).optional(),
   rollupCalculation: z
     .union([z.literal("show_original"), z.enum(DatabaseCalculation)])
+    .optional(),
+  actions: actions.optional(),
+  label: z
+    .string()
+    .max(DatabaseFeatureValidation.maxButtonLabelLength)
     .optional(),
 });
 
@@ -164,6 +234,57 @@ const groupIds = z
   .array(z.union([z.literal(DatabaseNoValueGroupId), z.uuid()]))
   .max(DatabaseValidation.maxChoices + 1);
 
+const ChartConfigSchema = z.object({
+  kind: z.enum(["bar", "horizontal_bar", "line", "donut"]),
+  groupPropertyId: z.uuid().optional(),
+  dateUnit: z.enum(["day", "week", "month", "quarter", "year"]).optional(),
+  calculation: z.enum(["count", "sum", "average", "min", "max"]).optional(),
+  valuePropertyId: z.uuid().optional(),
+  showValues: z.boolean().optional(),
+  sort: z.enum(["group", "asc", "desc"]).optional(),
+});
+
+const FormConfigSchema = z.object({
+  title: z
+    .string()
+    .max(DatabaseFeatureValidation.maxFormTitleLength)
+    .optional(),
+  description: z
+    .string()
+    .max(DatabaseFeatureValidation.maxFormTextLength)
+    .optional(),
+  questions: z
+    .array(
+      z.object({
+        propertyId: z.union([z.literal("title"), z.uuid()]),
+        label: z
+          .string()
+          .max(DatabaseFeatureValidation.maxFormTitleLength)
+          .optional(),
+        help: z
+          .string()
+          .max(DatabaseFeatureValidation.maxFormTextLength)
+          .optional(),
+        required: z.boolean().optional(),
+      })
+    )
+    .max(DatabaseFeatureValidation.maxFormQuestions)
+    .refine(
+      (questions) =>
+        new Set(questions.map((question) => question.propertyId)).size ===
+        questions.length,
+      { error: "A property can only be asked once" }
+    ),
+  submitLabel: z
+    .string()
+    .max(DatabaseFeatureValidation.maxFormSubmitLabelLength)
+    .optional(),
+  successMessage: z
+    .string()
+    .max(DatabaseFeatureValidation.maxFormTextLength)
+    .optional(),
+});
+
 const ViewConfigSchema = z.object({
   filters: filters.optional(),
   filterOperator: filterOperator.optional(),
@@ -232,6 +353,8 @@ const ViewConfigSchema = z.object({
     .optional(),
   linked: z.boolean().optional(),
   defaultRowTemplateId: z.uuid().nullable().optional(),
+  chart: ChartConfigSchema.optional(),
+  form: FormConfigSchema.optional(),
 });
 
 /** Values by property id. The format of each value depends on its property. */
@@ -464,10 +587,60 @@ export const DatabaseRowsCreateSchema = BaseSchema.extend({
     parentDocumentId: z.uuid().optional(),
     values: values.optional(),
     rowTemplateId: z.uuid().optional(),
+    /**
+     * The view the row is created from. When it is a form view of the
+     * database, its required questions must be answered.
+     */
+    viewId: z.uuid().optional(),
   }),
 });
 
 export type DatabaseRowsCreateReq = z.infer<typeof DatabaseRowsCreateSchema>;
+
+export const DatabaseRowsRunButtonSchema = BaseSchema.extend({
+  body: z.object({
+    /** The row the button is clicked on. */
+    documentId: z.uuid(),
+    /** The button property that is clicked. */
+    propertyId: z.uuid(),
+  }),
+});
+
+export type DatabaseRowsRunButtonReq = z.infer<
+  typeof DatabaseRowsRunButtonSchema
+>;
+
+export const DatabaseRowsAggregateSchema = BaseSchema.extend({
+  body: z.object({
+    databaseId: z.uuid(),
+    /** The chart view whose filters and settings are applied. */
+    viewId: z.uuid(),
+    /** Only rows whose title, text or choice names contain this text. */
+    query,
+  }),
+});
+
+export type DatabaseRowsAggregateReq = z.infer<
+  typeof DatabaseRowsAggregateSchema
+>;
+
+export const DatabaseRowsChartRowsSchema = BaseSchema.extend({
+  body: z.object({
+    databaseId: z.uuid(),
+    /** The chart view whose filters and settings are applied. */
+    viewId: z.uuid(),
+    /** The group of the chart whose rows are listed. */
+    groupId: z.string().max(DatabaseValidation.maxTextLength),
+    /** Only rows whose title, text or choice names contain this text. */
+    query,
+    /** The maximum number of rows returned. */
+    limit: z.number().int().min(1).max(100).optional(),
+  }),
+});
+
+export type DatabaseRowsChartRowsReq = z.infer<
+  typeof DatabaseRowsChartRowsSchema
+>;
 
 export const DatabaseRowsExportSchema = BaseSchema.extend({
   body: z.object({
@@ -485,6 +658,8 @@ export const DatabaseRowsExportSchema = BaseSchema.extend({
       .array(z.uuid())
       .max(DatabaseValidation.maxProperties)
       .optional(),
+    /** The format of the file, defaults to csv. */
+    format: z.enum(["csv", "xlsx"]).optional(),
   }),
 });
 
@@ -519,6 +694,17 @@ export const DatabaseRowsImportSchema = BaseSchema.extend({
 });
 
 export type DatabaseRowsImportReq = z.infer<typeof DatabaseRowsImportSchema>;
+
+export const DatabaseRowsParseSpreadsheetSchema = BaseSchema.extend({
+  body: z.object({
+    /** The database the rows of the spreadsheet are to be imported into. */
+    databaseId: z.uuid(),
+  }),
+});
+
+export type DatabaseRowsParseSpreadsheetReq = z.infer<
+  typeof DatabaseRowsParseSpreadsheetSchema
+>;
 
 export const DocumentPropertiesListSchema = BaseSchema.extend({
   body: z.object({
@@ -594,4 +780,105 @@ export const DatabaseRowTemplatesDeleteSchema = BaseSchema.extend({
 
 export type DatabaseRowTemplatesDeleteReq = z.infer<
   typeof DatabaseRowTemplatesDeleteSchema
+>;
+
+/** What starts an automation. */
+const AutomationTriggerSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("row_created") }),
+  z.object({
+    type: z.literal("values_changed"),
+    propertyId: z.uuid(),
+    filter: FilterSchema.optional(),
+  }),
+]);
+
+const automationName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(DatabaseFeatureValidation.maxAutomationNameLength);
+
+export const DatabaseAutomationsListSchema = BaseSchema.extend({
+  body: z.object({
+    databaseId: z.uuid(),
+  }),
+});
+
+export type DatabaseAutomationsListReq = z.infer<
+  typeof DatabaseAutomationsListSchema
+>;
+
+export const DatabaseAutomationsCreateSchema = BaseSchema.extend({
+  body: z.object({
+    databaseId: z.uuid(),
+    name: automationName,
+    enabled: z.boolean().optional(),
+    trigger: AutomationTriggerSchema,
+    actions,
+    index: index.optional(),
+  }),
+});
+
+export type DatabaseAutomationsCreateReq = z.infer<
+  typeof DatabaseAutomationsCreateSchema
+>;
+
+export const DatabaseAutomationsUpdateSchema = BaseSchema.extend({
+  body: z.object({
+    id: z.uuid(),
+    name: automationName.optional(),
+    enabled: z.boolean().optional(),
+    trigger: AutomationTriggerSchema.optional(),
+    actions: actions.optional(),
+    index: index.optional(),
+  }),
+});
+
+export type DatabaseAutomationsUpdateReq = z.infer<
+  typeof DatabaseAutomationsUpdateSchema
+>;
+
+export const DatabaseAutomationsDeleteSchema = BaseSchema.extend({
+  body: z.object({
+    id: z.uuid(),
+  }),
+});
+
+export type DatabaseAutomationsDeleteReq = z.infer<
+  typeof DatabaseAutomationsDeleteSchema
+>;
+
+export const DatabaseCalendarFeedsListSchema = BaseSchema.extend({
+  body: z.object({
+    /** The calendar view whose feeds of the user are listed. */
+    viewId: z.uuid(),
+  }),
+});
+
+export type DatabaseCalendarFeedsListReq = z.infer<
+  typeof DatabaseCalendarFeedsListSchema
+>;
+
+export const DatabaseCalendarFeedsCreateSchema = BaseSchema.extend({
+  body: z.object({
+    /**
+     * The calendar view to publish. A feed the user already has for the view
+     * is given a new token.
+     */
+    viewId: z.uuid(),
+  }),
+});
+
+export type DatabaseCalendarFeedsCreateReq = z.infer<
+  typeof DatabaseCalendarFeedsCreateSchema
+>;
+
+export const DatabaseCalendarFeedsDeleteSchema = BaseSchema.extend({
+  body: z.object({
+    id: z.uuid(),
+  }),
+});
+
+export type DatabaseCalendarFeedsDeleteReq = z.infer<
+  typeof DatabaseCalendarFeedsDeleteSchema
 >;

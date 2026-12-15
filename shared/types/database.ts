@@ -25,6 +25,11 @@ export enum DatabasePropertyType {
   File = "file",
   Rollup = "rollup",
   Formula = "formula",
+  /**
+   * A button that runs actions on the row it is clicked on. A button holds no
+   * value, its actions and label are stored in the options of the property.
+   */
+  Button = "button",
 }
 
 /** The layout a database view displays its rows in. */
@@ -35,6 +40,10 @@ export enum DatabaseViewType {
   Timeline = "timeline",
   List = "list",
   Gallery = "gallery",
+  /** A chart of the rows, grouped and aggregated by the settings of the view. */
+  Chart = "chart",
+  /** A form that creates a row from the answers to its questions. */
+  Form = "form",
 }
 
 /** The group a choice of a status property belongs to. */
@@ -89,6 +98,10 @@ export type DatabasePropertyOptions = {
    * display of a number result is set by numberFormat.
    */
   formula?: string;
+  /** The actions a button property runs when it is clicked, in order. */
+  actions?: DatabaseAction[];
+  /** The text shown on a button property, the name of the property when unset. */
+  label?: string;
 };
 
 /** The value of a date property. */
@@ -378,10 +391,20 @@ export type DatabaseViewConfig = {
    * template that was deleted falls back to the default of the database.
    */
   defaultRowTemplateId?: string | null;
+  /** Settings of the chart. */
+  chart?: DatabaseChartConfig;
+  /** Settings of the form. */
+  form?: DatabaseFormConfig;
 };
 
 /** The id of the group of rows that have no value for the grouping property. */
 export const DatabaseNoValueGroupId = "none";
+
+/**
+ * The id of the group of a chart that holds the rows of the groups beyond
+ * DatabaseFeatureValidation.maxChartGroups.
+ */
+export const DatabaseOtherGroupId = "other";
 
 /** Settings of a board view. */
 export type DatabaseBoardConfig = {
@@ -409,4 +432,213 @@ export type DatabaseColorRule = {
   filter: DatabaseFilter;
   /** The color of the rows, one of the colors of the choices as a hex value. */
   color: string;
+};
+
+/**
+ * A value an action writes to a property: a value as the property stores it,
+ * the moment the action runs for a date property, or the user the action
+ * runs for for a person property.
+ */
+export type DatabaseActionValue =
+  | DatabasePropertyValue
+  | { $now: true }
+  | { $actor: true };
+
+/** An action run by a button or an automation. */
+export type DatabaseAction =
+  | {
+      /** Writes values to the row the action runs on. */
+      type: "set_values";
+      /** The values to write by property id, where null clears the value. */
+      values: Record<string, DatabaseActionValue | null>;
+    }
+  | {
+      /** Creates a row in a database. */
+      type: "create_row";
+      /** The database the row is created in. */
+      databaseId: string;
+      /** The title of the new row, if any. */
+      title?: string;
+      /** The values of the new row by property id of that database. */
+      values?: Record<string, DatabaseActionValue>;
+    }
+  | {
+      /** Sends a notification in the app. */
+      type: "notify";
+      /** The users to notify. */
+      userIds?: string[];
+      /** A person property of the row whose users are notified as well. */
+      personPropertyId?: string;
+      /** The text of the notification, shown as plain text. */
+      message: string;
+    };
+
+/** What starts an automation of a database. */
+export type DatabaseAutomationTrigger =
+  | {
+      /** A row is created in the database. */
+      type: "row_created";
+    }
+  | {
+      /** The value of a property of a row changes. */
+      type: "values_changed";
+      /** The property whose value is watched. */
+      propertyId: string;
+      /** A condition the row must match after the change, if any. */
+      filter?: DatabaseFilter;
+    };
+
+/** An automation of a database: actions run when a trigger occurs. */
+export type DatabaseAutomation = {
+  /** Unique identifier of the automation, a UUID. */
+  id: string;
+  /** The database the automation belongs to. */
+  databaseId: string;
+  /** The name the automation is listed by. */
+  name: string;
+  /** Whether the automation runs. */
+  enabled: boolean;
+  /** What starts the automation. */
+  trigger: DatabaseAutomationTrigger;
+  /** The actions run in order when the automation starts. */
+  actions: DatabaseAction[];
+  /** The fractional index that orders the automation in the list. */
+  index: string;
+  /** The user who created the automation. */
+  createdById: string;
+  /** When the automation was created, as an ISO 8601 timestamp. */
+  createdAt: string;
+  /** When the automation was last changed, as an ISO 8601 timestamp. */
+  updatedAt: string;
+};
+
+/** Settings of a chart view. */
+export type DatabaseChartConfig = {
+  /** The kind of chart. */
+  kind: "bar" | "horizontal_bar" | "line" | "donut";
+  /**
+   * The property the rows are grouped by, one of the types of
+   * DatabaseChartGroupTypes. When unset all rows form one group.
+   */
+  groupPropertyId?: string;
+  /** The period dates are grouped by, and when unset it is month. */
+  dateUnit?: "day" | "week" | "month" | "quarter" | "year";
+  /** The calculation applied to each group, and when unset it is count. */
+  calculation?: "count" | "sum" | "average" | "min" | "max";
+  /** The number property the calculation reads, unused by count. */
+  valuePropertyId?: string;
+  /** Whether the value of each group is shown on the chart. */
+  showValues?: boolean;
+  /** The order of the groups, and when unset it is group. */
+  sort?: "group" | "asc" | "desc";
+};
+
+/** The property types a chart can group rows by. */
+export const DatabaseChartGroupTypes: readonly DatabasePropertyType[] = [
+  DatabasePropertyType.Text,
+  DatabasePropertyType.Select,
+  DatabasePropertyType.MultiSelect,
+  DatabasePropertyType.Status,
+  DatabasePropertyType.Person,
+  DatabasePropertyType.Checkbox,
+  DatabasePropertyType.Date,
+  DatabasePropertyType.Url,
+  DatabasePropertyType.Email,
+  DatabasePropertyType.Phone,
+  DatabasePropertyType.CreatedTime,
+  DatabasePropertyType.CreatedBy,
+  DatabasePropertyType.UpdatedTime,
+  DatabasePropertyType.UpdatedBy,
+];
+
+/** A question of a form view, which fills one property of the new row. */
+export type DatabaseFormQuestion = {
+  /** The property the answer is written to, a property id or "title". */
+  propertyId: string;
+  /** The question shown, the name of the property when unset. */
+  label?: string;
+  /** A description shown below the question. */
+  help?: string;
+  /** Whether the question must be answered. */
+  required?: boolean;
+};
+
+/** Settings of a form view. */
+export type DatabaseFormConfig = {
+  /** The title of the form, the name of the view when unset. */
+  title?: string;
+  /** A description shown above the questions. */
+  description?: string;
+  /** The questions of the form, in order. */
+  questions: DatabaseFormQuestion[];
+  /** The text of the submit button. */
+  submitLabel?: string;
+  /** The message shown after the form is submitted. */
+  successMessage?: string;
+};
+
+/** A group of rows of a chart and the value calculated for it. */
+export type DatabaseChartGroup = {
+  /**
+   * The id of the group: the id of a choice or user, the value itself, the
+   * first day of a period as YYYY-MM-DD, DatabaseNoValueGroupId for the rows
+   * without a value or DatabaseOtherGroupId for the remaining groups.
+   */
+  id: string;
+  /** The name the group is shown by. */
+  name: string;
+  /** The color of the group as a hex value, if any. */
+  color?: string | null;
+  /** The value calculated for the group, null if there is nothing to calculate. */
+  value: number | null;
+  /** The number of rows in the group. */
+  count: number;
+};
+
+/** The result of the aggregation of the rows of a chart. */
+export type DatabaseAggregateResult = {
+  /** The groups of the chart, in the order of the chart. */
+  groups: DatabaseChartGroup[];
+  /** The number of rows that match the conditions of the view. */
+  total: number;
+};
+
+/** A calendar feed that publishes a calendar view as an iCalendar file. */
+export type DatabaseCalendarFeed = {
+  /** Unique identifier of the feed, a UUID. */
+  id: string;
+  /** The calendar view the feed publishes. */
+  viewId: string;
+  /** The database of the view. */
+  databaseId: string;
+  /** When the feed was created, as an ISO 8601 timestamp. */
+  createdAt: string;
+};
+
+/** Limits that apply to actions, automations, charts, forms and feeds. */
+export const DatabaseFeatureValidation = {
+  /** The maximum number of actions of a button or an automation. */
+  maxActions: 10,
+  /** The maximum length of the message of a notify action. */
+  maxMessageLength: 1000,
+  /** The maximum number of users a notify action names. */
+  maxNotifyUsers: 50,
+  /** The maximum length of the label of a button. */
+  maxButtonLabelLength: 100,
+  /** The maximum length of the name of an automation. */
+  maxAutomationNameLength: 255,
+  /** The maximum number of automations of a database. */
+  maxAutomations: 50,
+  /** The maximum number of groups of a chart, the rest are combined. */
+  maxChartGroups: 200,
+  /** The maximum number of questions of a form. */
+  maxFormQuestions: 100,
+  /** The maximum length of the title of a form or the label of a question. */
+  maxFormTitleLength: 200,
+  /** The maximum length of a description, help or success message of a form. */
+  maxFormTextLength: 1000,
+  /** The maximum length of the text of the submit button of a form. */
+  maxFormSubmitLabelLength: 100,
+  /** The maximum number of events of a calendar feed. */
+  maxFeedEvents: 2000,
 };

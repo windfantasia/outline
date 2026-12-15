@@ -1,6 +1,7 @@
 import { observer } from "mobx-react";
 import { DatabasePropertyType } from "@shared/types";
 import { DatabasePropertyHelper } from "@shared/utils/DatabasePropertyHelper";
+import { ButtonCell } from "./cells/ButtonCell";
 import { ChoiceCell } from "./cells/ChoiceCell";
 import { ComputedCell } from "./cells/ComputedCell";
 import { DateCell } from "./cells/DateCell";
@@ -18,6 +19,18 @@ export { formatNumber } from "./cells/formatNumber";
  */
 const PropertyValue = observer(function PropertyValue_(props: CellProps) {
   const { property, value, readOnly, onChange } = props;
+
+  // A button holds no value, so it is shown even though nothing is stored.
+  if (property.type === DatabasePropertyType.Button) {
+    return (
+      <ButtonCell
+        property={property}
+        documentId={props.documentId}
+        readOnly={readOnly}
+        compact={props.compact}
+      />
+    );
+  }
 
   if (DatabasePropertyHelper.isComputed(property.type)) {
     return (

@@ -27,6 +27,8 @@ export enum NotificationEventType {
   Features = "emails.features",
   ExportCompleted = "emails.export_completed",
   RequestDocumentAccess = "access_requests.create",
+  /** A notify action of a database automation or button, shown in the app. */
+  DatabaseAutomation = "database_automations.notify",
 }
 
 /** Channels that a notification can be delivered through. */
@@ -39,6 +41,8 @@ export enum NotificationChannelType {
 /** Extra data stored on a notification. */
 export type NotificationData = {
   emoji?: string;
+  /** The text of the notification, displayed as plain text. */
+  message?: string;
 };
 
 /** A user's notification settings, by event and optionally by channel. */
@@ -75,6 +79,7 @@ export const NotificationEventDefaults: Record<NotificationEventType, boolean> =
     [NotificationEventType.AddUserToGroup]: true,
     [NotificationEventType.RemoveUserFromGroup]: true,
     [NotificationEventType.RequestDocumentAccess]: true,
+    [NotificationEventType.DatabaseAutomation]: true,
   };
 
 /** Notices shown to the user from the `notice` query parameter. */

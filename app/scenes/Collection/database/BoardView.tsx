@@ -407,7 +407,7 @@ const Card = observer(function Card_({
   disabled,
   properties,
 }: CardProps) {
-  const { database, documents } = useStores();
+  const { database, documents, policies } = useStores();
   const theme = useTheme();
   const { attributes, listeners, setNodeRef, transform, isDragging } =
     useDraggable({ id, disabled });
@@ -433,18 +433,23 @@ const Card = observer(function Card_({
       {properties.map((property) => {
         const value = database.getValue(id, property.id);
         const empty =
-          property.type === DatabasePropertyType.Rollup
-            ? isRollupEmpty(database.getRollup(id, property.id))
-            : property.type === DatabasePropertyType.Formula
-              ? !database.getFormula(id, property.id)
-              : value === undefined || value === false;
+          property.type === DatabasePropertyType.Button
+            ? false
+            : property.type === DatabasePropertyType.Rollup
+              ? isRollupEmpty(database.getRollup(id, property.id))
+              : property.type === DatabasePropertyType.Formula
+                ? !database.getFormula(id, property.id)
+                : value === undefined || value === false;
         return empty ? null : (
           <CardValue key={property.id} title={property.name}>
             <PropertyValue
               property={property}
               documentId={id}
               value={value}
-              readOnly
+              readOnly={
+                property.type !== DatabasePropertyType.Button ||
+                !policies.abilities(id).update
+              }
               compact
               onChange={() => undefined}
             />

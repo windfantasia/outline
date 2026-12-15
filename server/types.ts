@@ -32,6 +32,7 @@ import type {
   WebhookSubscription,
   Pin,
   Database,
+  DatabaseAutomation,
   DatabaseProperty,
   DatabaseView,
   Star,
@@ -269,6 +270,8 @@ export type DocumentEvent = BaseEvent<Document> &
         collectionId: string;
         data?: {
           source?: "import";
+          /** Set when the document is a row created by an automation. */
+          automationId?: string;
         };
       }
     | {
@@ -465,7 +468,19 @@ export type DocumentPropertiesEvent = BaseEvent<Document> & {
   data: {
     /** The properties whose value was written or cleared. */
     propertyIds: string[];
+    /** Set when the values were written by an automation. */
+    automationId?: string;
   };
+};
+
+export type DatabaseAutomationEvent = BaseEvent<DatabaseAutomation> & {
+  name:
+    | "database_automations.create"
+    | "database_automations.update"
+    | "database_automations.delete";
+  modelId: string;
+  /** Set on a delete event: the name and the database of the automation. */
+  data?: { name?: string; databaseId?: string };
 };
 
 export type PinEvent = BaseEvent<Pin> & {
@@ -613,6 +628,7 @@ export type Event =
   | DatabasePropertyEvent
   | DatabaseViewEvent
   | DocumentPropertiesEvent
+  | DatabaseAutomationEvent
   | CommentEvent
   | StarEvent
   | CollectionEvent

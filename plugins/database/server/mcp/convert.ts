@@ -3,6 +3,7 @@ import fractionalIndex from "fractional-index";
 import { z } from "zod";
 import {
   DatabaseCalculation,
+  DatabaseFeatureValidation,
   DatabaseNoValueGroupId,
   DatabasePropertyType,
   type DatabaseFilter,
@@ -24,6 +25,7 @@ import { ValidationError } from "@server/errors";
 import { DatabaseProperty, type Document, type User } from "@server/models";
 import type { Context } from "@server/types";
 import { loadCsvLookups, loadRowsContext } from "../api/database";
+import { DatabaseActionSchema } from "../api/schema";
 import { loadDatabase } from "../helpers/databaseAccess";
 import {
   conditionSchema,
@@ -266,6 +268,27 @@ function fromViewConfig(config: DatabaseViewConfig, properties: Properties) {
     })),
     linked: config.linked,
     defaultRowTemplateId: config.defaultRowTemplateId,
+    chart: config.chart && {
+      kind: config.chart.kind,
+      groupProperty: nameOf(properties, config.chart.groupPropertyId),
+      dateUnit: config.chart.dateUnit,
+      calculation: config.chart.calculation,
+      valueProperty: nameOf(properties, config.chart.valuePropertyId),
+      showValues: config.chart.showValues,
+      sort: config.chart.sort,
+    },
+    form: config.form && {
+      ...config.form,
+      questions: config.form.questions.map((question) => ({
+        property:
+          question.propertyId === titleKey
+            ? titleKey
+            : nameOf(properties, question.propertyId),
+        label: question.label,
+        help: question.help,
+        required: question.required,
+      })),
+    },
   };
 }
 
@@ -439,6 +462,85 @@ export const viewConfigFields = {
     .optional()
     .describe(
       'The id of the row template new rows of the view start from. null starts them from an empty page, "" uses the default template of the database again.'
+    ),
+  chart: z
+    .object({
+      kind: z
+        .enum(["bar", "horizontal_bar", "line", "donut"])
+        .optional()
+        .describe("The kind of chart. Defaults to bar."),
+      groupProperty: propertyRef
+        .nullable()
+        .optional()
+        .describe(
+          "The property rows are grouped by, such as a select, status, person, checkbox, date or text property. null puts all rows in one group."
+        ),
+      dateUnit: z
+        .enum(["day", "week", "month", "quarter", "year"])
+        .optional()
+        .describe("The period a date property groups rows by."),
+      calculation: z
+        .enum(["count", "sum", "average", "min", "max"])
+        .optional()
+        .describe(
+          "What each group shows: the number of rows, or a calculation over valueProperty."
+        ),
+      valueProperty: propertyRef
+        .nullable()
+        .optional()
+        .describe("The number property a calculation other than count reads."),
+      showValues: z.boolean().optional(),
+      sort: z
+        .enum(["group", "asc", "desc"])
+        .optional()
+        .describe(
+          "The order of the groups: that of the property, or by their value."
+        ),
+    })
+    .optional()
+    .describe("Settings of a chart view."),
+  form: z
+    .object({
+      title: z
+        .string()
+        .max(DatabaseFeatureValidation.maxFormTitleLength)
+        .optional(),
+      description: z
+        .string()
+        .max(DatabaseFeatureValidation.maxFormTextLength)
+        .optional(),
+      questions: z
+        .array(
+          z.object({
+            property: propertyRef.describe(
+              'The property the answer fills, by name or id, or "title".'
+            ),
+            label: z
+              .string()
+              .max(DatabaseFeatureValidation.maxFormTitleLength)
+              .optional(),
+            help: z
+              .string()
+              .max(DatabaseFeatureValidation.maxFormTextLength)
+              .optional(),
+            required: z.boolean().optional(),
+          })
+        )
+        .max(DatabaseFeatureValidation.maxFormQuestions)
+        .optional()
+        .describe("The questions of the form, in order. Replaces the list."),
+      submitLabel: z
+        .string()
+        .max(DatabaseFeatureValidation.maxFormSubmitLabelLength)
+        .optional(),
+      successMessage: z
+        .string()
+        .max(DatabaseFeatureValidation.maxFormTextLength)
+        .optional(),
+    })
+    .optional()
+    .describe(
+      "Settings of a form view, which creates a row from the answers. Computed and button properties cannot be asked."
     ),
 };
 
@@ -675,6 +777,33 @@ export function toViewConfig(
   } else if (input.defaultRowTemplateId !== undefined) {
     config.defaultRowTemplateId = input.defaultRowTemplateId;
   }
+  if (input.chart) {
+    const { groupProperty, valueProperty, ...rest } = input.chart;
+    config.chart = {
+      kind: "bar",
+      ...config.chart,
+      ...Object.fromEntries(
+        Object.entries(rest).filter(([, value]) => value !== undefined)
+      ),
+      groupPropertyId: optionalId(groupProperty, config.chart?.groupPropertyId),
+      valuePropertyId: optionalId(valueProperty, config.chart?.valuePropertyId),
+    };
+  }
+  if (input.form) {
+    const { questions, ...rest } = input.form;
+    config.form = {
+      ...config.form,
+      ...Object.fromEntries(
+        Object.entries(rest).filter(([, value]) => value !== undefined)
+      ),
+      questions: questions
+        ? questions.map(({ property, ...question }) => ({
+            ...question,
+            propertyId: columnKey(properties, property),
+          }))
+        : (config.form?.questions ?? []),
+    };
+  }
 
   // Removed settings must not be sent as keys without a value.
   return JSON.parse(JSON.stringify(config)) as DatabaseViewConfig;
@@ -778,6 +907,18 @@ export const optionFields = {
     .describe(
       'For a formula: the expression, which reads other properties with prop("Name"), for example prop("Price") * prop("Quantity") or if(prop("Done"), "Closed", "Open").'
     ),
+  label: z
+    .string()
+    .max(DatabaseFeatureValidation.maxButtonLabelLength)
+    .optional()
+    .describe("For a button: the text on the button. Defaults to its name."),
+  actions: z
+    .array(DatabaseActionSchema)
+    .max(DatabaseFeatureValidation.maxActions)
+    .optional()
+    .describe(
+      'For a button: the actions run in order on the row it is clicked on, which refer to properties and databases by id. set_values writes values by property id, { "$now": true } sets a date to now and { "$actor": true } sets a person to the user who clicks; create_row creates a row in a database; notify sends a message to userIds and the people of personPropertyId. Replaces the list.'
+    ),
 };
 
 const optionsSchema = z.object(optionFields);
@@ -880,6 +1021,12 @@ export async function toOptions(
     }
     options.formula = stored.formula;
   }
+  if (input.label !== undefined) {
+    options.label = input.label;
+  }
+  if (input.actions !== undefined) {
+    options.actions = input.actions;
+  }
   return options;
 }
 
@@ -921,6 +1068,10 @@ export function describeProperty(
     }),
     ...(formula && {
       formula: "formula" in formula ? formula.formula : options.formula,
+    }),
+    ...(property.type === DatabasePropertyType.Button && {
+      label: options.label,
+      actions: options.actions ?? [],
     }),
   };
 }

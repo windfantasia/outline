@@ -2,7 +2,9 @@ import {
   BulletedListIcon,
   CalendarIcon,
   GraphIcon,
+  GrowIcon,
   ImageIcon,
+  NotepadIcon,
   SplitIcon,
   TableIcon,
 } from "outline-icons";
@@ -50,6 +52,16 @@ export function useViewLayouts(): ViewLayout[] {
       type: DatabaseViewType.Timeline,
       name: t("Timeline"),
       icon: <GraphIcon size={20} />,
+    },
+    {
+      type: DatabaseViewType.Chart,
+      name: t("Chart"),
+      icon: <GrowIcon size={20} />,
+    },
+    {
+      type: DatabaseViewType.Form,
+      name: t("Form"),
+      icon: <NotepadIcon size={20} />,
     },
   ];
 }

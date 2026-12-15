@@ -180,6 +180,158 @@ describe("DatabaseStore", () => {
     });
   });
 
+  describe("createRow with a form view", () => {
+    it("should send the view so that required questions are checked", async () => {
+      stores.database.views.set(summary.id, [
+        {
+          id: "form-1",
+          databaseId: summary.id,
+          name: "Form",
+          type: DatabaseViewType.Form,
+          config: {},
+          index: "a",
+        },
+      ]);
+      post.mockResolvedValue({
+        data: { document: { id: "row-1", title: "" }, values: [] },
+      });
+      await stores.database.createRow(summary.id, { viewId: "form-1" });
+
+      expect(post.mock.lastCall?.[1]).toMatchObject({ viewId: "form-1" });
+    });
+  });
+
+  describe("automations", () => {
+    const automation = (id: string, index: string) => ({
+      id,
+      databaseId: summary.id,
+      name: id,
+      enabled: true,
+      trigger: { type: "row_created" as const },
+      actions: [],
+      index,
+      createdById: "user-1",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    beforeEach(() => stores.database.automations.clear());
+
+    it("should list automations in order of their index", async () => {
+      post.mockResolvedValue({
+        data: [automation("b", "b"), automation("a", "a")],
+      });
+      await stores.database.fetchAutomations(summary.id);
+
+      expect(
+        stores.database.automationsFor(summary.id).map((a) => a.id)
+      ).toEqual(["a", "b"]);
+    });
+
+    it("should keep the list up to date when changed and deleted", async () => {
+      const first = automation("a", "a");
+      post.mockResolvedValueOnce({ data: first });
+      await stores.database.createAutomation(summary.id, {
+        name: "a",
+        trigger: first.trigger,
+        actions: [],
+      });
+      post.mockResolvedValueOnce({ data: { ...first, name: "renamed" } });
+      await stores.database.updateAutomation(first, { name: "renamed" });
+
+      expect(stores.database.automationsFor(summary.id)).toHaveLength(1);
+      expect(stores.database.automationsFor(summary.id)[0].name).toBe(
+        "renamed"
+      );
+
+      post.mockResolvedValueOnce({});
+      await stores.database.deleteAutomation(first);
+      expect(stores.database.automationsFor(summary.id)).toEqual([]);
+    });
+  });
+
+  describe("runButton", () => {
+    it("should run the button and load the row again", async () => {
+      post.mockImplementation(async (path: string) =>
+        path === "/databaseRows.runButton"
+          ? { data: { createdDocumentIds: ["row-2"] } }
+          : { data: [], databaseId: summary.id }
+      );
+      const ids = await stores.database.runButton("row-1", "property-1");
+
+      expect(ids).toEqual(["row-2"]);
+      expect(post).toHaveBeenCalledWith("/databaseRows.runButton", {
+        documentId: "row-1",
+        propertyId: "property-1",
+      });
+      expect(post).toHaveBeenCalledWith("/documentProperties.list", {
+        documentId: "row-1",
+      });
+    });
+  });
+
+  describe("parseSpreadsheet", () => {
+    it("should send the file as a form and return the rows", async () => {
+      post.mockResolvedValue({ data: { rows: [["Name"], ["A"]] } });
+      const file = new File(["x"], "rows.xlsx");
+      const rows = await stores.database.parseSpreadsheet(summary.id, file);
+
+      expect(rows).toEqual([["Name"], ["A"]]);
+      const body = post.mock.lastCall?.[1];
+      expect(body).toBeInstanceOf(FormData);
+      expect((body as FormData).get("databaseId")).toBe(summary.id);
+    });
+  });
+
+  describe("calendar feeds", () => {
+    it("should list, create and delete feeds", async () => {
+      post.mockResolvedValueOnce({ data: [{ id: "feed-1" }] });
+      expect(await stores.database.fetchCalendarFeeds("view-1")).toHaveLength(
+        1
+      );
+      expect(post).toHaveBeenLastCalledWith("/databaseCalendarFeeds.list", {
+        viewId: "view-1",
+      });
+
+      post.mockResolvedValueOnce({
+        data: { feed: { id: "feed-2" }, url: "https://example.com/feed" },
+      });
+      const created = await stores.database.createCalendarFeed("view-1");
+      expect(created.url).toBe("https://example.com/feed");
+
+      post.mockResolvedValueOnce({});
+      await stores.database.deleteCalendarFeed("feed-2");
+      expect(post).toHaveBeenLastCalledWith("/databaseCalendarFeeds.delete", {
+        id: "feed-2",
+      });
+    });
+  });
+
+  describe("charts", () => {
+    it("should aggregate and list the rows of a group", async () => {
+      post.mockResolvedValueOnce({ data: { groups: [], total: 0 } });
+      expect(await stores.database.aggregate(summary.id, "view-1")).toEqual({
+        groups: [],
+        total: 0,
+      });
+      expect(post).toHaveBeenLastCalledWith("/databaseRows.aggregate", {
+        databaseId: summary.id,
+        viewId: "view-1",
+      });
+
+      post.mockResolvedValueOnce({ data: [] });
+      await stores.database.chartRows(summary.id, "view-1", "group-1", {
+        limit: 10,
+      });
+      expect(post).toHaveBeenLastCalledWith("/databaseRows.chartRows", {
+        databaseId: summary.id,
+        viewId: "view-1",
+        groupId: "group-1",
+        limit: 10,
+      });
+    });
+  });
+
   describe("refreshDatabases", () => {
     it("should load the databases that were loaded before again", async () => {
       post.mockResolvedValue({ data: [] });

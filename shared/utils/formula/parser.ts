@@ -217,7 +217,52 @@ class Parser {
         position: token.start,
       };
     }
-    return this.parsePrimary();
+    return this.parseMethods(this.parsePrimary());
+  }
+
+  /**
+   * Reads the method calls that follow a value, as in x.map(current * 2),
+   * each a call of the function with the value as first argument.
+   */
+  private parseMethods(receiver: FormulaNode): FormulaNode {
+    let node = receiver;
+    let levels = 0;
+    while (this.peek().type === "dot") {
+      const dot = this.next();
+      const name = this.next();
+      if (name.type !== "ident") {
+        throw new ParseError(
+          "Expected the name of a function after .",
+          name.start
+        );
+      }
+      const open = this.next();
+      if (open.type !== "paren" || open.value !== "(") {
+        throw new ParseError(`Expected ( after ${name.value}`, open.start);
+      }
+      this.enter(dot.start);
+      levels++;
+      const args = this.parseArguments();
+      if (
+        name.value.toLowerCase() === "prop" &&
+        (args.length !== 1 || args[0].type !== "string")
+      ) {
+        throw new ParseError(
+          'prop() takes the id of a property as a string, such as current.prop("id")',
+          name.start
+        );
+      }
+      node = {
+        type: "call",
+        name: name.value,
+        args: [node, ...args],
+        position: name.start,
+      };
+    }
+    for (; levels > 0; levels--) {
+      this.leave();
+    }
+    return node;
   }
 
   private parsePrimary(): FormulaNode {
@@ -242,6 +287,9 @@ class Parser {
           return this.parseCall(token);
         }
         const lower = token.value.toLowerCase();
+        if (lower === "current" || lower === "index") {
+          return { type: "variable", name: lower, position: token.start };
+        }
         if (lower === "true" || lower === "false") {
           return {
             type: "boolean",
@@ -271,29 +319,34 @@ class Parser {
     }
   }
 
-  private parseCall(name: FormulaToken & { type: "ident" }): FormulaNode {
+  /** Reads the arguments of a call, after the opening parenthesis. */
+  private parseArguments(): FormulaNode[] {
     const args: FormulaNode[] = [];
     const first = this.peek();
     if (first.type === "paren" && first.value === ")") {
       this.next();
-    } else {
-      for (;;) {
-        args.push(this.parseOr());
-        const token = this.next();
-        if (token.type === "comma") {
-          continue;
-        }
-        if (token.type === "paren" && token.value === ")") {
-          break;
-        }
-        throw new ParseError(
-          token.type === "eof"
-            ? "Missing closing parenthesis"
-            : "Expected , or )",
-          token.start
-        );
-      }
+      return args;
     }
+    for (;;) {
+      args.push(this.parseOr());
+      const token = this.next();
+      if (token.type === "comma") {
+        continue;
+      }
+      if (token.type === "paren" && token.value === ")") {
+        return args;
+      }
+      throw new ParseError(
+        token.type === "eof"
+          ? "Missing closing parenthesis"
+          : "Expected , or )",
+        token.start
+      );
+    }
+  }
+
+  private parseCall(name: FormulaToken & { type: "ident" }): FormulaNode {
+    const args = this.parseArguments();
 
     if (name.value.toLowerCase() === "prop") {
       const [arg] = args;

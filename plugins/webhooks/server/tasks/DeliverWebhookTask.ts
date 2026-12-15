@@ -337,6 +337,9 @@ export default class DeliverWebhookTask extends BaseTask<Props> {
       case "database_views.update":
       case "database_views.delete":
       case "documents.properties_update":
+      case "database_automations.create":
+      case "database_automations.update":
+      case "database_automations.delete":
         // Ignored
         return;
       default:

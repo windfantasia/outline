@@ -45,6 +45,31 @@ export function formulaReferences(ast: FormulaNode): string[] {
 }
 
 /**
+ * Tells whether a formula reads properties of related rows, with a method
+ * such as current.prop("id").
+ *
+ * @param ast the formula as read by parseFormula.
+ * @returns true when the formula reads a property of a related row.
+ */
+export function formulaReadsRelatedRows(ast: FormulaNode): boolean {
+  switch (ast.type) {
+    case "unary":
+      return formulaReadsRelatedRows(ast.operand);
+    case "binary":
+      return (
+        formulaReadsRelatedRows(ast.left) || formulaReadsRelatedRows(ast.right)
+      );
+    case "call":
+      return (
+        (ast.name.toLowerCase() === "prop" && ast.args.length === 2) ||
+        ast.args.some(formulaReadsRelatedRows)
+      );
+    default:
+      return false;
+  }
+}
+
+/**
  * Finds the property a key written in prop() stands for. The id is tried
  * first, then the name without regard to case. "title" is the title of the
  * row and never a property by name.
@@ -82,7 +107,11 @@ function convertReferences(
   const edits: { start: number; end: number; text: string }[] = [];
   for (let i = 0; i + 2 < tokens.length; i++) {
     const [name, open, arg] = [tokens[i], tokens[i + 1], tokens[i + 2]];
+    // A method such as current.prop("id") reads a related row by id, and is
+    // left as it is.
+    const isMethod = i > 0 && tokens[i - 1].type === "dot";
     if (
+      !isMethod &&
       name.type === "ident" &&
       name.value.toLowerCase() === "prop" &&
       open.type === "paren" &&
@@ -234,6 +263,8 @@ function inferType(
       return "text";
     case "boolean":
       return "boolean";
+    case "variable":
+      return node.name === "index" ? "number" : "unknown";
     case "prop": {
       const property = findFormulaProperty(node.key, properties);
       if (!property) {

@@ -613,7 +613,9 @@ const TableView = observer(function TableView_({
               documentId={id}
               value={database.getValue(id, property.id)}
               readOnly={
-                !canUpdate || DatabasePropertyHelper.isComputed(property.type)
+                !canUpdate ||
+                (DatabasePropertyHelper.isComputed(property.type) &&
+                  property.type !== DatabasePropertyType.Button)
               }
               onChange={(value) =>
                 database

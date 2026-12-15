@@ -7,15 +7,23 @@ import type { DatabaseCsvLookups } from "@shared/utils/DatabaseCsvHelper";
 import {
   evaluateFormula,
   findFormulaProperty,
+  formulaReadsRelatedRows,
   formulaReferences,
   orderFormulas,
   parseFormula,
   toFormulaInput,
+  toFormulaListInput,
   type FormulaInput,
   type FormulaNode,
 } from "@shared/utils/formula";
-import { User, type DatabaseProperty } from "@server/models";
+import {
+  DatabaseProperty,
+  Document,
+  DocumentPropertyValue,
+  User,
+} from "@server/models";
 import type { Context } from "@server/types";
+import { databaseIdsOf } from "./databaseScope";
 
 /** A row that formulas are calculated for. */
 export type FormulaRow = {
@@ -64,7 +72,24 @@ export type FormulaPlan = {
   failed: Map<string, DatabaseFormulaValue>;
   /** The properties the formulas read, by id. */
   referenced: Map<string, DatabaseProperty>;
+  /** Whether a formula reads properties of related rows, as current.prop(). */
+  readsRelated: boolean;
 };
+
+/**
+ * Reads the properties of related rows, by the id of the row. The function of
+ * a row takes the id of a property of its database, or "title", and gives the
+ * value. Only rows the user can read are present.
+ */
+export type FormulaRelatedRows = Map<string, (key: string) => FormulaInput>;
+
+/** The types of the properties of related rows that formulas read as empty. */
+const unreadableRelatedTypes = new Set<DatabasePropertyType>([
+  DatabasePropertyType.Formula,
+  DatabasePropertyType.Rollup,
+  DatabasePropertyType.Relation,
+  DatabasePropertyType.Button,
+]);
 
 /**
  * Reads the formulas of a database. Each formula is parsed once, so that
@@ -79,6 +104,7 @@ export function planFormulas(properties: DatabaseProperty[]): FormulaPlan {
   const failed = new Map<string, DatabaseFormulaValue>();
   const referenced = new Map<string, DatabaseProperty>();
   const ordered: FormulaPlan["ordered"] = [];
+  let readsRelated = false;
 
   for (const id of cyclic) {
     failed.set(id, {
@@ -107,9 +133,10 @@ export function planFormulas(properties: DatabaseProperty[]): FormulaPlan {
         referenced.set(target.id, target);
       }
     }
+    readsRelated ||= formulaReadsRelatedRows(parsed.ast);
     ordered.push({ property, ast: parsed.ast });
   }
-  return { properties, ordered, failed, referenced };
+  return { properties, ordered, failed, referenced, readsRelated };
 }
 
 /**
@@ -119,7 +146,10 @@ export function planFormulas(properties: DatabaseProperty[]): FormulaPlan {
  * @param type the type of the property.
  * @returns the value, undefined if the type is not computed from the row.
  */
-function rowValue(row: FormulaRow, type: DatabasePropertyType): unknown {
+function rowValue(
+  row: Omit<FormulaRow, "title">,
+  type: DatabasePropertyType
+): unknown {
   switch (type) {
     case DatabasePropertyType.CreatedTime:
       return row.createdAt.toISOString();
@@ -145,6 +175,8 @@ function rowValue(row: FormulaRow, type: DatabasePropertyType): unknown {
  * @param lookups the names of the users and documents that values refer to.
  * @param now the time now() and today() read, and the time zone to read dates
  * in.
+ * @param relatedRows the properties of the related rows that formulas read
+ * with current.prop(). Without them such reads are empty.
  * @returns the value of every formula property for every row, null when the
  * formula gives no value.
  */
@@ -153,7 +185,8 @@ export function applyFormulaValues(
   rows: FormulaRow[],
   values: FormulaSourceValue[],
   lookups: DatabaseCsvLookups,
-  now: { date: Date; timeZone?: string }
+  now: { date: Date; timeZone?: string },
+  relatedRows?: FormulaRelatedRows
 ): FormulaPropertyValue[] {
   const { properties, ordered, failed } = plan;
   if (!rows.length || (!ordered.length && !failed.size)) {
@@ -178,13 +211,15 @@ export function applyFormulaValues(
       if (property.type === DatabasePropertyType.Formula) {
         return toFormulaInput(property, results.get(property.id), lookups);
       }
-      return toFormulaInput(
+      return toFormulaListInput(
         property,
         rowValue(row, property.type) ??
           valuesByKey.get(`${row.id}:${property.id}`),
         lookups
       );
     };
+    const getRelatedValue = (rowId: string, key: string): FormulaInput =>
+      relatedRows?.get(rowId)?.(key) ?? { kind: "empty" };
 
     for (const { property, ast } of ordered) {
       results.set(
@@ -192,6 +227,7 @@ export function applyFormulaValues(
         ast
           ? evaluateFormula(ast, {
               getValue,
+              getRelatedValue,
               now: now.date,
               timeZone: now.timeZone,
             })
@@ -257,6 +293,10 @@ export async function loadFormulaValues(
       item.valueIds?.forEach((id) => userIds.add(id));
     }
   }
+  const relatedRows = plan.readsRelated
+    ? await loadRelatedRows(ctx, plan, values)
+    : undefined;
+  relatedRows?.userIds.forEach((id) => userIds.add(id));
   for (const row of rows) {
     if (readTypes.has(DatabasePropertyType.CreatedBy)) {
       userIds.add(row.createdById);
@@ -280,8 +320,145 @@ export async function loadFormulaValues(
     ),
   };
 
-  return applyFormulaValues(plan, rows, values, lookups, {
-    date: new Date(),
-    timeZone: ctx.auth.user.timezone ?? undefined,
+  return applyFormulaValues(
+    plan,
+    rows,
+    values,
+    lookups,
+    {
+      date: new Date(),
+      timeZone: ctx.auth.user.timezone ?? undefined,
+    },
+    relatedRows?.build(lookups)
+  );
+}
+
+/**
+ * Loads the related rows whose properties formulas read with current.prop().
+ * Only rows the user can read are loaded, with their titles, the fields of
+ * the document and their stored values. The formulas and rollups of related
+ * rows are not calculated, and their relations are not followed, so a formula
+ * reads one level of related rows only. All rows are read with a fixed number
+ * of queries, whatever the number of rows.
+ *
+ * @param ctx the context with the user the formulas are computed for.
+ * @param plan the formulas, as read by planFormulas.
+ * @param values the stored values of the rows.
+ * @returns the users that the values of the related rows refer to, and a
+ * function that makes the readers of the related rows once the names of the
+ * users are known.
+ */
+async function loadRelatedRows(
+  ctx: Context,
+  plan: FormulaPlan,
+  values: FormulaSourceValue[]
+): Promise<{
+  userIds: Set<string>;
+  build: (lookups: DatabaseCsvLookups) => FormulaRelatedRows;
+}> {
+  const { teamId } = ctx.auth.user;
+  const relationIds = new Set(
+    [...plan.referenced.values()]
+      .filter((property) => property.type === DatabasePropertyType.Relation)
+      .map((property) => property.id)
+  );
+  const ids = new Set<string>();
+  for (const item of values) {
+    if (relationIds.has(item.propertyId)) {
+      item.valueIds?.forEach((id) => ids.add(id));
+    }
+  }
+  if (!ids.size) {
+    return { userIds: new Set(), build: () => new Map() };
+  }
+
+  // The policy of documents decides which related rows can be read.
+  const documents = await Document.findAllWithCtx(ctx, {
+    attributes: [
+      "id",
+      "title",
+      "createdAt",
+      "updatedAt",
+      "createdById",
+      "lastModifiedById",
+    ],
+    where: { id: [...ids], teamId, template: false },
+    includeViews: false,
   });
+  const readableIds = documents.map((document) => document.id);
+  const databaseOf = await databaseIdsOf(readableIds);
+  const databaseIds = [
+    ...new Set(
+      [...databaseOf.values()].filter((id): id is string => id !== null)
+    ),
+  ];
+  const [properties, stored] = await Promise.all([
+    databaseIds.length
+      ? DatabaseProperty.findAll({
+          where: { databaseId: databaseIds, teamId },
+        })
+      : [],
+    readableIds.length
+      ? DocumentPropertyValue.findAll({
+          attributes: ["documentId", "propertyId", "value", "valueIds"],
+          where: { documentId: readableIds, teamId },
+        })
+      : [],
+  ]);
+
+  const propertiesOf = new Map<string, DatabaseProperty[]>();
+  for (const property of properties) {
+    propertiesOf.set(property.databaseId, [
+      ...(propertiesOf.get(property.databaseId) ?? []),
+      property,
+    ]);
+  }
+  const propertiesById = new Map(
+    properties.map((property) => [property.id, property])
+  );
+  const storedByKey = new Map<string, unknown>(
+    stored.map((item) => [`${item.documentId}:${item.propertyId}`, item.value])
+  );
+
+  // The users that the people and authors of related rows refer to.
+  const userIds = new Set<string>();
+  for (const item of stored) {
+    if (
+      propertiesById.get(item.propertyId)?.type === DatabasePropertyType.Person
+    ) {
+      item.valueIds?.forEach((id) => userIds.add(id));
+    }
+  }
+  for (const document of documents) {
+    userIds.add(document.createdById);
+    if (document.lastModifiedById) {
+      userIds.add(document.lastModifiedById);
+    }
+  }
+
+  const build = (lookups: DatabaseCsvLookups): FormulaRelatedRows =>
+    new Map(
+      documents.map((document) => {
+        const databaseId = databaseOf.get(document.id);
+        const read = (key: string): FormulaInput => {
+          if (key.trim().toLowerCase() === "title") {
+            return toFormulaInput("title", document.title);
+          }
+          const property = databaseId
+            ? findFormulaProperty(key, propertiesOf.get(databaseId) ?? [])
+            : undefined;
+          if (!property || unreadableRelatedTypes.has(property.type)) {
+            return { kind: "empty" };
+          }
+          return toFormulaListInput(
+            property,
+            rowValue(document, property.type) ??
+              storedByKey.get(`${document.id}:${property.id}`),
+            lookups
+          );
+        };
+        return [document.id, read];
+      })
+    );
+  return { userIds, build };
 }

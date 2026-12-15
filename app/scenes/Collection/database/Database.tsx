@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useHistory, useLocation } from "react-router-dom";
 import styled from "styled-components";
-import { MenuIcon, SortAscendingIcon } from "outline-icons";
+import { LightningIcon, MenuIcon, SortAscendingIcon } from "outline-icons";
 import { breakpoints, s } from "@shared/styles";
 import {
   DatabasePropertyType,
@@ -20,11 +20,14 @@ import useStores from "~/hooks/useStores";
 import type { DatabaseProperty } from "~/stores/DatabaseStore";
 import { AddFilterMenu } from "./AddFilterMenu";
 import { AddPropertyMenu } from "./AddPropertyMenu";
+import { AutomationsPanel } from "./AutomationsPanel";
 import BoardView from "./BoardView";
 import CalendarView from "./CalendarView";
 import { toDay } from "./calendarDates";
+import { ChartView } from "./ChartView";
 import { TextButton, ToolbarButton, showError } from "./common";
 import { FilterBar } from "./FilterBar";
+import { FormView } from "./FormView";
 import GalleryView from "./GalleryView";
 import ListView from "./ListView";
 import { newFilterFor } from "./filterOperators";
@@ -96,7 +99,7 @@ const DatabaseContent = observer(function DatabaseContent_({
   parentEditable = false,
 }: Props) {
   const { t } = useTranslation();
-  const { database, users, documents } = useStores();
+  const { database, users, documents, dialogs } = useStores();
   const history = useHistory();
   const location = useLocation();
   const can = usePolicy(databaseDocument);
@@ -120,6 +123,9 @@ const DatabaseContent = observer(function DatabaseContent_({
   const [noResults, setNoResults] = useState(false);
 
   const isTable = !view || view.type === DatabaseViewType.Table;
+  // A form is filled in rather than filtered, sorted or searched.
+  const isForm = view?.type === DatabaseViewType.Form;
+  const isChart = view?.type === DatabaseViewType.Chart;
 
   const [loaded, setLoaded] = useState(false);
   const [peek, setPeek] = useState<{ id: string; rowIds?: string[] }>();
@@ -303,6 +309,18 @@ const DatabaseContent = observer(function DatabaseContent_({
     return {};
   };
 
+  const handleOpenAutomations = () => {
+    dialogs.openModal({
+      title: t("Automations"),
+      content: (
+        <AutomationsPanel
+          databaseId={databaseId}
+          onClose={dialogs.closeAllModals}
+        />
+      ),
+    });
+  };
+
   const handleNew = async (rowTemplateId?: string | null) => {
     try {
       await database.createRow(databaseId, {
@@ -338,7 +356,8 @@ const DatabaseContent = observer(function DatabaseContent_({
     );
   }
 
-  const sortable = view?.type !== DatabaseViewType.Calendar;
+  const sortable =
+    view?.type !== DatabaseViewType.Calendar && !isForm && !isChart;
   const viewKey = `${view?.id}:${rowsVersion}`;
 
   return (
@@ -356,7 +375,7 @@ const DatabaseContent = observer(function DatabaseContent_({
               onSelect={handleSelectView}
             />
             <Controls>
-              {can.update && (
+              {can.update && !isForm && (
                 <AddFilterMenu
                   properties={properties}
                   disabled={!canAddCondition(filters)}
@@ -423,7 +442,17 @@ const DatabaseContent = observer(function DatabaseContent_({
                   onImported={() => setRowsVersion((version) => version + 1)}
                 />
               )}
-              <DatabaseSearch onSearch={setSearch} />
+              {can.update && (
+                <ToolbarButton
+                  type="button"
+                  aria-label={t("Automations")}
+                  title={t("Automations")}
+                  onClick={handleOpenAutomations}
+                >
+                  <LightningIcon size={20} />
+                </ToolbarButton>
+              )}
+              {!isForm && <DatabaseSearch onSearch={setSearch} />}
               {embedded && view && can.update && parentEditable && (
                 <EmbedViewMenu
                   databaseId={databaseId}
@@ -432,7 +461,7 @@ const DatabaseContent = observer(function DatabaseContent_({
                   sourceViewId={sourceViewId}
                 />
               )}
-              {can.createChildDocument && (
+              {can.createChildDocument && !isForm && !isChart && (
                 <NewRowMenu
                   databaseId={databaseId}
                   canEdit={can.update}
@@ -447,17 +476,45 @@ const DatabaseContent = observer(function DatabaseContent_({
             <NoResults role="status">{t("No results")}</NoResults>
           )}
 
-          <FilterBar
-            filters={filters}
-            properties={properties}
-            readOnly={!can.update}
-            openIndex={openFilter}
-            onOpenIndexChange={setOpenFilter}
-            onChange={(config) => saveFilters(config.filters ?? filters)}
-            onAdd={handleAddFilter}
-            onAddAdvanced={handleAddAdvancedFilter}
-          />
+          {!isForm && (
+            <FilterBar
+              filters={filters}
+              properties={properties}
+              readOnly={!can.update}
+              openIndex={openFilter}
+              onOpenIndexChange={setOpenFilter}
+              onChange={(config) => saveFilters(config.filters ?? filters)}
+              onAdd={handleAddFilter}
+              onAddAdvanced={handleAddAdvancedFilter}
+            />
+          )}
 
+          {view && view.type === DatabaseViewType.Chart && (
+            <ChartView
+              key={viewKey}
+              document={databaseDocument}
+              view={view}
+              properties={properties}
+              filters={completeFilters}
+              filterOperator={filterOperator}
+              sorts={sorts}
+              readOnly={!can.update}
+            />
+          )}
+          {view && view.type === DatabaseViewType.Form && (
+            <FormView
+              key={viewKey}
+              document={databaseDocument}
+              view={view}
+              properties={properties}
+              filters={completeFilters}
+              filterOperator={filterOperator}
+              sorts={sorts}
+              readOnly={!can.update}
+              canSubmit={can.createChildDocument}
+              onSaveConfig={saveConfig}
+            />
+          )}
           {view && view.type === DatabaseViewType.Board && (
             <BoardView
               key={viewKey}
@@ -573,7 +630,7 @@ const Toolbar = styled.div`
   margin-bottom: 8px;
 
   @media (max-width: ${breakpoints.tablet - 1}px) {
-    flex-wrap: nowrap;
+    gap: 4px;
     min-width: 0;
   }
 `;
@@ -585,6 +642,11 @@ const Controls = styled.div`
   font-size: 13px;
   color: ${s("textTertiary")};
   flex-shrink: 0;
+
+  @media (max-width: ${breakpoints.tablet - 1}px) {
+    gap: 0;
+    margin: 0 -8px 0 auto;
+  }
 `;
 
 export default Database;

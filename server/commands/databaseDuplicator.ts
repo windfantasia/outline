@@ -7,6 +7,7 @@ import {
 } from "@shared/types";
 import {
   Database,
+  DatabaseAutomation,
   DatabaseProperty,
   DatabaseRowTemplate,
   DatabaseView,
@@ -51,6 +52,9 @@ const uuidPattern =
  * copied database starts from one. Must be called within the transaction that
  * duplicated the documents.
  *
+ * Automations are copied turned off, so that the copy does not act before its
+ * owner turns them on. Calendar feeds are not copied.
+ *
  * A copied relation keeps its pair only when the paired property is copied
  * too, otherwise the copy is one way. The value of a copied relation that
  * keeps its pair only holds duplicated documents, as the paired values of
@@ -90,7 +94,7 @@ export default async function databaseDuplicator(
   );
   const originalDatabaseIds = [...databaseIds.keys()];
 
-  const [properties, views, templates] = originalDatabaseIds.length
+  const [properties, views, templates, automations] = originalDatabaseIds.length
     ? await Promise.all([
         DatabaseProperty.findAll({
           where: { databaseId: originalDatabaseIds, teamId: user.teamId },
@@ -104,8 +108,12 @@ export default async function databaseDuplicator(
           where: { databaseId: originalDatabaseIds, teamId: user.teamId },
           transaction,
         }),
+        DatabaseAutomation.findAll({
+          where: { databaseId: originalDatabaseIds, teamId: user.teamId },
+          transaction,
+        }),
       ])
-    : [[], [], []];
+    : [[], [], [], []];
 
   const propertyIds = new Map(
     properties.map((property) => [property.id, randomUUID()])
@@ -177,6 +185,24 @@ export default async function databaseDuplicator(
         templateId: template.templateId,
         isDefault: template.isDefault,
         index: template.index,
+      })),
+      { transaction }
+    );
+
+    // Ids of properties and databases in the trigger and the actions are
+    // replaced like those of the views, including the database a row is
+    // created in when it is copied too.
+    await DatabaseAutomation.bulkCreate(
+      automations.map((automation) => ({
+        id: randomUUID(),
+        databaseId: databaseIds.get(automation.databaseId),
+        teamId: automation.teamId,
+        createdById: user.id,
+        name: automation.name,
+        enabled: false,
+        trigger: remapIds(automation.trigger, ids),
+        actions: remapIds(automation.actions, ids),
+        index: automation.index,
       })),
       { transaction }
     );

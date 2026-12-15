@@ -19,6 +19,7 @@ import {
   DatabaseView,
   Document,
   DocumentPropertyValue,
+  Event,
 } from "@server/models";
 import {
   buildAdmin,
@@ -31,8 +32,12 @@ import {
   buildUser,
   buildViewer,
 } from "@server/test/factories";
-import { getTestServer } from "@server/test/support";
+import { getTestServer, withContext } from "@server/test/support";
+import ZipHelper from "@server/utils/ZipHelper";
+import propertyValuesWriter from "../commands/propertyValuesWriter";
+import rowCreator from "../commands/rowCreator";
 import { databaseIdOf } from "../helpers/databaseScope";
+import { readXlsx } from "../helpers/xlsxReader";
 
 const server = getTestServer();
 
@@ -2225,6 +2230,133 @@ describe("#databaseRows.export", () => {
       body: { databaseId: database.id },
     });
     expect(res.status).toEqual(403);
+
+    const xlsx = await server.post("/api/databaseRows.export", outsider, {
+      body: { databaseId: database.id, format: "xlsx" },
+    });
+    expect(xlsx.status).toEqual(403);
+  });
+
+  it("should write a spreadsheet with typed cells and text as strings", async () => {
+    const { admin, database, notes, estimate } = await buildExportRows();
+    const done = await createProperty(admin, {
+      databaseId: database.id,
+      name: "Done",
+      type: DatabasePropertyType.Checkbox,
+    });
+    const due = await createProperty(admin, {
+      databaseId: database.id,
+      name: "Due",
+      type: DatabasePropertyType.Date,
+    });
+    const b = await Document.findOne({
+      where: { parentDocumentId: database.id, title: "B" },
+    });
+    expect(b).not.toBeNull();
+    await updateValues(admin, b?.id ?? "", {
+      [done.id]: true,
+      [due.id]: { start: "2026-03-05" },
+    });
+
+    const res = await server.post("/api/databaseRows.export", admin, {
+      body: {
+        databaseId: database.id,
+        format: "xlsx",
+        propertyIds: [estimate.id, notes.id, done.id, due.id],
+        sorts: [{ propertyId: estimate.id, direction: "desc" }],
+      },
+    });
+    const body = await res.json();
+
+    expect(res.status).toEqual(200);
+    expect(body.data.csv).toBeUndefined();
+    expect(body.data.fileName).toMatch(/\.xlsx$/);
+    expect(body.data.rowCount).toEqual(3);
+    const file = Buffer.from(body.data.xlsx, "base64");
+    expect(await readXlsx(file)).toEqual([
+      ["Name", "Estimate", "Notes", "Done", "Due"],
+      ["B", "8", "", "true", "2026-03-05"],
+      ["=cmd", "-5", "@x", "false", ""],
+      ["C", "", "", "false", ""],
+    ]);
+
+    let sheet = "";
+    await ZipHelper.walk(file, async (entry) => {
+      if (entry.fileName === "xl/worksheets/sheet1.xml") {
+        sheet = (await entry.readBuffer(1024 * 1024)).toString("utf8");
+      }
+    });
+    expect(sheet).not.toContain("<f");
+    expect(sheet).toContain('state="frozen"');
+    expect(sheet).toContain(
+      '<c r="A3" t="inlineStr"><is><t xml:space="preserve">=cmd</t></is></c>'
+    );
+    expect(sheet).toContain('<c r="B3"><v>-5</v></c>');
+    expect(sheet).toContain('<c r="D2" t="b"><v>1</v></c>');
+  });
+
+  it("should write formulas that read related rows", async () => {
+    const { admin, database } = await buildDatabase();
+    const other = await buildOtherDatabase(admin);
+    const hours = await createProperty(admin, {
+      databaseId: other.id,
+      name: "Hours",
+      type: DatabasePropertyType.Number,
+    });
+    const tasks = await createProperty(admin, {
+      databaseId: database.id,
+      name: "Tasks",
+      type: DatabasePropertyType.Relation,
+      options: { relationDatabaseId: other.id },
+    });
+    const total = await createProperty(admin, {
+      databaseId: database.id,
+      name: "Total",
+      type: DatabasePropertyType.Formula,
+      options: {
+        formula: `prop("${tasks.id}").map(current.prop("${hours.id}")).sum()`,
+      },
+    });
+    const build = (title: string, parent: Document) =>
+      buildDocument({
+        title,
+        teamId: admin.teamId,
+        userId: admin.id,
+        collectionId: parent.collectionId,
+        parentDocumentId: parent.id,
+      });
+    const [first, second, row] = [
+      await build("First", other),
+      await build("Second", other),
+      await build("Row", database),
+    ];
+    await updateValues(admin, first.id, { [hours.id]: 2 });
+    await updateValues(admin, second.id, { [hours.id]: 3 });
+    expect(
+      (await updateValues(admin, row.id, { [tasks.id]: [first.id, second.id] }))
+        .status
+    ).toEqual(200);
+
+    const csv = await server.post("/api/databaseRows.export", admin, {
+      body: { databaseId: database.id, propertyIds: [total.id] },
+    });
+    expect(parseCsv((await csv.json()).data.csv)).toEqual([
+      ["Name", "Total"],
+      ["Row", "5"],
+    ]);
+
+    const xlsx = await server.post("/api/databaseRows.export", admin, {
+      body: {
+        databaseId: database.id,
+        propertyIds: [total.id],
+        format: "xlsx",
+      },
+    });
+    const file = Buffer.from((await xlsx.json()).data.xlsx, "base64");
+    expect(await readXlsx(file)).toEqual([
+      ["Name", "Total"],
+      ["Row", "5"],
+    ]);
   });
 });
 
@@ -4803,5 +4935,491 @@ describe("#databases.convert", () => {
 
     // An archived document cannot be updated.
     expect(res.status).toEqual(403);
+  });
+});
+
+describe("button properties", () => {
+  it("should store the label and actions of a button", async () => {
+    const { admin, database } = await buildDatabase();
+    const date = await createProperty(admin, {
+      databaseId: database.id,
+      name: "Done at",
+      type: DatabasePropertyType.Date,
+    });
+    const person = await createProperty(admin, {
+      databaseId: database.id,
+      name: "Owner",
+      type: DatabasePropertyType.Person,
+    });
+    const other = await buildOtherDatabase(admin);
+
+    const button = await createProperty(admin, {
+      databaseId: database.id,
+      name: "Complete",
+      type: DatabasePropertyType.Button,
+      options: {
+        label: "Mark done",
+        actions: [
+          {
+            type: "set_values",
+            values: {
+              [date.id]: { $now: true },
+              [person.id]: { $actor: true },
+            },
+          },
+          { type: "create_row", databaseId: other.id, title: "Follow up" },
+          { type: "notify", personPropertyId: person.id, message: "Done" },
+        ],
+      },
+    });
+
+    expect(button.options.label).toEqual("Mark done");
+    expect(button.options.actions).toHaveLength(3);
+    expect(button.options.actions[0].values[date.id]).toEqual({ $now: true });
+  });
+
+  it("should not allow $now on a property that is not a date", async () => {
+    const { admin, database } = await buildDatabase();
+    const person = await createProperty(admin, {
+      databaseId: database.id,
+      name: "Owner",
+      type: DatabasePropertyType.Person,
+    });
+
+    const res = await server.post("/api/databaseProperties.create", admin, {
+      body: {
+        databaseId: database.id,
+        name: "Complete",
+        type: DatabasePropertyType.Button,
+        options: {
+          actions: [
+            { type: "set_values", values: { [person.id]: { $now: true } } },
+          ],
+        },
+      },
+    });
+    expect(res.status).toEqual(400);
+  });
+
+  it("should not allow $actor on a property that is not a person", async () => {
+    const { admin, database } = await buildDatabase();
+    const text = await createProperty(admin, {
+      databaseId: database.id,
+      name: "Notes",
+      type: DatabasePropertyType.Text,
+    });
+
+    const res = await server.post("/api/databaseProperties.create", admin, {
+      body: {
+        databaseId: database.id,
+        name: "Complete",
+        type: DatabasePropertyType.Button,
+        options: {
+          actions: [
+            { type: "set_values", values: { [text.id]: { $actor: true } } },
+          ],
+        },
+      },
+    });
+    expect(res.status).toEqual(400);
+  });
+
+  it("should not allow actions on a property of another database", async () => {
+    const { admin, database } = await buildDatabase();
+    const other = await buildOtherDatabase(admin);
+    const text = await createProperty(admin, {
+      databaseId: other.id,
+      name: "Notes",
+      type: DatabasePropertyType.Text,
+    });
+
+    const res = await server.post("/api/databaseProperties.create", admin, {
+      body: {
+        databaseId: database.id,
+        name: "Complete",
+        type: DatabasePropertyType.Button,
+        options: {
+          actions: [{ type: "set_values", values: { [text.id]: "done" } }],
+        },
+      },
+    });
+    expect(res.status).toEqual(400);
+  });
+
+  it("should not create rows in a database the user cannot read", async () => {
+    const { admin, database } = await buildDatabase();
+    const stranger = await buildAdmin();
+    const other = await buildOtherDatabase(stranger);
+
+    const res = await server.post("/api/databaseProperties.create", admin, {
+      body: {
+        databaseId: database.id,
+        name: "Complete",
+        type: DatabasePropertyType.Button,
+        options: {
+          actions: [{ type: "create_row", databaseId: other.id }],
+        },
+      },
+    });
+    expect(res.status).not.toEqual(200);
+  });
+
+  it("should check the actions when a button is updated", async () => {
+    const { admin, database } = await buildDatabase();
+    const text = await createProperty(admin, {
+      databaseId: database.id,
+      name: "Notes",
+      type: DatabasePropertyType.Text,
+    });
+    const button = await createProperty(admin, {
+      databaseId: database.id,
+      name: "Complete",
+      type: DatabasePropertyType.Button,
+    });
+
+    const res = await server.post("/api/databaseProperties.update", admin, {
+      body: {
+        id: button.id,
+        options: {
+          actions: [
+            { type: "set_values", values: { [text.id]: { $now: true } } },
+          ],
+        },
+      },
+    });
+    expect(res.status).toEqual(400);
+  });
+
+  it("should not store a value for a button", async () => {
+    const { admin, database } = await buildDatabase();
+    const button = await createProperty(admin, {
+      databaseId: database.id,
+      name: "Complete",
+      type: DatabasePropertyType.Button,
+    });
+    const row = await buildDocument({
+      teamId: admin.teamId,
+      userId: admin.id,
+      collectionId: database.collectionId,
+      parentDocumentId: database.id,
+    });
+
+    const res = await updateValues(admin, row.id, { [button.id]: "clicked" });
+    expect(res.status).toEqual(400);
+    expect(
+      await DocumentPropertyValue.count({ where: { propertyId: button.id } })
+    ).toEqual(0);
+  });
+
+  it("should not filter or sort by a button", async () => {
+    const { admin, database } = await buildDatabase();
+    const button = await createProperty(admin, {
+      databaseId: database.id,
+      name: "Complete",
+      type: DatabasePropertyType.Button,
+    });
+
+    const filtered = await server.post("/api/databaseRows.query", admin, {
+      body: {
+        databaseId: database.id,
+        filters: [
+          { propertyId: button.id, operator: DatabaseFilterOperator.IsEmpty },
+        ],
+      },
+    });
+    expect(filtered.status).toEqual(400);
+
+    const sorted = await server.post("/api/databaseRows.query", admin, {
+      body: {
+        databaseId: database.id,
+        sorts: [{ propertyId: button.id, direction: "asc" }],
+      },
+    });
+    expect(sorted.status).toEqual(400);
+  });
+
+  it("should leave buttons out of an export", async () => {
+    const { admin, database } = await buildDatabase();
+    await createProperty(admin, {
+      databaseId: database.id,
+      name: "Notes",
+      type: DatabasePropertyType.Text,
+    });
+    const button = await createProperty(admin, {
+      databaseId: database.id,
+      name: "Complete",
+      type: DatabasePropertyType.Button,
+    });
+
+    const res = await server.post("/api/databaseRows.export", admin, {
+      body: { databaseId: database.id },
+    });
+    const body = await res.json();
+    expect(res.status).toEqual(200);
+    expect(parseCsv(body.data.csv)[0]).toEqual(["Name", "Notes"]);
+
+    const named = await server.post("/api/databaseRows.export", admin, {
+      body: { databaseId: database.id, propertyIds: [button.id] },
+    });
+    expect(parseCsv((await named.json()).data.csv)[0]).toEqual(["Name"]);
+  });
+
+  it("should skip button values of an import", async () => {
+    const { admin, database } = await buildDatabase();
+    const button = await createProperty(admin, {
+      databaseId: database.id,
+      name: "Complete",
+      type: DatabasePropertyType.Button,
+    });
+
+    const res = await server.post("/api/databaseRows.import", admin, {
+      body: {
+        databaseId: database.id,
+        rows: [{ title: "Row", values: { [button.id]: "clicked" } }],
+      },
+    });
+    expect(res.status).toEqual(200);
+    expect(
+      await DocumentPropertyValue.count({ where: { propertyId: button.id } })
+    ).toEqual(0);
+  });
+
+  it("should not allow a button in a row template", async () => {
+    const { admin, database } = await buildDatabase();
+    const button = await createProperty(admin, {
+      databaseId: database.id,
+      name: "Complete",
+      type: DatabasePropertyType.Button,
+    });
+
+    const res = await server.post("/api/databaseRowTemplates.create", admin, {
+      body: {
+        databaseId: database.id,
+        name: "Template",
+        values: { [button.id]: "clicked" },
+      },
+    });
+    expect(res.status).toEqual(400);
+  });
+});
+
+describe("chart and form views", () => {
+  /**
+   * Creates a database with a text, a number and a formula property, and a
+   * form view that requires the title and the text.
+   */
+  async function buildForm() {
+    const { admin, database } = await buildDatabase();
+    const notes = await createProperty(admin, {
+      databaseId: database.id,
+      name: "Notes",
+      type: DatabasePropertyType.Text,
+    });
+    const estimate = await createProperty(admin, {
+      databaseId: database.id,
+      name: "Estimate",
+      type: DatabasePropertyType.Number,
+    });
+    const res = await server.post("/api/databaseViews.create", admin, {
+      body: {
+        databaseId: database.id,
+        name: "Request",
+        type: DatabaseViewType.Form,
+        config: {
+          form: {
+            questions: [
+              { propertyId: "title", required: true },
+              { propertyId: notes.id, required: true },
+              { propertyId: estimate.id },
+            ],
+          },
+        },
+      },
+    });
+    expect(res.status).toEqual(200);
+    const view = (await res.json()).data;
+    return { admin, database, notes, estimate, view };
+  }
+
+  it("should require the answers to required questions of a form", async () => {
+    const { admin, database, notes, view } = await buildForm();
+
+    const untitled = await server.post("/api/databaseRows.create", admin, {
+      body: {
+        databaseId: database.id,
+        viewId: view.id,
+        values: { [notes.id]: "Some notes" },
+      },
+    });
+    expect(untitled.status).toEqual(400);
+
+    const unanswered = await server.post("/api/databaseRows.create", admin, {
+      body: { databaseId: database.id, viewId: view.id, title: "Request" },
+    });
+    expect(unanswered.status).toEqual(400);
+
+    const answered = await server.post("/api/databaseRows.create", admin, {
+      body: {
+        databaseId: database.id,
+        viewId: view.id,
+        title: "Request",
+        values: { [notes.id]: "Some notes" },
+      },
+    });
+    expect(answered.status).toEqual(200);
+  });
+
+  it("should not require answers without the form view", async () => {
+    const { admin, database } = await buildForm();
+
+    const res = await server.post("/api/databaseRows.create", admin, {
+      body: { databaseId: database.id },
+    });
+    expect(res.status).toEqual(200);
+  });
+
+  it("should skip required questions of deleted properties", async () => {
+    const { admin, database, notes, view } = await buildForm();
+    await server.post("/api/databaseProperties.delete", admin, {
+      body: { id: notes.id },
+    });
+
+    const res = await server.post("/api/databaseRows.create", admin, {
+      body: { databaseId: database.id, viewId: view.id, title: "Request" },
+    });
+    expect(res.status).toEqual(200);
+  });
+
+  it("should not ask for computed or button properties", async () => {
+    const { admin, database } = await buildDatabase();
+    const button = await createProperty(admin, {
+      databaseId: database.id,
+      name: "Complete",
+      type: DatabasePropertyType.Button,
+    });
+    const created = await createProperty(admin, {
+      databaseId: database.id,
+      name: "Created",
+      type: DatabasePropertyType.CreatedTime,
+    });
+
+    for (const property of [button, created]) {
+      const res = await server.post("/api/databaseViews.create", admin, {
+        body: {
+          databaseId: database.id,
+          name: "Form",
+          type: DatabaseViewType.Form,
+          config: { form: { questions: [{ propertyId: property.id }] } },
+        },
+      });
+      expect(res.status).toEqual(400);
+    }
+  });
+
+  it("should check the properties of a chart", async () => {
+    const { admin, database, notes, estimate } = await buildForm();
+
+    const valid = await server.post("/api/databaseViews.create", admin, {
+      body: {
+        databaseId: database.id,
+        name: "Chart",
+        type: DatabaseViewType.Chart,
+        config: {
+          chart: {
+            kind: "bar",
+            groupPropertyId: notes.id,
+            calculation: "sum",
+            valuePropertyId: estimate.id,
+          },
+        },
+      },
+    });
+    expect(valid.status).toEqual(200);
+    const view = (await valid.json()).data;
+    expect(view.config.chart.groupPropertyId).toEqual(notes.id);
+
+    const byNumber = await server.post("/api/databaseViews.update", admin, {
+      body: {
+        id: view.id,
+        config: { chart: { kind: "bar", groupPropertyId: estimate.id } },
+      },
+    });
+    expect(byNumber.status).toEqual(400);
+
+    const ofText = await server.post("/api/databaseViews.update", admin, {
+      body: {
+        id: view.id,
+        config: {
+          chart: {
+            kind: "donut",
+            calculation: "sum",
+            valuePropertyId: notes.id,
+          },
+        },
+      },
+    });
+    expect(ofText.status).toEqual(400);
+  });
+});
+
+describe("writes of automations", () => {
+  it("should record the automation on the events of the writes", async () => {
+    const { admin, database } = await buildDatabase();
+    const notes = await createProperty(admin, {
+      databaseId: database.id,
+      name: "Notes",
+      type: DatabasePropertyType.Text,
+    });
+    const collection = await Collection.findByPk(database.collectionId ?? "", {
+      rejectOnEmpty: true,
+    });
+    const automationId = randomUUID();
+
+    const { document } = await withContext(admin, (ctx) =>
+      rowCreator(ctx, {
+        databaseId: database.id,
+        collection,
+        title: "Created",
+        parentDocumentId: database.id,
+        values: { [notes.id]: "first" },
+        source: { automationId },
+      })
+    );
+    const created = await Event.findOne({
+      where: { name: "documents.create", documentId: document.id },
+    });
+    expect(created?.data).toMatchObject({ automationId });
+
+    await withContext(admin, (ctx) =>
+      propertyValuesWriter(ctx, {
+        document,
+        values: { [notes.id]: "second" },
+        source: { automationId },
+      })
+    );
+    const updates = await Event.findAll({
+      where: { name: "documents.properties_update", documentId: document.id },
+    });
+    expect(updates).toHaveLength(2);
+    for (const update of updates) {
+      expect(update.data).toMatchObject({
+        propertyIds: [notes.id],
+        automationId,
+      });
+    }
+  });
+
+  it("should not record an automation on other writes", async () => {
+    const { admin, database } = await buildDatabase();
+
+    const res = await server.post("/api/databaseRows.create", admin, {
+      body: { databaseId: database.id, title: "Row" },
+    });
+    const row = (await res.json()).data.document;
+    const created = await Event.findOne({
+      where: { name: "documents.create", documentId: row.id },
+    });
+    expect(created).toBeTruthy();
+    expect(created?.data?.automationId).toBeUndefined();
   });
 });

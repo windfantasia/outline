@@ -44,6 +44,7 @@ const unsortableTypes = new Set<DatabasePropertyType>([
   DatabasePropertyType.File,
   DatabasePropertyType.Rollup,
   DatabasePropertyType.Formula,
+  DatabasePropertyType.Button,
 ]);
 
 /**

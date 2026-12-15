@@ -268,10 +268,11 @@ function matchesProperty(
         ? sameUser(userId, id)
         : !!userId && !sameUser(userId, id);
     }
-    // A rollup or formula is calculated when it is read, so the server has
-    // nothing to filter it by.
+    // A rollup or formula is calculated when it is read, and a button holds
+    // no value, so the server has nothing to filter it by.
     case DatabasePropertyType.Rollup:
     case DatabasePropertyType.Formula:
+    case DatabasePropertyType.Button:
       throw invalid();
     default:
   }

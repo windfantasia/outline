@@ -86,7 +86,8 @@ export async function assertRollupOptions(
     if (
       target.type === DatabasePropertyType.Rollup ||
       target.type === DatabasePropertyType.Relation ||
-      target.type === DatabasePropertyType.Formula
+      target.type === DatabasePropertyType.Formula ||
+      target.type === DatabasePropertyType.Button
     ) {
       throw ValidationError(`A rollup cannot read a ${target.type} property`);
     }

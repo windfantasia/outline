@@ -242,6 +242,10 @@ export async function presentRows(
   return documents.map((document) => {
     const values: Record<string, unknown> = {};
     for (const property of properties) {
+      // A button holds no value.
+      if (property.type === DatabasePropertyType.Button) {
+        continue;
+      }
       const item = storedByKey.get(key(document.id, property.id));
       const value = item?.value;
 

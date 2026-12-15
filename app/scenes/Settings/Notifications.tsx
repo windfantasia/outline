@@ -10,6 +10,7 @@ import {
   DoneIcon,
   EditIcon,
   EmailIcon,
+  LightningIcon,
   PublishIcon,
   SmileyIcon,
   StarredIcon,
@@ -109,6 +110,14 @@ function Notifications() {
           title: t("Document access requested"),
           description: t(
             "Receive a notification when a user requests access to a document you manage"
+          ),
+        },
+        {
+          events: [NotificationEventType.DatabaseAutomation],
+          icon: <LightningIcon />,
+          title: t("Database automations"),
+          description: t(
+            "Receive a notification in the app when a button or an automation of a database notifies you"
           ),
         },
       ],

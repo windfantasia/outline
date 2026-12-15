@@ -152,6 +152,88 @@ export function toFormulaInput(
   }
 }
 
+function idsOf(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.filter((item): item is string => typeof item === "string");
+  }
+  return typeof value === "string" && value !== "" ? [value] : [];
+}
+
+function textItems(names: Array<string | undefined>): FormulaInput[] {
+  return names
+    .filter((name): name is string => !!name)
+    .map((name) => ({ kind: "text", value: name }));
+}
+
+/**
+ * Converts the value of a property to the value a formula reads, as
+ * toFormulaInput does, except that people, the choices of a multi-select,
+ * related rows and the original values of a rollup are read as a list. The
+ * list reads as the same text as toFormulaInput gives where text is expected.
+ *
+ * @param property the property the value belongs to, or "title" for the title
+ * of the row.
+ * @param value the value, undefined when the row has none.
+ * @param lookups the names of the users and documents the value refers to.
+ * Related rows are those whose titles the lookups have, the rows the user can
+ * read.
+ * @returns the value to read.
+ */
+export function toFormulaListInput(
+  property: DatabaseCsvProperty | "title",
+  value: unknown,
+  lookups: DatabaseCsvLookups = {}
+): FormulaInput {
+  const input = toFormulaInput(property, value, lookups);
+  if (property === "title") {
+    return input;
+  }
+  const text = input.kind === "text" ? input.value : "";
+
+  switch (property.type) {
+    case DatabasePropertyType.MultiSelect: {
+      const choices = property.options?.choices ?? [];
+      const items = textItems(
+        idsOf(value).map(
+          (id) => choices.find((choice) => choice.id === id)?.name
+        )
+      );
+      return { kind: "list", items, text };
+    }
+
+    case DatabasePropertyType.Person: {
+      const items = textItems(
+        idsOf(value).map((id) => lookups.users?.[id]?.name)
+      );
+      return { kind: "list", items, text };
+    }
+
+    case DatabasePropertyType.Relation: {
+      const items = idsOf(value).flatMap<FormulaInput>((id) => {
+        const title = lookups.documents?.[id];
+        return title === undefined ? [] : [{ kind: "row", id, title }];
+      });
+      return { kind: "list", items, text };
+    }
+
+    case DatabasePropertyType.Rollup: {
+      if (!isRecord(value) || value.kind !== "items") {
+        return input;
+      }
+      const rollup = value as Extract<DatabaseRollupValue, { kind: "items" }>;
+      const items = textItems(
+        (Array.isArray(rollup.items) ? rollup.items : []).map((item) =>
+          typeof item?.text === "string" ? item.text : undefined
+        )
+      );
+      return { kind: "list", items, text };
+    }
+
+    default:
+      return input;
+  }
+}
+
 /**
  * Writes the result of a formula as text, as it is shown in a cell or
  * written to a CSV file.

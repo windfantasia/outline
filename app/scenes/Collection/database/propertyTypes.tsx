@@ -15,6 +15,7 @@ import {
   LinkIcon,
   MathIcon,
   SummaryIcon,
+  TargetIcon,
   TextWrapIcon,
   UserAddIcon,
   UserIcon,
@@ -68,6 +69,7 @@ export const propertyTypeLabels = (
   [DatabasePropertyType.File]: t("Files & media"),
   [DatabasePropertyType.Rollup]: t("Rollup"),
   [DatabasePropertyType.Formula]: t("Formula"),
+  [DatabasePropertyType.Button]: t("Button"),
 });
 
 const icons: Record<DatabasePropertyType, ReactElement> = {
@@ -91,6 +93,7 @@ const icons: Record<DatabasePropertyType, ReactElement> = {
   [DatabasePropertyType.File]: <AttachmentIcon size={20} />,
   [DatabasePropertyType.Rollup]: <SummaryIcon size={20} />,
   [DatabasePropertyType.Formula]: <MathIcon size={20} />,
+  [DatabasePropertyType.Button]: <TargetIcon size={20} />,
 };
 
 /**

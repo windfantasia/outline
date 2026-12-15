@@ -5,6 +5,15 @@ import type { FormulaInput } from "./types";
 /** The longest text a formula can produce. */
 export const maxFormulaTextLength = 10_000;
 
+/** The most items a list made by a formula can have. */
+export const maxFormulaListLength = 1000;
+
+/** The most steps the calculation of a formula for one row can take. */
+export const maxFormulaSteps = 100_000;
+
+/** The text that separates the items of a list read as text. */
+export const listSeparator = ", ";
+
 /** A value while a formula is calculated, dates held as moments. */
 export type FormulaValue =
   | { kind: "number"; value: number }
@@ -19,13 +28,32 @@ export type FormulaValue =
       /** Whether the date has a time of day, or is a calendar day at UTC. */
       time: boolean;
     }
+  | {
+      kind: "list";
+      items: FormulaValue[];
+      /**
+       * The list as text, for a list read from a property, so that it reads
+       * as text the way the property always has. Unset for a list a formula
+       * makes, which reads as its items separated by commas.
+       */
+      text?: string;
+    }
+  | {
+      /** A related row, which reads as its title where text is expected. */
+      kind: "row";
+      id: string;
+      title: string;
+    }
   | { kind: "empty" };
+
+/** A single value, which is what operators and most functions take. */
+export type FormulaScalar = Exclude<FormulaValue, { kind: "list" | "row" }>;
 
 /** Thrown while calculating, and turned into an error result at the top. */
 export class FormulaRuntimeError extends Error {}
 
 /** The value of a formula that has none. */
-export const emptyValue: FormulaValue = { kind: "empty" };
+export const emptyValue: FormulaScalar = { kind: "empty" };
 
 const maxMs = 253_402_300_799_999;
 const earliestMs = -62_135_596_800_000;
@@ -88,6 +116,53 @@ export function dateValue(
 }
 
 /**
+ * Makes a list value.
+ *
+ * @param items the items, which must not be more than the limit.
+ * @returns the value.
+ */
+export function listValue(items: FormulaValue[]): FormulaValue {
+  if (items.length > maxFormulaListLength) {
+    return fail(`List is longer than ${maxFormulaListLength} items`);
+  }
+  return { kind: "list", items };
+}
+
+/**
+ * Reads a value where a single value is expected. A list reads as its text,
+ * and a related row as its title. An empty text reads as an empty value.
+ *
+ * @param value the value.
+ * @returns the single value.
+ */
+export function toScalar(value: FormulaValue): FormulaScalar {
+  switch (value.kind) {
+    case "list": {
+      if (value.text !== undefined) {
+        return value.text === ""
+          ? emptyValue
+          : { kind: "text", value: value.text };
+      }
+      const text = valueToText(value);
+      return text === "" ? emptyValue : textScalar(text);
+    }
+    case "row":
+      return value.title === ""
+        ? emptyValue
+        : { kind: "text", value: value.title };
+    default:
+      return value;
+  }
+}
+
+function textScalar(text: string): FormulaScalar {
+  if (text.length > maxFormulaTextLength) {
+    return fail(`Result is longer than ${maxFormulaTextLength} characters`);
+  }
+  return { kind: "text", value: text };
+}
+
+/**
  * Converts a value a formula reads to the value it calculates with.
  *
  * @param input the value of a property.
@@ -107,6 +182,14 @@ export function fromInput(input: FormulaInput): FormulaValue {
       return { kind: "boolean", value: input.value };
     case "error":
       return fail(input.message);
+    case "list":
+      return {
+        kind: "list",
+        items: input.items.map(fromInput),
+        text: input.text,
+      };
+    case "row":
+      return { kind: "row", id: input.id, title: input.title };
     case "date": {
       const start = parseMoment(input.value.start);
       if (!start) {
@@ -199,6 +282,16 @@ export function valueToText(value: FormulaValue): string {
       const { start, end } = toDateValue(value);
       return end ? `${start} → ${end}` : start;
     }
+    case "list":
+      return (
+        value.text ??
+        value.items
+          .map(valueToText)
+          .filter((item) => item !== "")
+          .join(listSeparator)
+      );
+    case "row":
+      return value.title;
     default:
       return "";
   }

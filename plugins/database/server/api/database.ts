@@ -7,10 +7,16 @@ import type { z } from "zod";
 import type { Fn, Literal } from "sequelize/types/utils";
 import {
   DatabaseCalculation,
+  DatabaseChartGroupTypes,
   DatabasePropertyType,
   DatabaseViewType,
+  type DatabaseAction,
+  type DatabaseActionValue,
+  type DatabaseDateValue,
   type DatabaseFilterItem,
+  type DatabaseFormulaValue,
   type DatabasePropertyOptions,
+  type DatabaseViewConfig,
 } from "@shared/types";
 import { escapeFormula, toCsv } from "@shared/utils/csv";
 import {
@@ -73,11 +79,7 @@ import {
   rowsCondition,
 } from "../helpers/databaseScope";
 import { assertFormulaOptions } from "../helpers/formulaOptions";
-import {
-  applyFormulaValues,
-  loadFormulaValues,
-  planFormulas,
-} from "../helpers/formulaValues";
+import { loadFormulaValues } from "../helpers/formulaValues";
 import { loadRelatedDocuments } from "../helpers/relatedDocuments";
 import { assertRollupOptions } from "../helpers/rollupOptions";
 import { loadRollupValues } from "../helpers/rollupValues";
@@ -89,6 +91,7 @@ import {
   parseRange,
   skipMissingProperties,
 } from "../helpers/rowQuery";
+import { writeXlsx, type XlsxCell } from "../helpers/xlsxWriter";
 import * as T from "./schema";
 
 const router = new Router();
@@ -205,6 +208,262 @@ function normalizeOptions(
     throw ValidationError(
       err instanceof Error ? err.message : "Invalid options"
     );
+  }
+}
+
+/**
+ * Whether an action value stands for the moment the action runs.
+ *
+ * @param value the value of the action.
+ * @returns true for { $now: true }.
+ */
+function isNowValue(value: DatabaseActionValue | null): boolean {
+  return typeof value === "object" && value !== null && "$now" in value;
+}
+
+/**
+ * Whether an action value stands for the user the action runs for.
+ *
+ * @param value the value of the action.
+ * @returns true for { $actor: true }.
+ */
+function isActorValue(value: DatabaseActionValue | null): boolean {
+  return typeof value === "object" && value !== null && "$actor" in value;
+}
+
+/**
+ * Validates the values an action writes against the properties of the
+ * database they are written to.
+ *
+ * @param values the values by property id.
+ * @param propertiesById the properties of the database, by id.
+ * @throws ValidationError if a property does not exist or cannot be written,
+ * or a value does not fit its property.
+ */
+function assertActionValues(
+  values: Record<string, DatabaseActionValue | null>,
+  propertiesById: Map<string, DatabaseProperty>
+) {
+  for (const [propertyId, value] of Object.entries(values)) {
+    const property = propertiesById.get(propertyId);
+    if (!property) {
+      throw ValidationError(
+        `Property ${propertyId} does not exist on the database`
+      );
+    }
+    if (
+      DatabasePropertyHelper.isComputed(property.type) ||
+      property.type === DatabasePropertyType.File
+    ) {
+      throw ValidationError(
+        `${property.name}: This property cannot be set by an action`
+      );
+    }
+    if (isNowValue(value)) {
+      if (property.type !== DatabasePropertyType.Date) {
+        throw ValidationError(
+          `${property.name}: The current time can only be set on a date property`
+        );
+      }
+      continue;
+    }
+    if (isActorValue(value)) {
+      if (property.type !== DatabasePropertyType.Person) {
+        throw ValidationError(
+          `${property.name}: The current user can only be set on a person property`
+        );
+      }
+      continue;
+    }
+    try {
+      DatabasePropertyHelper.normalize(property.type, property.options, value);
+    } catch (err) {
+      throw ValidationError(
+        `${property.name}: ${err instanceof Error ? err.message : "Invalid value"}`
+      );
+    }
+  }
+}
+
+/**
+ * Validates the actions of a button or an automation of a database: the
+ * properties they write must belong to the database they write to and the
+ * values must fit them, $now is only used for date properties and $actor for
+ * person properties. The database a row is created in must be readable by the
+ * user, whether rows can be created there is checked when the action runs.
+ *
+ * @param ctx the context with the acting user and the transaction.
+ * @param databaseId the database the button or automation belongs to.
+ * @param actions the actions to validate.
+ * @throws ValidationError if an action is not valid.
+ * @throws AuthorizationError if the user cannot read a database rows are
+ * created in.
+ */
+export async function assertDatabaseActions(
+  ctx: Context,
+  databaseId: string,
+  actions: DatabaseAction[]
+): Promise<void> {
+  const { user } = ctx.auth;
+  const { transaction } = ctx;
+  const propertiesOf = new Map<string, Map<string, DatabaseProperty>>();
+  const loadProperties = async (id: string) => {
+    const loaded = propertiesOf.get(id);
+    if (loaded) {
+      return loaded;
+    }
+    const properties = await DatabaseProperty.findAll({
+      where: { databaseId: id, teamId: user.teamId },
+      transaction,
+    });
+    const byId = new Map(properties.map((property) => [property.id, property]));
+    propertiesOf.set(id, byId);
+    return byId;
+  };
+
+  for (const action of actions) {
+    switch (action.type) {
+      case "set_values":
+        assertActionValues(action.values, await loadProperties(databaseId));
+        break;
+
+      case "create_row":
+        if (action.databaseId !== databaseId) {
+          await loadDatabase(ctx, action.databaseId, "read");
+        }
+        assertActionValues(
+          action.values ?? {},
+          await loadProperties(action.databaseId)
+        );
+        break;
+
+      case "notify": {
+        const userIds = [...new Set(action.userIds ?? [])];
+        if (!userIds.length && !action.personPropertyId) {
+          throw ValidationError("A notification needs at least one recipient");
+        }
+        if (action.personPropertyId) {
+          const property = (await loadProperties(databaseId)).get(
+            action.personPropertyId
+          );
+          if (property?.type !== DatabasePropertyType.Person) {
+            throw ValidationError(
+              "The recipients of a notification must be a person property"
+            );
+          }
+        }
+        if (userIds.length) {
+          const count = await User.count({
+            where: { id: userIds, teamId: user.teamId },
+            transaction,
+          });
+          if (count !== userIds.length) {
+            throw ValidationError("A notification refers to an unknown user");
+          }
+        }
+        break;
+      }
+
+      default:
+        throw ValidationError("Unknown action");
+    }
+  }
+}
+
+/**
+ * Validates the settings of a chart or form view against the properties of
+ * its database. Settings that refer to a property that does not exist are
+ * accepted, they are skipped when the view is displayed.
+ *
+ * @param databaseId the database of the view.
+ * @param config the settings of the view.
+ * @param transaction the transaction to read in.
+ * @throws ValidationError if a chart groups by or calculates a property that
+ * it cannot, or a question of a form asks for a property that is not set by
+ * the user.
+ */
+async function assertViewConfig(
+  databaseId: string,
+  config: DatabaseViewConfig | undefined,
+  transaction: Transaction
+) {
+  const { chart, form } = config ?? {};
+  if (!chart && !form) {
+    return;
+  }
+  const properties = await DatabaseProperty.findAll({
+    attributes: ["id", "name", "type"],
+    where: { databaseId },
+    transaction,
+  });
+  const propertiesById = new Map(properties.map((p) => [p.id, p]));
+
+  const group = chart?.groupPropertyId
+    ? propertiesById.get(chart.groupPropertyId)
+    : undefined;
+  if (group && !DatabaseChartGroupTypes.includes(group.type)) {
+    throw ValidationError(`A chart cannot be grouped by ${group.type}`);
+  }
+  const value = chart?.valuePropertyId
+    ? propertiesById.get(chart.valuePropertyId)
+    : undefined;
+  if (value && value.type !== DatabasePropertyType.Number) {
+    throw ValidationError("A chart can only calculate a number property");
+  }
+
+  for (const question of form?.questions ?? []) {
+    const property = propertiesById.get(question.propertyId);
+    if (property && DatabasePropertyHelper.isComputed(property.type)) {
+      throw ValidationError(`${property.name}: This property cannot be asked`);
+    }
+  }
+}
+
+/**
+ * Ensures that the required questions of a form view are answered.
+ *
+ * @param view the form view the row is created from.
+ * @param title the title of the new row.
+ * @param values the values of the new row by property id.
+ * @param transaction the transaction to read in.
+ * @throws ValidationError if a required question is not answered.
+ */
+async function assertFormAnswers(
+  view: DatabaseView,
+  title: string | undefined,
+  values: Record<string, unknown> | undefined,
+  transaction: Transaction
+) {
+  const required = (view.config.form?.questions ?? []).filter(
+    (question) => question.required
+  );
+  if (!required.length) {
+    return;
+  }
+  const properties = await DatabaseProperty.findAll({
+    attributes: ["id", "name", "type"],
+    where: { databaseId: view.databaseId },
+    transaction,
+  });
+  const propertiesById = new Map(properties.map((p) => [p.id, p]));
+
+  for (const question of required) {
+    if (question.propertyId === "title") {
+      if (!title?.trim()) {
+        throw ValidationError(`${question.label || "Title"} is required`);
+      }
+      continue;
+    }
+
+    // A question of a property that was deleted since, or that the user does
+    // not set, is skipped.
+    const property = propertiesById.get(question.propertyId);
+    if (!property || DatabasePropertyHelper.isComputed(property.type)) {
+      continue;
+    }
+    if (DatabasePropertyHelper.isEmpty(values?.[property.id])) {
+      throw ValidationError(`${question.label || property.name} is required`);
+    }
   }
 }
 
@@ -643,6 +902,13 @@ router.post(
         transaction
       );
     }
+    if (type === DatabasePropertyType.Button) {
+      await assertDatabaseActions(
+        ctx,
+        database.id,
+        normalizedOptions.actions ?? []
+      );
+    }
 
     const property = await DatabaseProperty.createWithCtx(ctx, {
       id: propertyId,
@@ -752,6 +1018,13 @@ router.post(
             options: normalizedOptions,
           },
           transaction
+        );
+      }
+      if (property.type === DatabasePropertyType.Button) {
+        await assertDatabaseActions(
+          ctx,
+          database.id,
+          normalizedOptions.actions ?? []
         );
       }
       const kept = new Set(
@@ -884,6 +1157,7 @@ router.post(
         `A database cannot have more than ${DatabaseValidation.maxViews} views`
       );
     }
+    await assertViewConfig(database.id, config, transaction);
 
     const view = await DatabaseView.createWithCtx(ctx, {
       name,
@@ -923,6 +1197,7 @@ router.post(
       transaction,
     });
     await loadDatabase(ctx, view.databaseId, "update");
+    await assertViewConfig(view.databaseId, config, transaction);
 
     await view.updateWithCtx(ctx, { name, config, index });
 
@@ -1626,7 +1901,7 @@ router.post(
   validate(T.DatabaseRowsCreateSchema),
   transaction(),
   async (ctx: Context<T.DatabaseRowsCreateReq>) => {
-    const { databaseId, rowTemplateId } = ctx.input.body;
+    const { databaseId, rowTemplateId, viewId } = ctx.input.body;
     const { user } = ctx.auth;
 
     const database = await loadDatabase(ctx, databaseId, "read");
@@ -1689,6 +1964,17 @@ router.post(
         );
         template = linked && can(user, "read", linked) ? linked : null;
       }
+    }
+
+    // A row submitted through a form must answer its required questions.
+    const view = viewId
+      ? await DatabaseView.findOne({
+          where: { id: viewId, databaseId: database.id },
+          transaction: ctx.transaction,
+        })
+      : null;
+    if (view?.type === DatabaseViewType.Form) {
+      await assertFormAnswers(view, title, values, ctx.transaction);
     }
 
     const { document, values: stored } = await rowCreator(ctx, {
@@ -1762,21 +2048,96 @@ export async function loadCsvLookups(
   };
 }
 
-router.post(
-  "databaseRows.export",
-  rateLimiter(RateLimiterStrategy.TwentyFivePerMinute),
-  auth(),
-  validate(T.DatabaseRowsExportSchema),
-  async (ctx: Context<T.DatabaseRowsExportReq>) => {
-    const { databaseId, propertyIds } = ctx.input.body;
-    const { user } = ctx.auth;
+/**
+ * A cell of an exported row, with the text a CSV file holds and the value a
+ * spreadsheet holds.
+ */
+type ExportCell = {
+  /** The text of the cell, as shown in the table. */
+  text: string;
+  /** Whether the text is a number, whose leading minus is not a formula. */
+  numeric?: boolean;
+  /** The value a spreadsheet holds, the text when absent. */
+  value?: XlsxCell;
+};
 
-    const database = await loadDatabase(ctx, databaseId, "read");
+/**
+ * Converts a date value to a spreadsheet date, when it is a single day or
+ * moment.
+ *
+ * @param value the stored date value.
+ * @param timeZone the time zone moments are shown in.
+ * @returns the cell, undefined for a range or a value that cannot be read.
+ */
+function exportDateCell(
+  value: unknown,
+  timeZone: string | undefined
+): XlsxCell | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const { start, end } = value as DatabaseDateValue;
+  if (typeof start !== "string" || (end && end !== start)) {
+    return undefined;
+  }
+  const day = DatabasePropertyHelper.parseDay(start);
+  if (day) {
+    return { kind: "date", value: day, time: false };
+  }
+  const moment = DatabasePropertyHelper.parseTimestamp(start);
+  return moment
+    ? { kind: "date", value: moment, time: true, timeZone }
+    : undefined;
+}
 
-    const context = await loadRowsContext(database.id);
-    const { properties, propertiesById } = context;
+/**
+ * Converts the result of a formula to a spreadsheet value.
+ *
+ * @param value the result.
+ * @param timeZone the time zone moments are shown in.
+ * @returns the cell, undefined when the result is written as text.
+ */
+function exportFormulaCell(
+  value: DatabaseFormulaValue | null | undefined,
+  timeZone: string | undefined
+): XlsxCell | undefined {
+  switch (value?.kind) {
+    case "number":
+      return { kind: "number", value: Number(value.value.toPrecision(15)) };
+    case "boolean":
+      return { kind: "boolean", value: value.value };
+    case "date":
+      return exportDateCell(value.value, timeZone);
+    default:
+      return undefined;
+  }
+}
 
-    const columns = propertyIds
+/**
+ * Loads the rows of a database as a table to export, with the filters, sorts
+ * and columns of the request. The caller must have authorized the user to
+ * read the database.
+ *
+ * @param ctx the context of the user who exports.
+ * @param database the document of the database.
+ * @param body the request, with the filters, sorts and columns.
+ * @returns the header and the rows, and whether rows were left out.
+ */
+async function loadExportTable(
+  ctx: Context,
+  database: Document,
+  body: T.DatabaseRowsExportReq["body"]
+): Promise<{ rows: ExportCell[][]; rowCount: number; truncated: boolean }> {
+  const { propertyIds } = body;
+  const { user } = ctx.auth;
+  const timeZone = user.timezone ?? undefined;
+
+  const context = await loadRowsContext(database.id);
+  const { properties, propertiesById } = context;
+
+  // A button holds no value, so it is not written as a column.
+  const columns = (
+    propertyIds
       ? propertyIds.map((id) => {
           const property = propertiesById.get(id);
           if (!property) {
@@ -1784,165 +2145,264 @@ router.post(
           }
           return property;
         })
-      : properties;
+      : properties
+  ).filter((property) => property.type !== DatabasePropertyType.Button);
 
-    const where = buildRowsWhere(database.id, ctx.input.body, context);
-    const order = buildOrder(ctx.input.body.sorts ?? [], propertiesById);
-    const found = await Document.findAllWithCtx(ctx, {
-      includeDrafts: true,
-      includeViews: false,
-      where,
-      order,
-      limit: DatabaseValidation.maxExportRows + 1,
-    });
-    const truncated = found.length > DatabaseValidation.maxExportRows;
-    const documents = found.slice(0, DatabaseValidation.maxExportRows);
+  const where = buildRowsWhere(database.id, body, context);
+  const order = buildOrder(body.sorts ?? [], propertiesById);
+  const found = await Document.findAllWithCtx(ctx, {
+    includeDrafts: true,
+    includeViews: false,
+    where,
+    order,
+    limit: DatabaseValidation.maxExportRows + 1,
+  });
+  const truncated = found.length > DatabaseValidation.maxExportRows;
+  const documents = found.slice(0, DatabaseValidation.maxExportRows);
 
-    // A formula can read any property, and so any rollup and its relation.
-    const hasFormulas = columns.some(
-      (property) => property.type === DatabasePropertyType.Formula
-    );
-    const stored = documents.length
-      ? await DocumentPropertyValue.findAll({
-          where: {
-            documentId: documents.map((document) => document.id),
-            propertyId: [
-              ...new Set([
-                ...(hasFormulas ? properties : columns).map(
-                  (property) => property.id
-                ),
-                // Rollups are computed from the values of their relations.
-                ...columns.flatMap((property) =>
-                  property.type === DatabasePropertyType.Rollup &&
-                  property.options?.rollupRelationPropertyId
-                    ? [property.options.rollupRelationPropertyId]
-                    : []
-                ),
-              ]),
-            ],
-            teamId: user.teamId,
-          },
-        })
+  // A formula can read any property, and so any rollup and its relation.
+  const hasFormulas = columns.some(
+    (property) => property.type === DatabasePropertyType.Formula
+  );
+  const stored = documents.length
+    ? await DocumentPropertyValue.findAll({
+        where: {
+          documentId: documents.map((document) => document.id),
+          propertyId: [
+            ...new Set([
+              ...(hasFormulas ? properties : columns).map(
+                (property) => property.id
+              ),
+              // Rollups are computed from the values of their relations.
+              ...columns.flatMap((property) =>
+                property.type === DatabasePropertyType.Rollup &&
+                property.options?.rollupRelationPropertyId
+                  ? [property.options.rollupRelationPropertyId]
+                  : []
+              ),
+            ]),
+          ],
+          teamId: user.teamId,
+        },
+      })
+    : [];
+  const rollups =
+    hasFormulas ||
+    columns.some((property) => property.type === DatabasePropertyType.Rollup)
+      ? await loadRollupValues(ctx, properties, documents, stored)
       : [];
-    const rollups =
-      hasFormulas ||
-      columns.some((property) => property.type === DatabasePropertyType.Rollup)
-        ? await loadRollupValues(ctx, properties, documents, stored)
-        : [];
-    const rollupTexts = new Map(
-      rollups.map((rollup) => [
-        `${rollup.documentId}:${rollup.propertyId}`,
-        DatabaseRollupHelper.formatText(rollup.value),
-      ])
-    );
-    const valuesByDocument = new Map<string, Map<string, unknown>>();
-    const userIds = new Set<string>();
-    const documentIds = new Set<string>();
-    for (const item of stored) {
-      const type = propertiesById.get(item.propertyId)?.type;
-      if (type === DatabasePropertyType.Person) {
-        (item.valueIds ?? []).forEach((id) => userIds.add(id));
-      } else if (type === DatabasePropertyType.Relation) {
-        (item.valueIds ?? []).forEach((id) => documentIds.add(id));
-      }
-      const values = valuesByDocument.get(item.documentId) ?? new Map();
-      values.set(item.propertyId, item.value);
-      valuesByDocument.set(item.documentId, values);
+  const rollupValues = new Map(
+    rollups.map((rollup) => [
+      `${rollup.documentId}:${rollup.propertyId}`,
+      rollup.value,
+    ])
+  );
+  const valuesByDocument = new Map<string, Map<string, unknown>>();
+  const userIds = new Set<string>();
+  const documentIds = new Set<string>();
+  for (const item of stored) {
+    const type = propertiesById.get(item.propertyId)?.type;
+    if (type === DatabasePropertyType.Person) {
+      (item.valueIds ?? []).forEach((id) => userIds.add(id));
+    } else if (type === DatabasePropertyType.Relation) {
+      (item.valueIds ?? []).forEach((id) => documentIds.add(id));
     }
-    for (const document of documents) {
-      userIds.add(document.createdById);
-      if (document.lastModifiedById) {
-        userIds.add(document.lastModifiedById);
-      }
+    const values = valuesByDocument.get(item.documentId) ?? new Map();
+    values.set(item.propertyId, item.value);
+    valuesByDocument.set(item.documentId, values);
+  }
+  for (const document of documents) {
+    userIds.add(document.createdById);
+    if (document.lastModifiedById) {
+      userIds.add(document.lastModifiedById);
     }
-    const lookups = await loadCsvLookups(
+  }
+  const lookups = await loadCsvLookups(
+    ctx,
+    userIds,
+    documentIds,
+    new Set(
+      (hasFormulas ? properties : columns)
+        .filter((property) => property.type === DatabasePropertyType.Relation)
+        .map((property) => DatabasePropertyHelper.relationTarget(property))
+    )
+  );
+
+  // Formulas are calculated as in the table, reading related rows too.
+  const formulaValues = new Map<string, DatabaseFormulaValue | null>();
+  if (hasFormulas) {
+    const formulas = await loadFormulaValues(
       ctx,
-      userIds,
-      documentIds,
-      new Set(
-        (hasFormulas ? properties : columns)
-          .filter((property) => property.type === DatabasePropertyType.Relation)
-          .map((property) => DatabasePropertyHelper.relationTarget(property))
+      properties,
+      documents,
+      [...stored, ...rollups],
+      await loadRelatedDocuments(
+        ctx,
+        relatedDocumentIds(stored, propertiesById)
       )
     );
+    for (const formula of formulas) {
+      formulaValues.set(
+        `${formula.documentId}:${formula.propertyId}`,
+        formula.value
+      );
+    }
+  }
 
-    // Formulas are written as the text they are shown as.
-    const formulaTexts = new Map<string, { text: string; numeric: boolean }>();
-    if (hasFormulas) {
-      const formulaProperties = new Map(
-        columns.map((property) => [property.id, property])
-      );
-      const plan = planFormulas(properties);
-      const formulas = applyFormulaValues(
-        plan,
-        documents,
-        [...stored, ...rollups],
-        lookups,
-        { date: new Date(), timeZone: user.timezone ?? undefined }
-      );
-      for (const formula of formulas) {
-        formulaTexts.set(`${formula.documentId}:${formula.propertyId}`, {
-          text: formatFormulaValue(
-            formula.value,
-            formulaProperties.get(formula.propertyId)
-          ),
-          numeric: formula.value?.kind === "number",
-        });
+  // The value of a computed property comes from the document itself.
+  const computedValue = (document: Document, type: DatabasePropertyType) => {
+    switch (type) {
+      case DatabasePropertyType.CreatedTime:
+        return document.createdAt.toISOString();
+      case DatabasePropertyType.UpdatedTime:
+        return document.updatedAt.toISOString();
+      case DatabasePropertyType.CreatedBy:
+        return document.createdById;
+      case DatabasePropertyType.UpdatedBy:
+        return document.lastModifiedById;
+      default:
+        return undefined;
+    }
+  };
+  // The cell of a property of a row, with the value a spreadsheet stores.
+  const cellOf = (
+    document: Document,
+    property: DatabaseProperty
+  ): ExportCell => {
+    const key = `${document.id}:${property.id}`;
+    switch (property.type) {
+      case DatabasePropertyType.Rollup: {
+        const rollup = rollupValues.get(key) ?? null;
+        return {
+          text: DatabaseRollupHelper.formatText(rollup),
+          value:
+            rollup?.kind === "number"
+              ? { kind: "number", value: rollup.value }
+              : rollup?.kind === "date"
+                ? exportDateCell(rollup.value, timeZone)
+                : undefined,
+        };
       }
+      case DatabasePropertyType.Formula: {
+        const formula = formulaValues.get(key);
+        return {
+          text: formatFormulaValue(formula, property),
+          numeric: formula?.kind === "number",
+          value: exportFormulaCell(formula, timeZone),
+        };
+      }
+      default:
+        break;
     }
 
-    // The value of a computed property comes from the document itself.
-    const computedValue = (document: Document, type: DatabasePropertyType) => {
-      switch (type) {
-        case DatabasePropertyType.CreatedTime:
-          return document.createdAt.toISOString();
-        case DatabasePropertyType.UpdatedTime:
-          return document.updatedAt.toISOString();
-        case DatabasePropertyType.CreatedBy:
-          return document.createdById;
-        case DatabasePropertyType.UpdatedBy:
-          return document.lastModifiedById;
-        default:
-          return undefined;
-      }
-    };
-    // Numbers are left as they are, a leading minus is not a formula there.
-    const isNumeric = (type: DatabasePropertyType) =>
-      type === DatabasePropertyType.Number ||
-      type === DatabasePropertyType.UniqueId;
+    const value =
+      computedValue(document, property.type) ??
+      valuesByDocument.get(document.id)?.get(property.id);
+    const text = formatCsvValue(property, value, lookups);
+    switch (property.type) {
+      // Numbers are left as they are, a leading minus is not a formula there.
+      case DatabasePropertyType.Number:
+        return {
+          text,
+          numeric: true,
+          value:
+            typeof value === "number" ? { kind: "number", value } : undefined,
+        };
+      case DatabasePropertyType.UniqueId:
+        return {
+          text,
+          numeric: true,
+          value:
+            typeof value === "number" && !property.options?.prefix
+              ? { kind: "number", value }
+              : undefined,
+        };
+      case DatabasePropertyType.Checkbox:
+        return { text, value: { kind: "boolean", value: value === true } };
+      case DatabasePropertyType.Date:
+        return { text, value: exportDateCell(value, timeZone) };
+      case DatabasePropertyType.CreatedTime:
+      case DatabasePropertyType.UpdatedTime:
+        return {
+          text,
+          value: exportDateCell({ start: text }, timeZone),
+        };
+      default:
+        return { text };
+    }
+  };
 
-    const rows: string[][] = [
-      ["Name", ...columns.map((property) => escapeFormula(property.name))],
-    ];
-    for (const document of documents) {
-      rows.push([
-        escapeFormula(document.title),
-        ...columns.map((property) => {
-          if (property.type === DatabasePropertyType.Rollup) {
-            return escapeFormula(
-              rollupTexts.get(`${document.id}:${property.id}`) ?? ""
-            );
-          }
-          if (property.type === DatabasePropertyType.Formula) {
-            const formula = formulaTexts.get(`${document.id}:${property.id}`);
-            return formula?.numeric
-              ? formula.text
-              : escapeFormula(formula?.text ?? "");
-          }
-          const value =
-            computedValue(document, property.type) ??
-            valuesByDocument.get(document.id)?.get(property.id);
-          const text = formatCsvValue(property, value, lookups);
-          return isNumeric(property.type) ? text : escapeFormula(text);
-        }),
-      ]);
+  const rows: ExportCell[][] = [
+    [{ text: "Name" }, ...columns.map((property) => ({ text: property.name }))],
+  ];
+  for (const document of documents) {
+    rows.push([
+      { text: document.title },
+      ...columns.map((property) => cellOf(document, property)),
+    ]);
+  }
+  return { rows, rowCount: documents.length, truncated };
+}
+
+/**
+ * Makes a database title safe to use as the name of a spreadsheet file.
+ *
+ * @param name the title of the database.
+ * @returns the file name, with unsafe characters replaced by an underscore.
+ */
+function xlsxFileName(name: string): string {
+  return csvFileName(name).replace(/\.csv$/, ".xlsx");
+}
+
+router.post(
+  "databaseRows.export",
+  rateLimiter(RateLimiterStrategy.TwentyFivePerMinute),
+  auth(),
+  validate(T.DatabaseRowsExportSchema),
+  async (ctx: Context<T.DatabaseRowsExportReq>) => {
+    const { databaseId, format } = ctx.input.body;
+
+    const database = await loadDatabase(ctx, databaseId, "read");
+    const { rows, rowCount, truncated } = await loadExportTable(
+      ctx,
+      database,
+      ctx.input.body
+    );
+
+    if (format === "xlsx") {
+      // A spreadsheet stores text as strings, so text is never a formula.
+      const xlsx = await writeXlsx(
+        rows.map((cells) =>
+          cells.map(
+            (cell): XlsxCell =>
+              cell.value ??
+              (cell.text ? { kind: "text", value: cell.text } : null)
+          )
+        ),
+        database.title
+      );
+      ctx.body = {
+        data: {
+          fileName: xlsxFileName(database.title),
+          xlsx: xlsx.toString("base64"),
+          rowCount,
+          truncated,
+        },
+      };
+      return;
     }
 
     ctx.body = {
       data: {
         fileName: csvFileName(database.title),
-        csv: toCsv(rows),
-        rowCount: documents.length,
+        csv: toCsv(
+          rows.map((cells) =>
+            cells.map((cell) =>
+              cell.numeric ? cell.text : escapeFormula(cell.text)
+            )
+          )
+        ),
+        rowCount,
         truncated,
       },
     };

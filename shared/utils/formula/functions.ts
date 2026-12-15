@@ -11,13 +11,24 @@ import {
   dateValue,
   emptyValue,
   fail,
+  listSeparator,
+  listValue,
   maxFormulaTextLength,
   numberValue,
   parseIsoMoment,
   textValue,
+  toScalar,
   valueToText,
   type FormulaValue,
 } from "./values";
+
+/** The item a list function calculates an expression for. */
+export type FormulaScope = {
+  /** The item, read as current. */
+  current: FormulaValue;
+  /** The zero based position of the item, read as index. */
+  index: number;
+};
 
 /** What a function can read besides its arguments. */
 export type FormulaEnvironment = {
@@ -39,10 +50,20 @@ export type FormulaFunction = {
    * Whether the number of arguments must be odd, as for ifs().
    */
   odd?: boolean;
+  /**
+   * Whether the function takes lists and related rows as they are. The
+   * arguments of other functions are read as single values, a list as its
+   * text and a related row as its title.
+   */
+  lists?: boolean;
   run: (args: FormulaValue[], env: FormulaEnvironment) => FormulaValue;
-  /** Calculates a function that decides which arguments to calculate. */
+  /**
+   * Calculates a function that decides which arguments to calculate. An
+   * argument calculated with a scope reads the item of the scope as current
+   * and its position as index.
+   */
   runLazy?: (
-    args: Array<() => FormulaValue>,
+    args: Array<(scope?: FormulaScope) => FormulaValue>,
     env: FormulaEnvironment
   ) => FormulaValue;
 };
@@ -72,10 +93,12 @@ const units = [
  * @returns the condition.
  */
 export function toCondition(value: FormulaValue, name: string): boolean {
-  if (value.kind === "boolean") {
-    return value.value;
+  // A list reads as its text, so an empty list counts as false.
+  const scalar = toScalar(value);
+  if (scalar.kind === "boolean") {
+    return scalar.value;
   }
-  if (value.kind === "empty") {
+  if (scalar.kind === "empty") {
     return false;
   }
   return fail(`${name} expects true or false`);
@@ -207,6 +230,38 @@ function defineNumber(
   });
 }
 
+/**
+ * Lists the items of a list and of the lists in it, without empty items.
+ *
+ * @param value the list.
+ * @returns the items, each a single value.
+ */
+function flatItems(value: Extract<FormulaValue, { kind: "list" }>) {
+  const items: FormulaValue[] = [];
+  for (const item of value.items) {
+    if (item.kind === "list") {
+      items.push(...flatItems(item));
+    } else if (item.kind !== "empty") {
+      items.push(toScalar(item));
+    }
+  }
+  return items;
+}
+
+/**
+ * Tells whether a value is a list made by a formula, as opposed to a list read
+ * from a property, which reads as its text for the functions that took it as
+ * text before lists existed.
+ *
+ * @param value the value.
+ * @returns true for a list made by a formula.
+ */
+function isMadeList(
+  value: FormulaValue
+): value is Extract<FormulaValue, { kind: "list" }> {
+  return value.kind === "list" && value.text === undefined;
+}
+
 function defineAggregate(
   name: string,
   calculate: (numbers: number[]) => number
@@ -214,9 +269,16 @@ function defineAggregate(
   define(name, {
     min: 1,
     returns: "number",
+    lists: true,
     run: (args) => {
-      const numbers = toNumbers(name, args);
-      return numbers ? numberValue(calculate(numbers)) : emptyValue;
+      // The numbers of a list made by a formula are read as arguments, and
+      // empty items skipped. A list read from a property reads as its text,
+      // as it always has.
+      const values = args.flatMap((arg) =>
+        isMadeList(arg) ? flatItems(arg) : [toScalar(arg)]
+      );
+      const numbers = toNumbers(name, values);
+      return numbers?.length ? numberValue(calculate(numbers)) : emptyValue;
     },
   });
 }
@@ -403,9 +465,16 @@ define("concat", {
   returns: "text",
   run: (args) => textValue(args.map(valueToText).join("")),
 });
-defineText("length", 1, 1, "number", ([s]) =>
-  numberValue(Array.from(toText("length", s)).length)
-);
+define("length", {
+  min: 1,
+  max: 1,
+  returns: "number",
+  lists: true,
+  run: ([value]) =>
+    value.kind === "list"
+      ? numberValue(value.items.length)
+      : numberValue(Array.from(toText("length", toScalar(value))).length),
+});
 defineText("lower", 1, 1, "text", ([s]) =>
   textValue(toText("lower", s).toLowerCase())
 );
@@ -466,14 +535,35 @@ defineText("repeat", 2, 2, "text", ([s, n]) => {
   return textValue(text.repeat(count));
 });
 defineText("format", 1, 1, "text", ([value]) => textValue(valueToText(value)));
-defineText("join", 1, undefined, "text", ([separator, ...items]) =>
-  textValue(
-    items
-      .filter((item) => item.kind !== "empty")
-      .map(valueToText)
-      .join(toText("join", separator))
-  )
-);
+define("join", {
+  min: 1,
+  returns: "text",
+  lists: true,
+  run: (args) => {
+    // join(list, separator) joins the items of a list made by a formula, and
+    // join(separator, a, b, ...) the values given. A property read as a list,
+    // such as prop("Tags").join("-"), keeps the meaning it had as text, and
+    // its items are joined with prop("Tags").map(current).join("-").
+    const [first] = args;
+    if (isMadeList(first) && args.length <= 2) {
+      const separator =
+        args.length === 2 ? toText("join", toScalar(args[1])) : listSeparator;
+      return textValue(
+        first.items
+          .filter((item) => item.kind !== "empty")
+          .map(valueToText)
+          .join(separator)
+      );
+    }
+    const [separator, ...items] = args.map(toScalar);
+    return textValue(
+      items
+        .filter((item) => item.kind !== "empty")
+        .map(valueToText)
+        .join(toText("join", separator))
+    );
+  },
+});
 
 // Dates.
 define("now", {
@@ -607,6 +697,240 @@ define("parseDate", {
       return fail("parseDate() expects an ISO 8601 date");
     }
     return dateValue(moment.ms, moment.ms, moment.time);
+  },
+});
+
+// Lists.
+/**
+ * Reads a value as the items of a list. An empty value is an empty list.
+ *
+ * @param name the name of the function, for the error.
+ * @param value the value.
+ * @returns the items.
+ */
+function toItems(name: string, value: FormulaValue): FormulaValue[] {
+  if (value.kind === "list") {
+    return value.items;
+  }
+  if (value.kind === "empty") {
+    return [];
+  }
+  return fail(`${name}() expects a list`);
+}
+
+const kindOrder = ["number", "text", "date", "boolean", "empty"];
+
+/**
+ * Compares two items to sort them. Items of the same kind are compared by
+ * value, items of different kinds by kind, and empty items come last.
+ *
+ * @param a the first item.
+ * @param b the second item.
+ * @returns a negative number when a comes first, positive when b does.
+ */
+function compareItems(a: FormulaValue, b: FormulaValue): number {
+  const x = toScalar(a);
+  const y = toScalar(b);
+  if (x.kind !== y.kind) {
+    return kindOrder.indexOf(x.kind) - kindOrder.indexOf(y.kind);
+  }
+  if (x.kind === "number" && y.kind === "number") {
+    return x.value - y.value;
+  }
+  if (x.kind === "text" && y.kind === "text") {
+    return x.value < y.value ? -1 : x.value > y.value ? 1 : 0;
+  }
+  if (x.kind === "date" && y.kind === "date") {
+    return x.ms - y.ms || x.endMs - y.endMs;
+  }
+  if (x.kind === "boolean" && y.kind === "boolean") {
+    return Number(x.value) - Number(y.value);
+  }
+  return 0;
+}
+
+/**
+ * Tells two items apart, as unique() and includes() do. Related rows are the
+ * same when they are the same row, other items when they have the same kind
+ * and value.
+ *
+ * @param value the item.
+ * @returns a key that is the same for items that are the same.
+ */
+function itemKey(value: FormulaValue): string {
+  if (value.kind === "row") {
+    return `row:${value.id}`;
+  }
+  if (value.kind === "list") {
+    return `list:${value.items.map(itemKey).join("\u0000")}`;
+  }
+  if (value.kind === "date") {
+    return `date:${value.ms}:${value.endMs}`;
+  }
+  return `${value.kind}:${valueToText(value)}`;
+}
+
+/**
+ * Tells whether two items are the same. Related rows are compared by id, and
+ * a related row and a text by the title of the row.
+ *
+ * @param a the first item.
+ * @param b the second item.
+ * @returns true when the items are the same.
+ */
+function sameItem(a: FormulaValue, b: FormulaValue): boolean {
+  if (a.kind === "row" && b.kind === "row") {
+    return a.id === b.id;
+  }
+  return itemKey(toScalar(a)) === itemKey(toScalar(b));
+}
+
+define("map", {
+  min: 2,
+  max: 2,
+  returns: "text",
+  lazy: true,
+  lists: true,
+  run: () => emptyValue,
+  runLazy: ([list, body]) =>
+    listValue(
+      toItems("map", list()).map((current, index) => body({ current, index }))
+    ),
+});
+define("filter", {
+  min: 2,
+  max: 2,
+  returns: "text",
+  lazy: true,
+  lists: true,
+  run: () => emptyValue,
+  runLazy: ([list, condition]) =>
+    listValue(
+      toItems("filter", list()).filter((current, index) =>
+        toCondition(condition({ current, index }), "filter()")
+      )
+    ),
+});
+define("some", {
+  min: 2,
+  max: 2,
+  returns: "boolean",
+  lazy: true,
+  lists: true,
+  run: () => emptyValue,
+  runLazy: ([list, condition]) => ({
+    kind: "boolean",
+    value: toItems("some", list()).some((current, index) =>
+      toCondition(condition({ current, index }), "some()")
+    ),
+  }),
+});
+define("every", {
+  min: 2,
+  max: 2,
+  returns: "boolean",
+  lazy: true,
+  lists: true,
+  run: () => emptyValue,
+  runLazy: ([list, condition]) => ({
+    kind: "boolean",
+    value: toItems("every", list()).every((current, index) =>
+      toCondition(condition({ current, index }), "every()")
+    ),
+  }),
+});
+define("find", {
+  min: 2,
+  max: 2,
+  returns: "unknown",
+  lazy: true,
+  lists: true,
+  run: () => emptyValue,
+  runLazy: ([list, condition]) =>
+    toItems("find", list()).find((current, index) =>
+      toCondition(condition({ current, index }), "find()")
+    ) ?? emptyValue,
+});
+define("sort", {
+  min: 1,
+  max: 2,
+  returns: "text",
+  lazy: true,
+  lists: true,
+  run: () => emptyValue,
+  runLazy: ([list, key]) => {
+    const items = toItems("sort", list());
+    // sort(list, expression) sorts by the expression calculated per item.
+    const keys = key
+      ? items.map((current, index) => key({ current, index }))
+      : items;
+    const order = items.map((_, index) => index);
+    order.sort((a, b) => compareItems(keys[a], keys[b]));
+    return listValue(order.map((index) => items[index]));
+  },
+});
+define("reverse", {
+  min: 1,
+  max: 1,
+  returns: "text",
+  lists: true,
+  run: ([list]) => listValue([...toItems("reverse", list)].reverse()),
+});
+define("unique", {
+  min: 1,
+  max: 1,
+  returns: "text",
+  lists: true,
+  run: ([list]) => {
+    const seen = new Set<string>();
+    return listValue(
+      toItems("unique", list).filter((item) => {
+        const key = itemKey(item);
+        if (seen.has(key)) {
+          return false;
+        }
+        seen.add(key);
+        return true;
+      })
+    );
+  },
+});
+define("includes", {
+  min: 2,
+  max: 2,
+  returns: "boolean",
+  lists: true,
+  run: ([list, value]) => ({
+    kind: "boolean",
+    value: toItems("includes", list).some((item) => sameItem(item, value)),
+  }),
+});
+define("at", {
+  min: 2,
+  max: 2,
+  returns: "unknown",
+  lists: true,
+  run: ([list, position]) => {
+    const items = toItems("at", list);
+    const index = toInteger("at", toScalar(position));
+    return items[index < 0 ? items.length + index : index] ?? emptyValue;
+  },
+});
+define("first", {
+  min: 1,
+  max: 1,
+  returns: "unknown",
+  lists: true,
+  run: ([list]) => toItems("first", list)[0] ?? emptyValue,
+});
+define("last", {
+  min: 1,
+  max: 1,
+  returns: "unknown",
+  lists: true,
+  run: ([list]) => {
+    const items = toItems("last", list);
+    return items[items.length - 1] ?? emptyValue;
   },
 });
 

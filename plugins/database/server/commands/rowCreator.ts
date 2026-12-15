@@ -40,6 +40,11 @@ type Props = {
    * assignRowNumbers once afterwards. Defaults to true.
    */
   assignNumbers?: boolean;
+  /**
+   * The automation that creates the row, recorded on the events of the row,
+   * if any.
+   */
+  source?: { automationId: string };
 };
 
 /** A row that was created, and the values that are stored for it. */
@@ -92,6 +97,7 @@ export default async function rowCreator(
     values,
     template,
     assignNumbers = true,
+    source,
   }: Props
 ): Promise<CreatedRow> {
   // Rows are published immediately so that they are visible to everyone
@@ -105,12 +111,14 @@ export default async function rowCreator(
     publish: true,
     collectionId: collection.id,
     parentDocumentId,
+    eventData: source ? { automationId: source.automationId } : undefined,
   });
   document.collection = collection;
 
   const stored = await propertyValuesWriter(ctx, {
     document,
     values: values ?? {},
+    source,
   });
 
   // The new row gets the next number of the unique id property.

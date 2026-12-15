@@ -1,8 +1,13 @@
 export { evaluateFormula } from "./evaluator";
-export { formatFormulaValue, toFormulaInput } from "./inputs";
+export {
+  formatFormulaValue,
+  toFormulaInput,
+  toFormulaListInput,
+} from "./inputs";
 export { parseFormula } from "./parser";
 export {
   findFormulaProperty,
+  formulaReadsRelatedRows,
   formulaReferences,
   formulaResultType,
   orderFormulas,

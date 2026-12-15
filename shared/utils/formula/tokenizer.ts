@@ -8,6 +8,7 @@ export type FormulaToken =
   | { type: "operator"; value: string; start: number; end: number }
   | { type: "paren"; value: "(" | ")"; start: number; end: number }
   | { type: "comma"; value: ","; start: number; end: number }
+  | { type: "dot"; value: "."; start: number; end: number }
   | { type: "eof"; value: ""; start: number; end: number };
 
 const identStart = /[\p{L}_]/u;
@@ -115,6 +116,13 @@ export function tokenize(
 
     if (char === ",") {
       tokens.push({ type: "comma", value: ",", start: i, end: i + 1 });
+      i++;
+      continue;
+    }
+
+    // A dot calls a function as a method, as in prop("Tags").length().
+    if (char === ".") {
+      tokens.push({ type: "dot", value: ".", start: i, end: i + 1 });
       i++;
       continue;
     }
