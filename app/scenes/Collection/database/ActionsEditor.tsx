@@ -481,7 +481,7 @@ const ValuesEditor = observer(function ValuesEditor_({
       {addOptions.length > 0 && (
         <InputSelect
           key={ids.length}
-          label={t("Add a property")}
+          label={t("Property")}
           value={null}
           options={addOptions}
           onChange={handleAdd}
@@ -531,11 +531,13 @@ const ActionValueInput = observer(function ActionValueInput_({
 
   return (
     <Marker>
-      <PropertyValue
-        property={property}
-        value={plainValue(value)}
-        onChange={onChange}
-      />
+      <ValueBox>
+        <PropertyValue
+          property={property}
+          value={plainValue(value)}
+          onChange={onChange}
+        />
+      </ValueBox>
       {isDate && (
         <TextButton type="button" onClick={() => onChange({ $now: true })}>
           {t("Now")}
@@ -621,6 +623,16 @@ const ValueName = styled.div`
 const ValueInput = styled.div`
   flex: 1 1 160px;
   min-width: 0;
+`;
+
+/** The cell of a value fills the box, so that an empty value can be clicked. */
+const ValueBox = styled.div`
+  flex: 1 1 120px;
+  min-width: 0;
+  min-height: 32px;
+  padding: 2px 4px;
+  border: 1px solid ${s("inputBorder")};
+  border-radius: 4px;
 `;
 
 const Marker = styled.div`
