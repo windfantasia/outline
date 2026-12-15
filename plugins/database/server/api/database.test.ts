@@ -2261,6 +2261,43 @@ describe("#databaseRows.import", () => {
     expect(body.data.values.length).toEqual(3);
   });
 
+  it("should not create rows twice when a request is sent again", async () => {
+    const { admin, database } = await buildDatabase();
+    const body = {
+      databaseId: database.id,
+      rows: [
+        { id: randomUUID(), title: "A", values: {} },
+        { id: randomUUID(), title: "B", values: {} },
+      ],
+    };
+
+    const responses = await Promise.all([
+      server.post("/api/databaseRows.import", admin, { body }),
+      server.post("/api/databaseRows.import", admin, { body }),
+    ]);
+    expect(responses.map((res) => res.status)).toEqual([200, 200]);
+
+    const rows = await Document.findAll({
+      where: { parentDocumentId: database.id },
+    });
+    expect(rows.map((row) => row.id).sort()).toEqual(
+      body.rows.map((row) => row.id).sort()
+    );
+  });
+
+  it("should not accept the id of another document", async () => {
+    const { admin, database } = await buildDatabase();
+    const other = await buildDocument({ teamId: admin.teamId });
+
+    const res = await server.post("/api/databaseRows.import", admin, {
+      body: {
+        databaseId: database.id,
+        rows: [{ id: other.id, title: "A", values: {} }],
+      },
+    });
+    expect(res.status).toEqual(400);
+  });
+
   it("should number the rows of a unique id property", async () => {
     const { admin, database } = await buildDatabase();
     const id = await createProperty(admin, {

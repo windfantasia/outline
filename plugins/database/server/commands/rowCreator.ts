@@ -12,6 +12,8 @@ import propertyValuesWriter from "./propertyValuesWriter";
 import { assignUniqueIds } from "./uniqueIdAssigner";
 
 type Props = {
+  /** The id to give the document, generated when omitted. */
+  id?: string;
   /** The database the row belongs to. */
   databaseId: string;
   /**
@@ -81,6 +83,7 @@ export async function assignRowNumbers(ctx: Context, databaseId: string) {
 export default async function rowCreator(
   ctx: Context,
   {
+    id,
     databaseId,
     collection,
     title,
@@ -94,6 +97,7 @@ export default async function rowCreator(
   // Rows are published immediately so that they are visible to everyone
   // viewing the database, a draft would only be visible to its author.
   const document = await documentCreator(ctx, {
+    id,
     title,
     icon,
     text: "",

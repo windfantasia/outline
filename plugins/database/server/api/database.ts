@@ -1912,6 +1912,7 @@ router.post(
   async (ctx: Context<T.DatabaseRowsImportReq>) => {
     const { databaseId, rows } = ctx.input.body;
     const { transaction } = ctx;
+    const { user } = ctx.auth;
 
     const database = await loadDatabase(ctx, databaseId, "read");
     const { collection } = await authorizeDocumentCreate(ctx, {
@@ -1934,7 +1935,38 @@ router.post(
       type !== DatabasePropertyType.Relation &&
       type !== DatabasePropertyType.File;
 
+    // A client sends a request again when the connection was lost before the
+    // response arrived. Rows that the first attempt created are skipped, the
+    // lock makes the second attempt wait for the first one to finish.
+    const ids = rows.flatMap((row) => row.id ?? []);
+    const imported = new Set<string>();
+    if (ids.length) {
+      await LockHelper.acquire(
+        sequelize,
+        `databaseRows.import:${database.id}`,
+        transaction
+      );
+      const existing = await Document.unscoped().unsafeFindAll({
+        attributes: ["id", "teamId", "parentDocumentId", "createdById"],
+        where: { id: ids },
+        paranoid: false,
+        transaction,
+      });
+      for (const document of existing) {
+        if (
+          document.parentDocumentId !== database.id ||
+          document.createdById !== user.id
+        ) {
+          throw ValidationError("The id of a row is already in use");
+        }
+        imported.add(document.id);
+      }
+    }
+
     for (const [position, row] of rows.entries()) {
+      if (row.id && imported.has(row.id)) {
+        continue;
+      }
       const number = position + 1;
       const values: Record<string, unknown> = {};
 
@@ -1952,6 +1984,7 @@ router.post(
 
       try {
         await rowCreator(ctx, {
+          id: row.id,
           databaseId: database.id,
           collection,
           parentDocumentId: database.id,

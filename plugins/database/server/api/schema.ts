@@ -416,12 +416,24 @@ export const DatabaseRowsImportSchema = BaseSchema.extend({
     rows: z
       .array(
         z.object({
+          /**
+           * The id to give the row. A row that was already imported with this
+           * id is skipped, so that a request can safely be sent again.
+           */
+          id: z.uuid().optional(),
           title: z.string().max(DocumentValidation.maxTitleLength),
           values,
         })
       )
       .min(1)
-      .max(DatabaseValidation.maxImportBatch),
+      .max(DatabaseValidation.maxImportBatch)
+      .refine(
+        (rows) => {
+          const ids = rows.flatMap((row) => row.id ?? []);
+          return new Set(ids).size === ids.length;
+        },
+        { error: "The ids of the rows must be different" }
+      ),
   }),
 });
 

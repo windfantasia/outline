@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import styled from "styled-components";
+import { v4 as uuidv4 } from "uuid";
 import { s } from "@shared/styles";
 import {
   DatabasePropertyType,
@@ -77,6 +78,9 @@ export const CsvImportDialog = observer(function CsvImportDialog_({
   const [mapping, setMapping] = useState<CsvTarget[]>(() =>
     guessMapping(headers, database.propertiesFor(databaseId))
   );
+  // The ids stay the same when the import is sent or started again, so that
+  // the rows that were already added are not added twice.
+  const [rowIds] = useState(() => rows.map(() => uuidv4()));
   const [progress, setProgress] = useState<{ done: number; total: number }>();
   const [error, setError] = useState<string>();
   const importing = progress !== undefined;
@@ -182,7 +186,7 @@ export const CsvImportDialog = observer(function CsvImportDialog_({
         const batch = converted.slice(start, start + size);
         await client.post("/databaseRows.import", {
           databaseId,
-          rows: batch,
+          rows: batch.map((row, i) => ({ ...row, id: rowIds[start + i] })),
         });
         added += batch.length;
         setProgress({ done: added, total: converted.length });
