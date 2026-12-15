@@ -3,6 +3,7 @@ import type { TFunction } from "i18next";
 import invariant from "invariant";
 import { capitalize, uniqBy } from "es-toolkit/compat";
 import {
+  DatabaseIcon,
   DuplicateIcon,
   StarredIcon,
   PrintIcon,
@@ -169,6 +170,8 @@ export const openDocument = createActionWithChildren({
               initial={item.title}
               color={item.color ?? undefined}
             />
+          ) : stores.database.isDatabase(item.id) ? (
+            <DatabaseIcon />
           ) : (
             <DocumentIcon empty={document?.isEmpty} />
           ),

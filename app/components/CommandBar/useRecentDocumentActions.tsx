@@ -1,3 +1,4 @@
+import { DatabaseIcon } from "outline-icons";
 import { useTranslation } from "react-i18next";
 import Icon from "@shared/components/Icon";
 import { createInternalLinkAction } from "~/actions";
@@ -33,7 +34,7 @@ export function recentDocuments(
 }
 
 const useRecentDocumentActions = (count = recentDocumentCount) => {
-  const { documents, ui } = useStores();
+  const { documents, database, ui } = useStores();
   const { t } = useTranslation();
 
   return useComputed(
@@ -55,6 +56,8 @@ const useRecentDocumentActions = (count = recentDocumentCount) => {
               initial={item.initial}
               color={item.color ?? undefined}
             />
+          ) : database.isDatabase(item.id) ? (
+            <DatabaseIcon />
           ) : (
             <DocumentIcon empty={item.isEmpty} />
           ),
@@ -62,7 +65,7 @@ const useRecentDocumentActions = (count = recentDocumentCount) => {
           to: documentPath(item),
         })
       ),
-    [count, documents, ui, t]
+    [count, documents, database, ui, t]
   );
 };
 

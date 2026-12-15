@@ -1,5 +1,10 @@
 import { observer } from "mobx-react";
-import { CheckmarkIcon, DocumentIcon, PlusIcon } from "outline-icons";
+import {
+  CheckmarkIcon,
+  DatabaseIcon,
+  DocumentIcon,
+  PlusIcon,
+} from "outline-icons";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import styled, { css } from "styled-components";
@@ -224,7 +229,7 @@ function ReferenceListItem({
   ...rest
 }: Props) {
   const { t } = useTranslation();
-  const { documents } = useStores();
+  const { documents, database } = useStores();
   const { shareId } = useShare();
   const user = useCurrentUser({ rejectOnEmpty: false });
   const selection = useModelSelection();
@@ -307,6 +312,8 @@ function ReferenceListItem({
           <DocumentIconWrapper $dimmed={isSelecting}>
             {icon ? (
               <Icon value={icon} color={color ?? undefined} initial={initial} />
+            ) : database.isDatabase(document.id) ? (
+              <DatabaseIcon />
             ) : (
               <DocumentIcon />
             )}

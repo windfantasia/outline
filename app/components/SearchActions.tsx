@@ -1,4 +1,4 @@
-import { useKBar } from "kbar";
+import { useKBar, VisualState } from "kbar";
 import { observer } from "mobx-react";
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -31,20 +31,20 @@ function SearchActions() {
     void searches.fetchPage.ifNeeded({ source: "app" });
   }, [searches]);
 
-  const { searchQuery } = useKBar((state) => ({
+  const { searchQuery, isOpen } = useKBar((state) => ({
     searchQuery: state.searchQuery,
+    isOpen: state.visualState !== VisualState.hidden,
   }));
 
   const { results, feed } = useSearchIndex(searchQuery);
 
   // Databases are marked with an icon among the results, failing to load them
   // only leaves the icon out.
-  const isSearching = !!searchQuery;
   React.useEffect(() => {
-    if (isSearching) {
+    if (isOpen) {
       void database.fetchDatabasesIfNeeded().catch(() => undefined);
     }
-  }, [database, isSearching]);
+  }, [database, isOpen]);
 
   // Seed instant, local fuzzy matches from recently viewed documents.
   React.useEffect(() => {
