@@ -3,7 +3,7 @@ import * as React from "react";
 import { useTranslation } from "react-i18next";
 import { mergeRefs } from "react-merge-refs";
 import { Link } from "react-router-dom";
-import { CheckmarkIcon } from "outline-icons";
+import { CheckmarkIcon, DatabaseIcon } from "outline-icons";
 import styled, { css, useTheme } from "styled-components";
 import { breakpoint } from "@shared/styles/breakpoint";
 import EventBoundary from "@shared/components/EventBoundary";
@@ -22,6 +22,7 @@ import useBoolean from "~/hooks/useBoolean";
 import useCurrentUser from "~/hooks/useCurrentUser";
 import useMobile from "~/hooks/useMobile";
 import usePolicy from "~/hooks/usePolicy";
+import useStores from "~/hooks/useStores";
 import { useLocationSidebarContext } from "~/hooks/useLocationSidebarContext";
 import DocumentMenu from "~/menus/DocumentMenu";
 import { documentPath } from "~/utils/routeHelpers";
@@ -90,6 +91,7 @@ function DocumentListItem(props: Props) {
     !!highlight &&
     !!document.title.toLowerCase().includes(highlight.toLowerCase());
   const canStar = !document.isArchived;
+  const { database } = useStores();
 
   // Multi-select is only offered for documents the user can update.
   const can = usePolicy(document.id);
@@ -220,6 +222,8 @@ function DocumentListItem(props: Props) {
                 color={document.color ?? undefined}
                 initial={document.initial}
               />
+            ) : database.isDatabase(document.id) ? (
+              <DatabaseIcon color={theme.textSecondary} />
             ) : (
               <DocumentIcon
                 empty={document.isEmpty}
