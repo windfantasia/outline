@@ -21,7 +21,7 @@ const cacheTTL = Minute.ms * 5;
 const serverSearchDelay = 350;
 
 function SearchActions() {
-  const { searches, documents } = useStores();
+  const { searches, documents, database } = useStores();
   const { t } = useTranslation();
 
   // Tracks the timestamp of the last server search for each query.
@@ -36,6 +36,15 @@ function SearchActions() {
   }));
 
   const { results, feed } = useSearchIndex(searchQuery);
+
+  // Databases are marked with an icon among the results, failing to load them
+  // only leaves the icon out.
+  const isSearching = !!searchQuery;
+  React.useEffect(() => {
+    if (isSearching) {
+      void database.fetchDatabasesIfNeeded().catch(() => undefined);
+    }
+  }, [database, isSearching]);
 
   // Seed instant, local fuzzy matches from recently viewed documents.
   React.useEffect(() => {

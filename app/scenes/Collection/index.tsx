@@ -61,7 +61,7 @@ const CollectionScene = observer(function CollectionScene_() {
   const location = useLocation();
   const { t } = useTranslation();
   const user = useCurrentUser();
-  const { documents, collections, database, shares, ui } = useStores();
+  const { documents, collections, shares, ui } = useStores();
   const [error, setError] = useState<Error | undefined>();
   const currentPath = location.pathname;
   useTrackLastVisitedPath(currentPath);
@@ -130,16 +130,6 @@ const CollectionScene = observer(function CollectionScene_() {
       });
     }
   }, [shares, collection]);
-
-  // The databases of the collection are marked with an icon in the lists of
-  // documents, failing to load them only leaves the icon out.
-  useEffect(() => {
-    if (collection) {
-      void database
-        .fetchDatabasesIfNeeded(collection.id)
-        .catch(() => undefined);
-    }
-  }, [database, collection]);
 
   useCommandBarActions([editCollection], [ui.activeCollectionId ?? "none"]);
 

@@ -52,7 +52,7 @@ import {
 
 function Search() {
   const { t } = useTranslation();
-  const { documents, searches, policies, dialogs } = useStores();
+  const { documents, searches, policies, dialogs, database } = useStores();
   const userLocale = useUserLocale();
 
   // routing
@@ -160,6 +160,12 @@ function Search() {
     params: typeof requestParams;
     total: number;
   }>();
+
+  // Databases are marked with an icon among the documents, failing to load
+  // them only leaves the icon out.
+  React.useEffect(() => {
+    void database.fetchDatabasesIfNeeded().catch(() => undefined);
+  }, [database]);
 
   // Responses from earlier searches must not replace the current count.
   const currentRequestParams = React.useRef(requestParams);

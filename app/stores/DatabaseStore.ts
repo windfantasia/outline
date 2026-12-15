@@ -124,7 +124,10 @@ export default class DatabaseStore {
   @observable
   databases = new Map<string, DatabaseSummary>();
 
-  /** The collections whose databases were requested by fetchDatabasesIfNeeded. */
+  /**
+   * The collections whose databases were requested by fetchDatabasesIfNeeded,
+   * "all" when they were requested for every collection at once.
+   */
   private databaseCollections = new Set<string>();
 
   /**
@@ -324,19 +327,22 @@ export default class DatabaseStore {
   }
 
   /**
-   * Loads the databases of a collection unless that was done before.
+   * Loads the databases of a collection, or of every collection the user can
+   * read, unless that was done before.
    *
-   * @param collectionId the collection to load the databases of.
+   * @param collectionId the collection to load the databases of, all of them
+   * when left out.
    */
-  async fetchDatabasesIfNeeded(collectionId: string) {
-    if (this.databaseCollections.has(collectionId)) {
+  async fetchDatabasesIfNeeded(collectionId?: string) {
+    const key = collectionId ?? "all";
+    if (this.databaseCollections.has(key)) {
       return;
     }
-    runInAction(() => this.databaseCollections.add(collectionId));
+    runInAction(() => this.databaseCollections.add(key));
     try {
       await this.fetchDatabases(collectionId);
     } catch (err) {
-      runInAction(() => this.databaseCollections.delete(collectionId));
+      runInAction(() => this.databaseCollections.delete(key));
       throw err;
     }
   }

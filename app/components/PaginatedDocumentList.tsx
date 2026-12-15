@@ -37,7 +37,14 @@ const PaginatedDocumentList = React.memo<Props>(function PaginatedDocumentList({
   ...rest
 }: Props) {
   const { t } = useTranslation();
-  const { policies } = useStores();
+  const { policies, database } = useStores();
+
+  // Databases are marked with an icon among the documents, failing to load
+  // them only leaves the icon out.
+  React.useEffect(() => {
+    void database.fetchDatabasesIfNeeded().catch(() => undefined);
+  }, [database]);
+
   // Only updatable documents are selectable, so that is what feeds range and
   // select-all; per-item checkboxes are gated on the same ability.
   const itemIds = React.useMemo(

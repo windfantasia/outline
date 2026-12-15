@@ -1,5 +1,7 @@
-import { DocumentIcon } from "outline-icons";
+import { observer } from "mobx-react";
+import { DatabaseIcon, DocumentIcon } from "outline-icons";
 import Icon from "@shared/components/Icon";
+import useStores from "~/hooks/useStores";
 import type { SearchIndexDocument } from "./SearchIndex";
 
 interface Props {
@@ -11,11 +13,20 @@ interface Props {
 
 /**
  * Displays the icon for a document in the command bar, falling back to a
- * generic document icon when it has none of its own.
+ * generic document or database icon when it has none of its own.
  */
-export function SearchResultIcon({ document, size }: Props) {
+export const SearchResultIcon = observer(function SearchResultIcon({
+  document,
+  size,
+}: Props) {
+  const { database } = useStores();
+
   if (!document.icon) {
-    return <DocumentIcon size={size} />;
+    return database.isDatabase(document.id) ? (
+      <DatabaseIcon size={size} />
+    ) : (
+      <DocumentIcon size={size} />
+    );
   }
 
   return (
@@ -26,4 +37,4 @@ export function SearchResultIcon({ document, size }: Props) {
       size={size}
     />
   );
-}
+});
