@@ -322,7 +322,9 @@ function DocumentEditor(props: Props) {
           />
         </React.Suspense>
       )}
-      <div ref={childRef}>{children}</div>
+      {/* The rows of a database are its nested documents, which the database
+          lists itself. */}
+      <div ref={childRef}>{showDatabase ? null : children}</div>
     </Flex>
   );
 }
