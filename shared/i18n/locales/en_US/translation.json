@@ -1129,6 +1129,7 @@
   "A file can hold up to {{max}} rows": "A file can hold up to {{max}} rows",
   "{{count}} rows will be added": "{{count}} rows will be added",
   "{{count}} rows will be added_plural": "{{count}} rows will be added",
+  "This database is in the trash. Restore it to see its rows.": "This database is in the trash. Restore it to see its rows.",
   "Add a property to use the pages in this database as rows.": "Add a property to use the pages in this database as rows.",
   "Only people who can edit this database can add properties.": "Only people who can edit this database can add properties.",
   "You do not have access to this database": "You do not have access to this database",

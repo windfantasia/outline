@@ -31,7 +31,7 @@ const DocumentProperties = observer(function DocumentProperties_({
 }: Props) {
   const { database, users } = useStores();
   const can = usePolicy(document);
-  const { id, parentDocumentId } = document;
+  const { id, parentDocumentId, isDeleted } = document;
   const databaseId = database.databaseIdFor(id);
   const properties = databaseId ? database.propertiesFor(databaseId) : [];
   const hasProperties = properties.length > 0;
@@ -45,11 +45,11 @@ const DocumentProperties = observer(function DocumentProperties_({
 
   useEffect(() => {
     // A row always has a parent, the database or another row.
-    if (parentDocumentId) {
+    if (parentDocumentId && !isDeleted) {
       // Tells which database the document is a row of, if any.
       void database.fetchValues(id).catch(() => undefined);
     }
-  }, [database, id, parentDocumentId]);
+  }, [database, id, parentDocumentId, isDeleted]);
 
   useEffect(() => {
     if (databaseId) {

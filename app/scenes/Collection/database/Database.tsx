@@ -56,13 +56,30 @@ type Props = {
 };
 
 /**
+ * Displays a database document, unless it is in the trash. The server does not
+ * return the rows of a deleted database, so they are not requested.
+ */
+const Database = observer(function Database_(props: Props) {
+  const { t } = useTranslation();
+
+  if (props.document.isDeleted) {
+    return (
+      <EmptyState>
+        <p>{t("This database is in the trash. Restore it to see its rows.")}</p>
+      </EmptyState>
+    );
+  }
+  return <DatabaseContent {...props} />;
+});
+
+/**
  * Displays the rows of a database document as a table or another layout, with
  * a column for each property defined on the database. Values are edited in
  * place.
  * The toolbar above holds the tabs of the views and the filter, sort and
  * layout options of the view that is shown.
  */
-const Database = observer(function Database_({
+const DatabaseContent = observer(function DatabaseContent_({
   document: databaseDocument,
   embedded = false,
   viewId: initialViewId,
