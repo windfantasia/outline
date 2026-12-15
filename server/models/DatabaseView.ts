@@ -10,14 +10,14 @@ import {
 } from "sequelize-typescript";
 import { DatabaseViewType, type DatabaseViewConfig } from "@shared/types";
 import { DatabaseValidation } from "@shared/utils/DatabasePropertyHelper";
-import Collection from "./Collection";
+import Database from "./Database";
 import Team from "./Team";
 import User from "./User";
 import ParanoidModel from "./base/ParanoidModel";
 import Length from "./validators/Length";
 
 /**
- * A saved view of a collection database: a layout together with the filters,
+ * A saved view of a database: a layout together with the filters,
  * sorts and displayed properties it applies to the rows.
  */
 @Table({ tableName: "database_views", modelName: "database_view" })
@@ -43,7 +43,7 @@ class DatabaseView extends ParanoidModel<
   @Column(DataType.JSONB)
   config: DatabaseViewConfig;
 
-  /** The fractional index that orders the view among the collection tabs. */
+  /** The fractional index that orders the view among the database tabs. */
   @Length({
     max: 256,
     msg: `index must be 256 characters or less`,
@@ -53,12 +53,13 @@ class DatabaseView extends ParanoidModel<
 
   // associations
 
-  @BelongsTo(() => Collection, "collectionId")
-  collection: Collection;
+  /** The database the record belongs to, which is the id of its document. */
+  @BelongsTo(() => Database, "databaseId")
+  database: Database;
 
-  @ForeignKey(() => Collection)
+  @ForeignKey(() => Database)
   @Column(DataType.UUID)
-  collectionId: string;
+  databaseId: string;
 
   @BelongsTo(() => Team, "teamId")
   team: Team;

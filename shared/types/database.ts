@@ -65,13 +65,13 @@ export type DatabasePropertyOptions = {
   /** The prefix displayed before the number of a unique id property. */
   prefix?: string;
   /**
-   * The collection a relation property refers to. When unset, the relation
-   * refers to the collection the property belongs to.
+   * The database a relation property refers to. When unset, the relation
+   * refers to the database the property belongs to.
    */
-  relationCollectionId?: string;
+  relationDatabaseId?: string;
   /**
    * The id of the paired property of a two-way relation, which belongs to the
-   * collection the relation refers to.
+   * database the relation refers to.
    */
   relatedPropertyId?: string;
   /** The relation property a rollup property reads the related rows of. */
@@ -262,8 +262,8 @@ export type DatabaseSort = {
 export type DatabaseRowTemplate = {
   /** Unique identifier of the template, a UUID. */
   id: string;
-  /** The collection the template belongs to. */
-  collectionId: string;
+  /** The database the template belongs to. */
+  databaseId: string;
   /** The name the template is listed by. */
   name: string;
   /** The title given to rows created from the template, if any. */

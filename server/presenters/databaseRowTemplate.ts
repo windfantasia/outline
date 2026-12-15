@@ -9,7 +9,7 @@ import type { DatabaseRowTemplate } from "@server/models";
 export function presentDatabaseRowTemplate(template: DatabaseRowTemplate) {
   return {
     id: template.id,
-    collectionId: template.collectionId,
+    databaseId: template.databaseId,
     name: template.name,
     title: template.title,
     icon: template.icon,

@@ -201,17 +201,17 @@ export class DatabasePropertyHelper {
   }
 
   /**
-   * The collection whose documents a relation property refers to.
+   * The database whose rows a relation property refers to.
    *
    * @param property the relation property.
-   * @returns the collection the relation refers to, which is the collection
-   * of the property itself unless the options name another.
+   * @returns the database the relation refers to, which is the database of
+   * the property itself unless the options name another.
    */
   static relationTarget(property: {
-    collectionId: string;
+    databaseId: string;
     options?: DatabasePropertyOptions | null;
   }): string {
-    return property.options?.relationCollectionId ?? property.collectionId;
+    return property.options?.relationDatabaseId ?? property.databaseId;
   }
 
   /**
@@ -520,10 +520,10 @@ export class DatabasePropertyHelper {
       }
 
       case DatabasePropertyType.Relation: {
-        const { relationCollectionId, relatedPropertyId } = input;
-        if (relationCollectionId !== undefined) {
-          if (!this.isUUID(relationCollectionId)) {
-            throw new Error("Relation collection must be a UUID");
+        const { relationDatabaseId, relatedPropertyId } = input;
+        if (relationDatabaseId !== undefined) {
+          if (!this.isUUID(relationDatabaseId)) {
+            throw new Error("Relation database must be a UUID");
           }
         }
         if (relatedPropertyId !== undefined) {
@@ -532,7 +532,7 @@ export class DatabasePropertyHelper {
           }
         }
         return {
-          ...(relationCollectionId ? { relationCollectionId } : {}),
+          ...(relationDatabaseId ? { relationDatabaseId } : {}),
           ...(relatedPropertyId ? { relatedPropertyId } : {}),
         };
       }

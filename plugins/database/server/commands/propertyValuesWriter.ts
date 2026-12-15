@@ -12,7 +12,6 @@ import {
 import { ValidationError } from "@server/errors";
 import {
   Attachment,
-  Collection,
   DatabaseProperty,
   Document,
   DocumentPropertyValue,
@@ -21,19 +20,20 @@ import {
 } from "@server/models";
 import { sequelize } from "@server/storage/database";
 import { LockHelper } from "@server/storage/LockHelper";
-import { authorize } from "@server/policies";
 import type { Context } from "@server/types";
+import { loadDatabase } from "../helpers/databaseAccess";
+import { databaseIdOf, rowsCondition } from "../helpers/databaseScope";
 import { createsCycle } from "../helpers/relationGraph";
 
 type Props = {
-  /** The document to write values on. It must belong to a collection. */
+  /** The document to write values on. It must be a row of a database. */
   document: Document;
   /** The values to write by property id, where null clears the value. */
   values: Record<string, unknown>;
 };
 
 /**
- * Writes the values a document holds for properties of its collection. Each
+ * Writes the values a row holds for properties of its database. Each
  * value is validated against its property, a null or empty value removes the
  * stored value. A single documents.properties_update event is recorded for
  * the write. Must be called within a transaction.
@@ -41,7 +41,8 @@ type Props = {
  * @param ctx the context with the acting user and the transaction.
  * @param props the document and the values to write.
  * @returns the values that are stored after the write, for the written properties.
- * @throws ValidationError if a property does not exist or a value is not valid.
+ * @throws ValidationError if the document is not a row of a database, a
+ * property does not belong to its database or a value is not valid.
  */
 export default async function propertyValuesWriter(
   ctx: Context,
@@ -50,19 +51,17 @@ export default async function propertyValuesWriter(
   const { user } = ctx.auth;
   const { transaction } = ctx;
   const propertyIds = Object.keys(values);
-  const collectionId = document.collectionId;
 
   if (!propertyIds.length) {
     return [];
   }
-  if (!collectionId) {
-    throw ValidationError(
-      "Properties can only be set on a document in a collection"
-    );
+  const databaseId = await databaseIdOf(document.id, transaction);
+  if (!databaseId) {
+    throw ValidationError("Properties can only be set on a row of a database");
   }
 
   const properties = await DatabaseProperty.findAll({
-    where: { id: propertyIds, collectionId, teamId: document.teamId },
+    where: { id: propertyIds, databaseId, teamId: document.teamId },
     transaction,
   });
   const propertiesById = new Map(properties.map((p) => [p.id, p]));
@@ -75,7 +74,7 @@ export default async function propertyValuesWriter(
     const property = propertiesById.get(propertyId);
     if (!property) {
       throw ValidationError(
-        `Property ${propertyId} does not exist on the collection`
+        `Property ${propertyId} does not exist on the database`
       );
     }
 
@@ -187,20 +186,14 @@ export default async function propertyValuesWriter(
     const target = DatabasePropertyHelper.relationTarget(property);
     const predecessorIds = value.valueIds ?? [];
 
-    // Rows of another collection can only be related to by a user who can
-    // read that collection.
-    if (target !== collectionId && !readableTargets.has(target)) {
-      const targetCollection = await Collection.findByPkWithCtx(ctx, target);
-      if (!targetCollection) {
-        throw ValidationError(
-          `${property.name}: The collection of the relation does not exist`
-        );
-      }
-      authorize(user, "readDocument", targetCollection);
+    // Rows of another database can only be related to by a user who can
+    // read that database.
+    if (target !== databaseId && !readableTargets.has(target)) {
+      await loadDatabase(ctx, target, "read");
       readableTargets.add(target);
     }
 
-    if (target === collectionId && predecessorIds.includes(document.id)) {
+    if (target === databaseId && predecessorIds.includes(document.id)) {
       throw ValidationError(
         `${property.name}: A document cannot depend on itself`
       );
@@ -209,19 +202,20 @@ export default async function propertyValuesWriter(
     const count = await Document.unsafeCount({
       scope: null,
       where: {
-        id: predecessorIds,
-        collectionId: target,
-        teamId: document.teamId,
+        [Op.and]: [
+          { id: predecessorIds, teamId: document.teamId },
+          rowsCondition(target),
+        ],
       },
       transaction,
     });
     if (count !== predecessorIds.length) {
       throw ValidationError(
-        `${property.name}: A relation refers to a document outside the collection`
+        `${property.name}: A relation refers to a document outside the database`
       );
     }
 
-    if (target !== collectionId) {
+    if (target !== databaseId) {
       continue;
     }
 
@@ -325,7 +319,7 @@ export default async function propertyValuesWriter(
             ...value,
             documentId: document.id,
             propertyId,
-            collectionId,
+            databaseId,
             teamId: document.teamId,
             updatedById: user.id,
           },
@@ -356,7 +350,7 @@ export default async function propertyValuesWriter(
     name: "documents.properties_update",
     modelId: document.id,
     documentId: document.id,
-    collectionId,
+    collectionId: document.collectionId,
     data: { propertyIds },
   });
 
@@ -439,7 +433,7 @@ async function syncPairedValues(
             valueIds: ids,
             documentId,
             propertyId: pair.id,
-            collectionId: pair.collectionId,
+            databaseId: pair.databaseId,
             teamId: document.teamId,
             updatedById: user.id,
           },

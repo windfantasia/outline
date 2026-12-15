@@ -436,7 +436,8 @@ export type DatabasePropertyEvent = BaseEvent<DatabaseProperty> & {
     | "database_properties.update"
     | "database_properties.delete";
   modelId: string;
-  collectionId: string;
+  /** Set on a delete event: the name and the database of the property. */
+  data?: { name?: string; databaseId?: string };
 };
 
 export type DatabaseViewEvent = BaseEvent<DatabaseView> & {
@@ -445,7 +446,8 @@ export type DatabaseViewEvent = BaseEvent<DatabaseView> & {
     | "database_views.update"
     | "database_views.delete";
   modelId: string;
-  collectionId: string;
+  /** Set on a delete event: the name and the database of the view. */
+  data?: { name?: string; databaseId?: string };
 };
 
 export type DocumentPropertiesEvent = BaseEvent<Document> & {

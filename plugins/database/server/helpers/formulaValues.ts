@@ -21,8 +21,6 @@ import type { Context } from "@server/types";
 export type FormulaRow = {
   /** The id of the document of the row. */
   id: string;
-  /** The collection of the row. */
-  collectionId?: string | null;
   /** The title of the row. */
   title: string;
   /** When the row was created. */
@@ -40,7 +38,8 @@ export type FormulaPropertyValue = {
   id: string;
   documentId: string;
   propertyId: string;
-  collectionId?: string | null;
+  /** The database of the formula property, and so of the row. */
+  databaseId: string;
   value: DatabaseFormulaValue | null;
   updatedById: null;
   updatedAt: Date;
@@ -55,9 +54,9 @@ export type FormulaSourceValue = {
   valueIds?: string[] | null;
 };
 
-/** The formulas of a collection, read once to be calculated for many rows. */
+/** The formulas of a database, read once to be calculated for many rows. */
 export type FormulaPlan = {
-  /** The properties of the collection. */
+  /** The properties of the database. */
   properties: DatabaseProperty[];
   /** The formula properties that can be calculated, in calculation order. */
   ordered: { property: DatabaseProperty; ast: FormulaNode | null }[];
@@ -68,10 +67,10 @@ export type FormulaPlan = {
 };
 
 /**
- * Reads the formulas of a collection. Each formula is parsed once, so that
+ * Reads the formulas of a database. Each formula is parsed once, so that
  * calculating it for many rows does not parse it again.
  *
- * @param properties the properties of the collection.
+ * @param properties the properties of the database.
  * @returns the plan to calculate the formulas by.
  */
 export function planFormulas(properties: DatabaseProperty[]): FormulaPlan {
@@ -206,7 +205,7 @@ export function applyFormulaValues(
         id: `${row.id}:${property.id}`,
         documentId: row.id,
         propertyId: property.id,
-        collectionId: row.collectionId,
+        databaseId: property.databaseId,
         value: results.get(property.id) ?? null,
         updatedById: null,
         updatedAt: row.updatedAt,
@@ -220,7 +219,7 @@ export function applyFormulaValues(
  * property.
  *
  * @param ctx the context with the user the formulas are computed for.
- * @param properties the properties of the collection of the rows.
+ * @param properties the properties of the database of the rows.
  * @param rows the rows to compute the formulas of.
  * @param values the stored values of the rows, followed by their rollup
  * values.

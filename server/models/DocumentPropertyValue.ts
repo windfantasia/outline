@@ -7,7 +7,7 @@ import {
   Table,
 } from "sequelize-typescript";
 import type { DatabasePropertyValue } from "@shared/types";
-import Collection from "./Collection";
+import Database from "./Database";
 import DatabaseProperty from "./DatabaseProperty";
 import Document from "./Document";
 import Team from "./Team";
@@ -71,12 +71,13 @@ class DocumentPropertyValue extends IdModel<
   @Column(DataType.UUID)
   propertyId: string;
 
-  @BelongsTo(() => Collection, "collectionId")
-  collection: Collection;
+  /** The database the record belongs to, which is the id of its document. */
+  @BelongsTo(() => Database, "databaseId")
+  database: Database;
 
-  @ForeignKey(() => Collection)
+  @ForeignKey(() => Database)
   @Column(DataType.UUID)
-  collectionId: string;
+  databaseId: string;
 
   @BelongsTo(() => Team, "teamId")
   team: Team;

@@ -345,7 +345,7 @@ function filterCondition(
  * left without conditions are removed too.
  *
  * @param items the filters to clean up.
- * @param properties the properties of the collection, by id.
+ * @param properties the properties of the database, by id.
  * @returns the filters that can still be applied.
  */
 export function skipMissingProperties(
@@ -366,7 +366,7 @@ export function skipMissingProperties(
  * themselves.
  *
  * @param group the group of filters.
- * @param properties the properties of the collection, by id.
+ * @param properties the properties of the database, by id.
  * @returns the SQL condition, or undefined if the group has no conditions.
  * @throws ValidationError if a filter is not valid for its property.
  */
@@ -397,7 +397,7 @@ function groupCondition(
  * level operator is "or", all conditions are joined into one condition.
  *
  * @param filters the filters and groups of filters to apply.
- * @param properties the properties of the collection, by id.
+ * @param properties the properties of the database, by id.
  * @param operator how the top level filters are combined.
  * @returns the SQL conditions, none if there are no filters.
  * @throws ValidationError if a filter is not valid for its property.
@@ -485,7 +485,7 @@ function sortExpression(property: DatabaseProperty): string {
  * the order is stable between pages.
  *
  * @param sorts the sorts to apply, in order of precedence.
- * @param properties the properties of the collection, by id.
+ * @param properties the properties of the database, by id.
  * @returns the order to pass to Sequelize.
  * @throws ValidationError if a sort is not valid for its property.
  */

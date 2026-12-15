@@ -599,22 +599,22 @@ describe("DatabasePropertyHelper", () => {
   });
 
   describe("relations and rollups", () => {
-    it("should refer to the collection of the property by default", () => {
-      const collectionId = randomUUID();
+    it("should refer to the database of the property by default", () => {
+      const databaseId = randomUUID();
       expect(
-        DatabasePropertyHelper.relationTarget({ collectionId, options: {} })
-      ).toEqual(collectionId);
-      expect(DatabasePropertyHelper.relationTarget({ collectionId })).toEqual(
-        collectionId
+        DatabasePropertyHelper.relationTarget({ databaseId, options: {} })
+      ).toEqual(databaseId);
+      expect(DatabasePropertyHelper.relationTarget({ databaseId })).toEqual(
+        databaseId
       );
     });
 
-    it("should refer to the collection named in the options", () => {
+    it("should refer to the database named in the options", () => {
       const other = randomUUID();
       expect(
         DatabasePropertyHelper.relationTarget({
-          collectionId: randomUUID(),
-          options: { relationCollectionId: other },
+          databaseId: randomUUID(),
+          options: { relationDatabaseId: other },
         })
       ).toEqual(other);
     });
@@ -649,15 +649,15 @@ describe("DatabasePropertyHelper", () => {
       ).toEqual([DatabaseCalculation.CountAll]);
     });
 
-    it("should keep the collection and pair of a relation", () => {
-      const relationCollectionId = randomUUID();
+    it("should keep the database and pair of a relation", () => {
+      const relationDatabaseId = randomUUID();
       const relatedPropertyId = randomUUID();
       expect(
         DatabasePropertyHelper.normalizeOptions(DatabasePropertyType.Relation, {
-          relationCollectionId,
+          relationDatabaseId,
           relatedPropertyId,
         })
-      ).toEqual({ relationCollectionId, relatedPropertyId });
+      ).toEqual({ relationDatabaseId, relatedPropertyId });
       expect(
         DatabasePropertyHelper.normalizeOptions(
           DatabasePropertyType.Relation,
@@ -666,7 +666,7 @@ describe("DatabasePropertyHelper", () => {
       ).toEqual({});
       expect(() =>
         DatabasePropertyHelper.normalizeOptions(DatabasePropertyType.Relation, {
-          relationCollectionId: "x",
+          relationDatabaseId: "x",
         })
       ).toThrow("UUID");
     });

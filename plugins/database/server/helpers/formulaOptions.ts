@@ -15,19 +15,19 @@ import { DatabaseProperty } from "@server/models";
 
 /**
  * Checks the formula of a formula property before it is stored. The formula
- * must be valid, must read properties of the collection by id (or the title),
+ * must be valid, must read properties of the database by id (or the title),
  * and must not read itself or nest formulas deeper than allowed. An empty
  * formula is valid and has no value.
  *
- * @param collectionId the collection the formula property belongs to.
- * @param teamId the team of the collection.
+ * @param databaseId the database the formula property belongs to.
+ * @param teamId the team of the database.
  * @param property the formula property as it will be stored. Its id is the
  * id it has, or will have when it is created.
  * @param transaction the transaction to read in.
  * @throws ValidationError if the formula is not valid.
  */
 export async function assertFormulaOptions(
-  collectionId: string,
+  databaseId: string,
   teamId: string,
   property: {
     id: string;
@@ -50,7 +50,7 @@ export async function assertFormulaOptions(
 
   const stored = await DatabaseProperty.findAll({
     attributes: ["id", "name", "type", "options"],
-    where: { collectionId, teamId },
+    where: { databaseId, teamId },
     transaction,
   });
   // The properties as they will be once the formula is stored.

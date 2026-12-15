@@ -34,7 +34,7 @@ const PropertyOptionsSchema = z.object({
   includeTime: z.boolean().optional(),
   allowRange: z.boolean().optional(),
   prefix: z.string().max(100).optional(),
-  relationCollectionId: z.uuid().optional(),
+  relationDatabaseId: z.uuid().optional(),
   relatedPropertyId: z.uuid().optional(),
   rollupRelationPropertyId: z.uuid().optional(),
   rollupTargetPropertyId: z.union([z.literal("title"), z.uuid()]).optional(),
@@ -193,9 +193,48 @@ const values = z
     }
   );
 
+export const DatabasesCreateSchema = BaseSchema.extend({
+  body: z.object({
+    /** The collection the database document is created in. */
+    collectionId: z.uuid(),
+    /** The document the database document is nested under, if any. */
+    parentDocumentId: z.uuid().optional(),
+    title: z.string().max(DocumentValidation.maxTitleLength).optional(),
+    icon: zodIconType().nullish(),
+    /** The type of the first view, defaults to a table. */
+    viewType: z.enum(DatabaseViewType).optional(),
+    /** The name of the first view, defaults to the name of its type. */
+    viewName: name.optional(),
+    /**
+     * The name of the date property created for a calendar or a timeline,
+     * defaults to "Date".
+     */
+    datePropertyName: name.optional(),
+  }),
+});
+
+export type DatabasesCreateReq = z.infer<typeof DatabasesCreateSchema>;
+
+export const DatabasesInfoSchema = BaseSchema.extend({
+  body: z.object({
+    id: z.uuid(),
+  }),
+});
+
+export type DatabasesInfoReq = z.infer<typeof DatabasesInfoSchema>;
+
+export const DatabasesListSchema = BaseSchema.extend({
+  body: z.object({
+    /** Only the databases of this collection are listed, when given. */
+    collectionId: z.uuid().optional(),
+  }),
+});
+
+export type DatabasesListReq = z.infer<typeof DatabasesListSchema>;
+
 export const DatabasePropertiesListSchema = BaseSchema.extend({
   body: z.object({
-    collectionId: z.uuid(),
+    databaseId: z.uuid(),
   }),
 });
 
@@ -205,14 +244,14 @@ export type DatabasePropertiesListReq = z.infer<
 
 export const DatabasePropertiesCreateSchema = BaseSchema.extend({
   body: z.object({
-    collectionId: z.uuid(),
+    databaseId: z.uuid(),
     name,
     type: z.enum(DatabasePropertyType),
     options: PropertyOptionsSchema.optional(),
     index: index.optional(),
     /**
-     * Creates a paired relation property in the collection the relation
-     * refers to, which must be another collection.
+     * Creates a paired relation property in the database the relation refers
+     * to, which must be another database.
      */
     twoWay: z.object({ name }).optional(),
   }),
@@ -247,7 +286,7 @@ export type DatabasePropertiesDeleteReq = z.infer<
 
 export const DatabaseViewsListSchema = BaseSchema.extend({
   body: z.object({
-    collectionId: z.uuid(),
+    databaseId: z.uuid(),
   }),
 });
 
@@ -255,7 +294,7 @@ export type DatabaseViewsListReq = z.infer<typeof DatabaseViewsListSchema>;
 
 export const DatabaseViewsCreateSchema = BaseSchema.extend({
   body: z.object({
-    collectionId: z.uuid(),
+    databaseId: z.uuid(),
     name,
     type: z.enum(DatabaseViewType),
     config: ViewConfigSchema.optional(),
@@ -287,7 +326,7 @@ export type DatabaseViewsDeleteReq = z.infer<typeof DatabaseViewsDeleteSchema>;
 export const DatabaseRowsQuerySchema = BaseSchema.extend({
   body: z
     .object({
-      collectionId: z.uuid(),
+      databaseId: z.uuid(),
       /** A saved view to take the filters, sorts and date property from. */
       viewId: z.uuid().optional(),
       /** Filters to apply instead of those of the view. */
@@ -312,7 +351,7 @@ export type DatabaseRowsQueryReq = z.infer<typeof DatabaseRowsQuerySchema>;
 
 export const DatabaseRowsCalculateSchema = BaseSchema.extend({
   body: z.object({
-    collectionId: z.uuid(),
+    databaseId: z.uuid(),
     /** A saved view to take the filters from. */
     viewId: z.uuid().optional(),
     /** Filters to apply instead of those of the view. */
@@ -330,8 +369,12 @@ export type DatabaseRowsCalculateReq = z.infer<
 
 export const DatabaseRowsCreateSchema = BaseSchema.extend({
   body: z.object({
-    collectionId: z.uuid(),
+    databaseId: z.uuid(),
     title: z.string().max(DocumentValidation.maxTitleLength).optional(),
+    /**
+     * The row the new row is nested under as a sub item, defaults to the
+     * database document.
+     */
     parentDocumentId: z.uuid().optional(),
     values: values.optional(),
     rowTemplateId: z.uuid().optional(),
@@ -342,7 +385,7 @@ export type DatabaseRowsCreateReq = z.infer<typeof DatabaseRowsCreateSchema>;
 
 export const DatabaseRowsExportSchema = BaseSchema.extend({
   body: z.object({
-    collectionId: z.uuid(),
+    databaseId: z.uuid(),
     /** Filters to apply, as in the view being exported. */
     filters: filters.optional(),
     /** How the filters are combined, defaults to and. */
@@ -361,7 +404,7 @@ export type DatabaseRowsExportReq = z.infer<typeof DatabaseRowsExportSchema>;
 
 export const DatabaseRowsImportSchema = BaseSchema.extend({
   body: z.object({
-    collectionId: z.uuid(),
+    databaseId: z.uuid(),
     /** The rows to create, with values already converted for their property. */
     rows: z
       .array(
@@ -400,7 +443,7 @@ export type DocumentPropertiesUpdateReq = z.infer<
 
 export const DatabaseRowTemplatesListSchema = BaseSchema.extend({
   body: z.object({
-    collectionId: z.uuid(),
+    databaseId: z.uuid(),
   }),
 });
 
@@ -410,7 +453,7 @@ export type DatabaseRowTemplatesListReq = z.infer<
 
 export const DatabaseRowTemplatesCreateSchema = BaseSchema.extend({
   body: z.object({
-    collectionId: z.uuid(),
+    databaseId: z.uuid(),
     name,
     title: z.string().max(DocumentValidation.maxTitleLength).nullish(),
     icon: zodIconType().nullish(),

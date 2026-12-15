@@ -8,14 +8,14 @@ import {
   Table,
 } from "sequelize-typescript";
 import { DatabaseValidation } from "@shared/utils/DatabasePropertyHelper";
-import Collection from "./Collection";
+import Database from "./Database";
 import Team from "./Team";
 import User from "./User";
 import IdModel from "./base/IdModel";
 import Length from "./validators/Length";
 
 /**
- * A template for new rows of a collection database: the title, icon and
+ * A template for new rows of a database: the title, icon and
  * property values that a new row starts with, and optionally an Outline
  * document template to take the body of the row from.
  */
@@ -69,12 +69,13 @@ class DatabaseRowTemplate extends IdModel<
 
   // associations
 
-  @BelongsTo(() => Collection, "collectionId")
-  collection: Collection;
+  /** The database the record belongs to, which is the id of its document. */
+  @BelongsTo(() => Database, "databaseId")
+  database: Database;
 
-  @ForeignKey(() => Collection)
+  @ForeignKey(() => Database)
   @Column(DataType.UUID)
-  collectionId: string;
+  databaseId: string;
 
   @BelongsTo(() => Team, "teamId")
   team: Team;

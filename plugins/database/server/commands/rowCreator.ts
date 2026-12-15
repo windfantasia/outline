@@ -12,14 +12,22 @@ import propertyValuesWriter from "./propertyValuesWriter";
 import { assignUniqueIds } from "./uniqueIdAssigner";
 
 type Props = {
-  /** The collection of the database. The caller has authorized the user. */
+  /** The database the row belongs to. */
+  databaseId: string;
+  /**
+   * The collection of the database document, which the row is created in.
+   * The caller has authorized the user to create documents there.
+   */
   collection: Collection;
   /** The title of the row, taken from the template when omitted. */
   title?: string;
   /** The icon of the row, if any. */
   icon?: string | null;
-  /** The document that the row is nested under, if any. */
-  parentDocumentId?: string;
+  /**
+   * The document that the row is nested under: the database document, or a
+   * row of the database for a sub item. The caller has checked that it is.
+   */
+  parentDocumentId: string;
   /** The values to write by property id. */
   values?: Record<string, unknown>;
   /** The document template to take the body of the row from, if any. */
@@ -41,38 +49,39 @@ export type CreatedRow = {
 };
 
 /**
- * Gives every row of the collection that has no number the next number of the
- * unique id properties of the collection.
+ * Gives every row of the database that has no number the next number of the
+ * unique id properties of the database.
  *
  * @param ctx the context with the transaction.
- * @param collection the collection of the database.
- * @returns the unique id properties of the collection.
+ * @param databaseId the database to number the rows of.
+ * @returns the unique id properties of the database.
  */
-export async function assignRowNumbers(ctx: Context, collection: Collection) {
+export async function assignRowNumbers(ctx: Context, databaseId: string) {
   const idProperties = await DatabaseProperty.findAll({
-    where: { collectionId: collection.id, type: DatabasePropertyType.UniqueId },
+    where: { databaseId, type: DatabasePropertyType.UniqueId },
     transaction: ctx.transaction,
   });
   if (idProperties.length) {
-    await assignUniqueIds(collection.id, idProperties, ctx.transaction);
+    await assignUniqueIds(databaseId, idProperties, ctx.transaction);
   }
   return idProperties;
 }
 
 /**
- * Creates a row of a database: a published document in the collection with
- * its property values. Shared by the routes that create rows. Must be called
- * within a transaction, and the caller must have authorized the user to
- * create documents in the collection.
+ * Creates a row of a database: a published document nested under the
+ * database document, or under one of its rows, with its property values.
+ * Shared by the routes that create rows. Must be called within a transaction,
+ * and the caller must have authorized the user to create the document.
  *
  * @param ctx the context with the acting user and the transaction.
- * @param props the collection and the content of the row.
+ * @param props the database and the content of the row.
  * @returns the document and the values stored for it.
  * @throws ValidationError if a value is not valid.
  */
 export default async function rowCreator(
   ctx: Context,
   {
+    databaseId,
     collection,
     title,
     icon,
@@ -102,7 +111,7 @@ export default async function rowCreator(
 
   // The new row gets the next number of the unique id property.
   if (assignNumbers) {
-    const idProperties = await assignRowNumbers(ctx, collection);
+    const idProperties = await assignRowNumbers(ctx, databaseId);
     if (idProperties.length) {
       stored.push(
         ...(await DocumentPropertyValue.findAll({

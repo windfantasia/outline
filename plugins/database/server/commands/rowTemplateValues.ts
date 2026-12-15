@@ -24,14 +24,14 @@ export function isTemplatePropertyType(type: DatabasePropertyType): boolean {
  * apply when the values are written to a row, without storing anything.
  *
  * @param ctx the context with the acting user and the transaction.
- * @param collectionId the collection the template belongs to.
+ * @param databaseId the database the template belongs to.
  * @param values the values by property id.
- * @throws ValidationError if a property does not belong to the collection,
+ * @throws ValidationError if a property does not belong to the database,
  * cannot be used in a template, or a value is not valid.
  */
 export async function validateTemplateValues(
   ctx: Context,
-  collectionId: string,
+  databaseId: string,
   values: Record<string, unknown>
 ): Promise<void> {
   const propertyIds = Object.keys(values);
@@ -40,7 +40,7 @@ export async function validateTemplateValues(
   }
 
   const properties = await DatabaseProperty.findAll({
-    where: { id: propertyIds, collectionId },
+    where: { id: propertyIds, databaseId },
     transaction: ctx.transaction,
   });
   const propertiesById = new Map(properties.map((p) => [p.id, p]));
@@ -50,7 +50,7 @@ export async function validateTemplateValues(
     const property = propertiesById.get(propertyId);
     if (!property) {
       throw ValidationError(
-        `Property ${propertyId} does not exist on the collection`
+        `Property ${propertyId} does not exist on the database`
       );
     }
     if (!isTemplatePropertyType(property.type)) {
@@ -88,17 +88,17 @@ export async function validateTemplateValues(
 
 /**
  * Narrows the values stored in a row template to those that can still be
- * applied to a new row: the property must still exist on the collection and
+ * applied to a new row: the property must still exist on the database and
  * must not be a computed, relation or file property.
  *
  * @param ctx the context with the transaction.
- * @param collectionId the collection the template belongs to.
+ * @param databaseId the database the template belongs to.
  * @param values the values stored in the template.
  * @returns the values that can be applied, by property id.
  */
 export async function applicableTemplateValues(
   ctx: Context,
-  collectionId: string,
+  databaseId: string,
   values: Record<string, unknown>
 ): Promise<Record<string, unknown>> {
   const propertyIds = Object.keys(values);
@@ -108,7 +108,7 @@ export async function applicableTemplateValues(
 
   const properties = await DatabaseProperty.findAll({
     attributes: ["id", "type"],
-    where: { id: propertyIds, collectionId },
+    where: { id: propertyIds, databaseId },
     transaction: ctx.transaction,
   });
 

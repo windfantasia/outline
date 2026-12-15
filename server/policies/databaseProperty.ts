@@ -1,13 +1,14 @@
 import { DatabaseProperty, User } from "@server/models";
 import { allow, can } from "./cancan";
 
-// Properties carry no permissions of their own, access follows the collection
-// they are defined on. The collection must be loaded on the property.
+// Properties carry no permissions of their own, access follows the document of
+// the database they belong to. The database and its document must be loaded
+// on the property.
 
 allow(User, "read", DatabaseProperty, (actor, property) =>
-  can(actor, "read", property?.collection)
+  can(actor, "read", property?.database?.document)
 );
 
 allow(User, ["update", "delete"], DatabaseProperty, (actor, property) =>
-  can(actor, "update", property?.collection)
+  can(actor, "update", property?.database?.document)
 );

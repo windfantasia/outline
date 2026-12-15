@@ -635,33 +635,42 @@ export default class WebsocketsProcessor {
       case "database_properties.create":
       case "database_properties.update": {
         const property = await DatabaseProperty.findByPk(event.modelId);
-        if (!property) {
+        const channel = property
+          ? await this.getDatabaseChannel(property.databaseId)
+          : undefined;
+        if (!property || !channel) {
           return;
         }
         return socketio
-          .to(`collection-${property.collectionId}`)
+          .to(channel)
           .emit(event.name, presentDatabaseProperty(property));
       }
 
       case "database_views.create":
       case "database_views.update": {
         const view = await DatabaseView.findByPk(event.modelId);
-        if (!view) {
+        const channel = view
+          ? await this.getDatabaseChannel(view.databaseId)
+          : undefined;
+        if (!view || !channel) {
           return;
         }
-        return socketio
-          .to(`collection-${view.collectionId}`)
-          .emit(event.name, presentDatabaseView(view));
+        return socketio.to(channel).emit(event.name, presentDatabaseView(view));
       }
 
       case "database_properties.delete":
       case "database_views.delete": {
-        return socketio
-          .to(`collection-${event.collectionId}`)
-          .emit(event.name, {
-            modelId: event.modelId,
-            collectionId: event.collectionId,
-          });
+        const databaseId = event.data?.databaseId;
+        const channel = databaseId
+          ? await this.getDatabaseChannel(databaseId)
+          : undefined;
+        if (!databaseId || !channel) {
+          return;
+        }
+        return socketio.to(channel).emit(event.name, {
+          modelId: event.modelId,
+          databaseId,
+        });
       }
 
       case "documents.properties_update": {
@@ -1150,6 +1159,30 @@ export default class WebsocketsProcessor {
       default:
         return;
     }
+  }
+
+  /**
+   * Finds the channel that changes to a database are sent to: the channel of
+   * the collection its document is in.
+   *
+   * @param databaseId the id of the database, which is the id of its document.
+   * @returns the channel, or undefined when the document or its collection
+   * cannot be found.
+   */
+  private async getDatabaseChannel(
+    databaseId: string
+  ): Promise<string | undefined> {
+    const document = await Document.findByPk(databaseId, {
+      attributes: ["id", "collectionId"],
+      paranoid: false,
+    });
+    if (!document?.collectionId) {
+      return undefined;
+    }
+    const collection = await Collection.findByPk(document.collectionId, {
+      attributes: ["id"],
+    });
+    return collection ? `collection-${collection.id}` : undefined;
   }
 
   private getCollectionEventChannels(

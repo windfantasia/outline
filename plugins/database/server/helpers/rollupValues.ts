@@ -14,14 +14,13 @@ import {
 } from "@server/models";
 import type { Context } from "@server/types";
 import { assignUniqueIds } from "../commands/uniqueIdAssigner";
+import { databaseIdsOf } from "./databaseScope";
 import { loadRelatedDocuments } from "./relatedDocuments";
 
 /** A row that rollups are computed for. */
 export type RollupRow = {
   /** The id of the document of the row. */
   id: string;
-  /** The collection of the row. */
-  collectionId?: string | null;
   /** When the row was last updated. */
   updatedAt: Date;
 };
@@ -31,7 +30,8 @@ export type RollupPropertyValue = {
   id: string;
   documentId: string;
   propertyId: string;
-  collectionId?: string | null;
+  /** The database of the rollup property, and so of the row. */
+  databaseId: string;
   value: DatabaseRollupValue | null;
   updatedById: null;
   updatedAt: Date;
@@ -41,8 +41,8 @@ export type RollupPropertyValue = {
 type RollupConfig = {
   rollup: DatabaseProperty;
   relation: DatabaseProperty;
-  /** The collection the related rows belong to. */
-  targetCollectionId: string;
+  /** The database the related rows belong to. */
+  targetDatabaseId: string;
   /** The property read from the related rows, "title" for their titles. */
   target: DatabaseProperty | "title";
   calculation: DatabaseRollupCalculation;
@@ -96,7 +96,7 @@ function computedValue(
  * property was deleted, or is not valid, is left out and has no value.
  *
  * @param user the user the rollups are computed for.
- * @param properties the properties of the collection of the rows.
+ * @param properties the properties of the database of the rows.
  * @returns the configured rollups.
  */
 async function loadConfigs(
@@ -138,13 +138,13 @@ async function loadConfigs(
   return candidates.flatMap<RollupConfig>((candidate) => {
     const { rollup, relation, rollupTargetPropertyId, rollupCalculation } =
       candidate;
-    const targetCollectionId = DatabasePropertyHelper.relationTarget(relation);
+    const targetDatabaseId = DatabasePropertyHelper.relationTarget(relation);
     if (rollupTargetPropertyId === "title") {
       return [
         {
           rollup,
           relation,
-          targetCollectionId,
+          targetDatabaseId,
           target: "title" as const,
           calculation: rollupCalculation,
         },
@@ -154,7 +154,7 @@ async function loadConfigs(
     const target = targetsById.get(rollupTargetPropertyId);
     if (
       !target ||
-      target.collectionId !== targetCollectionId ||
+      target.databaseId !== targetDatabaseId ||
       unreadableTypes.has(target.type)
     ) {
       return [];
@@ -163,7 +163,7 @@ async function loadConfigs(
       {
         rollup,
         relation,
-        targetCollectionId,
+        targetDatabaseId,
         target,
         calculation: rollupCalculation,
       },
@@ -172,23 +172,23 @@ async function loadConfigs(
 }
 
 /**
- * Numbers the rows of the collections that rollups read unique ids of, as
- * rows are numbered when their collection is first read.
+ * Numbers the rows of the databases that rollups read unique ids of, as
+ * rows are numbered when their database is first read.
  *
  * @param configs the configured rollups.
  */
 async function assignRolledUpUniqueIds(configs: RollupConfig[]) {
-  const byCollection = new Map<string, DatabaseProperty[]>();
+  const byDatabase = new Map<string, DatabaseProperty[]>();
   for (const { target } of configs) {
     if (target !== "title" && target.type === DatabasePropertyType.UniqueId) {
-      byCollection.set(target.collectionId, [
-        ...(byCollection.get(target.collectionId) ?? []),
+      byDatabase.set(target.databaseId, [
+        ...(byDatabase.get(target.databaseId) ?? []),
         target,
       ]);
     }
   }
-  for (const [collectionId, list] of byCollection) {
-    await assignUniqueIds(collectionId, list);
+  for (const [databaseId, list] of byDatabase) {
+    await assignUniqueIds(databaseId, list);
   }
 }
 
@@ -201,7 +201,7 @@ async function assignRolledUpUniqueIds(configs: RollupConfig[]) {
  * of rollup properties.
  *
  * @param ctx the context with the user the rollups are computed for.
- * @param properties the properties of the collection of the rows.
+ * @param properties the properties of the database of the rows.
  * @param rows the rows to compute the rollups of.
  * @param values the stored values of the rows, of which those of the relation
  * properties are used.
@@ -243,9 +243,12 @@ export async function loadRollupValues(
     related.map((document) => [document.id, document])
   );
   const readableIds = related.map((document) => document.id);
+  // A related row counts only while it is a row of the database the relation
+  // refers to.
+  const relatedDatabases = await databaseIdsOf(readableIds);
 
   // The values of the properties read are loaded for all related rows at
-  // once, as the rows of different collections cannot share an id.
+  // once, as the rows of different databases cannot share an id.
   const readProperties = configs.flatMap((config) =>
     config.target === "title" ? [] : [config.target]
   );
@@ -308,7 +311,9 @@ export async function loadRollupValues(
       const ids = (
         relationValues.get(`${row.id}:${config.relation.id}`) ?? []
       ).filter(
-        (id) => relatedById.get(id)?.collectionId === config.targetCollectionId
+        (id) =>
+          relatedById.has(id) &&
+          relatedDatabases.get(id) === config.targetDatabaseId
       );
       const read = ids.map((id) => rawValue(config, id));
       rawValues.set(`${row.id}:${config.rollup.id}`, read);
@@ -350,7 +355,7 @@ export async function loadRollupValues(
         id: `${row.id}:${rollup.id}`,
         documentId: row.id,
         propertyId: rollup.id,
-        collectionId: row.collectionId,
+        databaseId: rollup.databaseId,
         value: config
           ? DatabaseRollupHelper.computeRollup(
               config.target,

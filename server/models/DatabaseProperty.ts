@@ -13,16 +13,15 @@ import {
   type DatabasePropertyOptions,
 } from "@shared/types";
 import { DatabaseValidation } from "@shared/utils/DatabasePropertyHelper";
-import Collection from "./Collection";
+import Database from "./Database";
 import Team from "./Team";
 import User from "./User";
 import ParanoidModel from "./base/ParanoidModel";
 import Length from "./validators/Length";
 
 /**
- * A property defined on a collection, which each document in the collection
- * may hold a value for. A collection with at least one property is displayed
- * as a database.
+ * A property defined on a database, which each row of the database may hold
+ * a value for.
  */
 @Table({ tableName: "database_properties", modelName: "database_property" })
 class DatabaseProperty extends ParanoidModel<
@@ -47,7 +46,7 @@ class DatabaseProperty extends ParanoidModel<
   @Column(DataType.JSONB)
   options: DatabasePropertyOptions;
 
-  /** The fractional index that orders the property within its collection. */
+  /** The fractional index that orders the property within its database. */
   @Length({
     max: 256,
     msg: `index must be 256 characters or less`,
@@ -57,12 +56,13 @@ class DatabaseProperty extends ParanoidModel<
 
   // associations
 
-  @BelongsTo(() => Collection, "collectionId")
-  collection: Collection;
+  /** The database the record belongs to, which is the id of its document. */
+  @BelongsTo(() => Database, "databaseId")
+  database: Database;
 
-  @ForeignKey(() => Collection)
+  @ForeignKey(() => Database)
   @Column(DataType.UUID)
-  collectionId: string;
+  databaseId: string;
 
   @BelongsTo(() => Team, "teamId")
   team: Team;

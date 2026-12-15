@@ -14,6 +14,8 @@ export { default as UserMembership } from "./UserMembership";
 
 export { default as Comment } from "./Comment";
 
+export { default as Database } from "./Database";
+
 export { default as DatabaseProperty } from "./DatabaseProperty";
 
 export { default as DatabaseRowTemplate } from "./DatabaseRowTemplate";

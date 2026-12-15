@@ -13,7 +13,7 @@ import type {
 export function presentDatabaseProperty(property: DatabaseProperty) {
   return {
     id: property.id,
-    collectionId: property.collectionId,
+    databaseId: property.databaseId,
     name: property.name,
     type: property.type,
     options: property.options ?? {},
@@ -33,7 +33,7 @@ export function presentDatabaseProperty(property: DatabaseProperty) {
 export function presentDatabaseView(view: DatabaseView) {
   return {
     id: view.id,
-    collectionId: view.collectionId,
+    databaseId: view.databaseId,
     name: view.name,
     type: view.type,
     config: view.config ?? {},
@@ -55,7 +55,7 @@ export function presentDocumentPropertyValue(value: DocumentPropertyValue) {
     id: value.id,
     documentId: value.documentId,
     propertyId: value.propertyId,
-    collectionId: value.collectionId,
+    databaseId: value.databaseId,
     value: value.value,
     updatedById: value.updatedById,
     updatedAt: value.updatedAt,

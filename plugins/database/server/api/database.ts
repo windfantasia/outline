@@ -23,14 +23,16 @@ import {
 } from "@shared/utils/DatabasePropertyHelper";
 import { DatabaseRollupHelper } from "@shared/utils/DatabaseRollupHelper";
 import { formatFormulaValue } from "@shared/utils/formula";
-import { authorizeDocumentCreate } from "@server/commands/documentCreator";
+import documentCreator, {
+  authorizeDocumentCreate,
+} from "@server/commands/documentCreator";
 import { NotFoundError, ValidationError } from "@server/errors";
 import auth from "@server/middlewares/authentication";
 import { rateLimiter } from "@server/middlewares/rateLimiter";
 import { transaction } from "@server/middlewares/transaction";
 import validate from "@server/middlewares/validate";
 import {
-  Collection,
+  Database,
   DatabaseProperty,
   DatabaseRowTemplate,
   DatabaseView,
@@ -62,6 +64,12 @@ import {
   validateTemplateValues,
 } from "../commands/rowTemplateValues";
 import { assignUniqueIds } from "../commands/uniqueIdAssigner";
+import { loadDatabase } from "../helpers/databaseAccess";
+import {
+  databaseIdOf,
+  databaseIdsOf,
+  rowsCondition,
+} from "../helpers/databaseScope";
 import { assertFormulaOptions } from "../helpers/formulaOptions";
 import {
   applyFormulaValues,
@@ -89,12 +97,12 @@ const indexOrder = (alias: string) => [
 ];
 
 /**
- * Returns the fractional index that places a new row after the existing rows
- * of a collection.
+ * Returns the fractional index that places a new record after the existing
+ * records of a database.
  *
- * @param model the model of the rows.
+ * @param model the model of the records.
  * @param alias the alias of the model's table in queries.
- * @param collectionId the collection the rows belong to.
+ * @param databaseId the database the records belong to.
  * @param transaction the transaction to read in.
  * @returns the index for the new row.
  */
@@ -104,12 +112,12 @@ async function nextIndex(
     | typeof DatabaseView
     | typeof DatabaseRowTemplate,
   alias: string,
-  collectionId: string,
+  databaseId: string,
   transaction: Transaction
 ): Promise<string> {
   const rows = await (model as typeof DatabaseProperty).findAll({
     attributes: ["id", "index"],
-    where: { collectionId },
+    where: { databaseId },
     order: [
       Sequelize.literal(`"${alias}"."index" collate "C" DESC NULLS LAST`),
     ],
@@ -120,50 +128,47 @@ async function nextIndex(
 }
 
 /**
- * Holds a lock on the database of a collection until the transaction ends.
+ * Holds a lock on a database until the transaction ends.
  *
- * @param collectionId the collection to lock the database of.
+ * @param databaseId the database to lock.
  * @param transaction the transaction that holds the lock.
  */
-function lockDatabase(collectionId: string, transaction: Transaction) {
-  return LockHelper.acquire(sequelize, `database:${collectionId}`, transaction);
+function lockDatabase(databaseId: string, transaction: Transaction) {
+  return LockHelper.acquire(sequelize, `database:${databaseId}`, transaction);
 }
 
 /**
- * Holds the locks on the databases of several collections until the
- * transaction ends. The locks are taken in the order of the ids, so that two
- * requests that touch the same collections cannot wait on each other.
+ * Holds the locks on several databases until the transaction ends. The locks
+ * are taken in the order of the ids, so that two requests that touch the same
+ * databases cannot wait on each other.
  *
- * @param collectionIds the collections to lock the databases of.
+ * @param databaseIds the databases to lock.
  * @param transaction the transaction that holds the locks.
  */
-async function lockDatabases(
-  collectionIds: string[],
-  transaction: Transaction
-) {
-  for (const id of [...new Set(collectionIds)].sort()) {
+async function lockDatabases(databaseIds: string[], transaction: Transaction) {
+  for (const id of [...new Set(databaseIds)].sort()) {
     await lockDatabase(id, transaction);
   }
 }
 
 /**
- * Gives a collection a table view when it has its first property, which
- * turns it into a database.
+ * Gives a database a table view when it gets its first property and has no
+ * view, so that its rows can be displayed.
  *
  * @param ctx the context with the acting user and the transaction.
- * @param collection the collection that got a property.
- * @param hadProperties whether the collection had properties before.
+ * @param database the document of the database that got a property.
+ * @param hadProperties whether the database had properties before.
  */
 async function ensureTableView(
   ctx: Context,
-  collection: Collection,
+  database: Document,
   hadProperties: boolean
 ) {
   const { user } = ctx.auth;
   const { transaction } = ctx;
 
   const views = await DatabaseView.count({
-    where: { collectionId: collection.id, teamId: collection.teamId },
+    where: { databaseId: database.id, teamId: database.teamId },
     transaction,
   });
   if (!hadProperties && views === 0) {
@@ -172,8 +177,8 @@ async function ensureTableView(
       type: DatabaseViewType.Table,
       config: {},
       index: fractionalIndex(null, null),
-      collectionId: collection.id,
-      teamId: collection.teamId,
+      databaseId: database.id,
+      teamId: database.teamId,
       createdById: user.id,
     });
   }
@@ -201,22 +206,22 @@ function normalizeOptions(
 }
 
 /**
- * Ensures that no other property of the collection has the given name.
+ * Ensures that no other property of the database has the given name.
  *
- * @param collectionId the collection of the property.
+ * @param databaseId the database of the property.
  * @param name the name to check.
  * @param transaction the transaction to read in.
  * @param excludeId the id of the property being renamed, if any.
  * @throws ValidationError if the name is taken.
  */
 async function assertNameAvailable(
-  collectionId: string,
+  databaseId: string,
   name: string,
   transaction: Transaction,
   excludeId?: string
 ) {
   const where: WhereOptions<DatabaseProperty> = {
-    collectionId,
+    databaseId,
     [Op.and]: [
       Sequelize.where(
         Sequelize.fn("lower", Sequelize.col("name")),
@@ -233,19 +238,234 @@ async function assertNameAvailable(
   }
 }
 
+/**
+ * Presents a database: its document, views and properties.
+ *
+ * @param document the document of the database.
+ * @param views the views of the database.
+ * @param properties the properties of the database.
+ * @returns the public representation of the database.
+ */
+function presentDatabase(
+  document: Document,
+  views: DatabaseView[],
+  properties: DatabaseProperty[]
+) {
+  return {
+    id: document.id,
+    documentId: document.id,
+    collectionId: document.collectionId,
+    parentDocumentId: document.parentDocumentId,
+    title: document.title,
+    icon: document.icon,
+    url: document.path,
+    views: views.map(presentDatabaseView),
+    properties: properties.map(presentDatabaseProperty),
+  };
+}
+
+/**
+ * The name given to a view of a type when none is chosen, such as "Table".
+ *
+ * @param type the type of the view.
+ * @returns the name of the view.
+ */
+function defaultViewName(type: DatabaseViewType): string {
+  return type.charAt(0).toUpperCase() + type.slice(1);
+}
+
+/**
+ * Loads the views and properties of a database, in their order.
+ *
+ * @param databaseId the database to load.
+ * @param transaction the transaction to read in, if any.
+ * @returns the views and the properties.
+ */
+async function loadViewsAndProperties(
+  databaseId: string,
+  transaction?: Transaction | null
+) {
+  const [views, properties] = await Promise.all([
+    DatabaseView.findAll({
+      where: { databaseId },
+      order: indexOrder("database_view"),
+      transaction,
+    }),
+    DatabaseProperty.findAll({
+      where: { databaseId },
+      order: indexOrder("database_property"),
+      transaction,
+    }),
+  ]);
+  return { views, properties };
+}
+
+router.post(
+  "databases.create",
+  auth(),
+  validate(T.DatabasesCreateSchema),
+  transaction(),
+  async (ctx: Context<T.DatabasesCreateReq>) => {
+    const {
+      collectionId,
+      parentDocumentId,
+      title,
+      icon,
+      viewName,
+      datePropertyName,
+    } = ctx.input.body;
+    const viewType = ctx.input.body.viewType ?? DatabaseViewType.Table;
+    const { user } = ctx.auth;
+    const { transaction } = ctx;
+
+    const { collection, parentDocument } = await authorizeDocumentCreate(ctx, {
+      collectionId,
+      parentDocumentId,
+    });
+    if (!collection || collection.id !== collectionId) {
+      throw ValidationError("parentDocumentId must be in the collection");
+    }
+    if (parentDocument?.template) {
+      throw ValidationError("A database cannot be nested under a template");
+    }
+
+    // The database document has no body, it displays the views of its rows.
+    const document = await documentCreator(ctx, {
+      title: title ?? "",
+      icon,
+      text: "",
+      publish: true,
+      fullWidth: true,
+      collectionId: collection.id,
+      parentDocumentId,
+    });
+    await Database.create(
+      {
+        documentId: document.id,
+        teamId: document.teamId,
+        createdById: user.id,
+      },
+      { transaction }
+    );
+
+    // A calendar and a timeline are laid out by a date, which a new database
+    // does not have yet.
+    let dateProperty: DatabaseProperty | undefined;
+    if (
+      viewType === DatabaseViewType.Calendar ||
+      viewType === DatabaseViewType.Timeline
+    ) {
+      dateProperty = await DatabaseProperty.createWithCtx(ctx, {
+        name: datePropertyName ?? "Date",
+        type: DatabasePropertyType.Date,
+        options: normalizeOptions(DatabasePropertyType.Date, {}),
+        index: fractionalIndex(null, null),
+        databaseId: document.id,
+        teamId: document.teamId,
+        createdById: user.id,
+      });
+    }
+
+    await DatabaseView.createWithCtx(ctx, {
+      name: viewName ?? defaultViewName(viewType),
+      type: viewType,
+      config: dateProperty ? { datePropertyId: dateProperty.id } : {},
+      index: fractionalIndex(null, null),
+      databaseId: document.id,
+      teamId: document.teamId,
+      createdById: user.id,
+    });
+
+    const { views, properties } = await loadViewsAndProperties(
+      document.id,
+      transaction
+    );
+    ctx.body = {
+      data: presentDatabase(document, views, properties),
+      policies: presentPolicies(user, [document]),
+    };
+  }
+);
+
+router.post(
+  "databases.info",
+  auth(),
+  validate(T.DatabasesInfoSchema),
+  async (ctx: Context<T.DatabasesInfoReq>) => {
+    const { id } = ctx.input.body;
+    const { user } = ctx.auth;
+
+    const document = await loadDatabase(ctx, id, "read");
+    const { views, properties } = await loadViewsAndProperties(document.id);
+
+    ctx.body = {
+      data: presentDatabase(document, views, properties),
+      policies: presentPolicies(user, [document]),
+    };
+  }
+);
+
+router.post(
+  "databases.list",
+  auth(),
+  validate(T.DatabasesListSchema),
+  async (ctx: Context<T.DatabasesListReq>) => {
+    const { collectionId } = ctx.input.body;
+    const { user } = ctx.auth;
+
+    // Only the documents the user can read are found, in the collections
+    // they can access.
+    const documents = await Document.findAllWithCtx(ctx, {
+      attributes: [
+        "id",
+        "urlId",
+        "title",
+        "icon",
+        "collectionId",
+        "parentDocumentId",
+      ],
+      where: {
+        id: {
+          [Op.in]: Sequelize.literal(
+            `(SELECT "documentId" FROM "databases" WHERE "teamId" = ${sequelize.escape(user.teamId)})`
+          ),
+        },
+        teamId: user.teamId,
+        archivedAt: { [Op.eq]: null },
+        template: false,
+        ...(collectionId ? { collectionId } : {}),
+      },
+      includeViews: false,
+      order: [
+        ["title", "ASC"],
+        ["id", "ASC"],
+      ],
+    });
+
+    ctx.body = {
+      data: documents.map((document) => ({
+        id: document.id,
+        collectionId: document.collectionId,
+        parentDocumentId: document.parentDocumentId,
+        title: document.title,
+        icon: document.icon,
+        url: document.path,
+      })),
+    };
+  }
+);
+
 router.post(
   "databaseProperties.list",
   auth(),
   validate(T.DatabasePropertiesListSchema),
   async (ctx: Context<T.DatabasePropertiesListReq>) => {
-    const { collectionId } = ctx.input.body;
-    const { user } = ctx.auth;
+    const { databaseId } = ctx.input.body;
 
-    const collection = await Collection.findByPkWithCtx(ctx, collectionId);
-    authorize(user, "read", collection);
+    const database = await loadDatabase(ctx, databaseId, "read");
 
     const properties = await DatabaseProperty.findAll({
-      where: { collectionId: collection.id },
+      where: { databaseId: database.id },
       order: indexOrder("database_property"),
     });
 
@@ -261,65 +481,57 @@ router.post(
   validate(T.DatabasePropertiesCreateSchema),
   transaction(),
   async (ctx: Context<T.DatabasePropertiesCreateReq>) => {
-    const { collectionId, name, type, options, index, twoWay } = ctx.input.body;
+    const { databaseId, name, type, options, index, twoWay } = ctx.input.body;
     const { user } = ctx.auth;
     const { transaction } = ctx;
 
-    const collection = await Collection.findByPkWithCtx(ctx, collectionId);
-    authorize(user, "update", collection);
+    const database = await loadDatabase(ctx, databaseId, "update");
 
-    // A relation to its own collection is the default and is not stored.
-    const relationCollectionId =
+    // A relation to its own database is the default and is not stored.
+    const relationDatabaseId =
       type === DatabasePropertyType.Relation &&
-      options?.relationCollectionId !== collection.id
-        ? options?.relationCollectionId
+      options?.relationDatabaseId !== database.id
+        ? options?.relationDatabaseId
         : undefined;
-    if (twoWay && !relationCollectionId) {
+    if (twoWay && !relationDatabaseId) {
       throw ValidationError(
-        "A two-way relation needs a relation to another collection"
+        "A two-way relation needs a relation to another database"
       );
     }
 
-    // The documents of the other collection are related to, so the user must
-    // be able to read them, and to change its properties for a two-way
-    // relation.
-    let target: Collection | undefined;
-    if (relationCollectionId) {
-      const found = await Collection.findByPkWithCtx(ctx, relationCollectionId);
-      authorize(user, "readDocument", found);
-      if (twoWay) {
-        authorize(user, "update", found);
-      }
-      target = found;
-    }
+    // The rows of the other database are related to, so the user must be
+    // able to read them, and to change its properties for a two-way relation.
+    const target = relationDatabaseId
+      ? await loadDatabase(ctx, relationDatabaseId, twoWay ? "update" : "read")
+      : undefined;
 
     // Serializes concurrent creation, otherwise requests can read the same
     // count, name and last index.
     await lockDatabases(
-      target ? [collection.id, target.id] : [collection.id],
+      target ? [database.id, target.id] : [database.id],
       transaction
     );
 
     const count = await DatabaseProperty.count({
-      where: { collectionId: collection.id },
+      where: { databaseId: database.id },
       transaction,
     });
     if (count >= DatabaseValidation.maxProperties) {
       throw ValidationError(
-        `A collection cannot have more than ${DatabaseValidation.maxProperties} properties`
+        `A database cannot have more than ${DatabaseValidation.maxProperties} properties`
       );
     }
-    await assertNameAvailable(collection.id, name, transaction);
+    await assertNameAvailable(database.id, name, transaction);
 
     let targetCount = 0;
     if (target && twoWay) {
       targetCount = await DatabaseProperty.count({
-        where: { collectionId: target.id, teamId: target.teamId },
+        where: { databaseId: target.id, teamId: target.teamId },
         transaction,
       });
       if (targetCount >= DatabaseValidation.maxProperties) {
         throw ValidationError(
-          `A collection cannot have more than ${DatabaseValidation.maxProperties} properties`
+          `A database cannot have more than ${DatabaseValidation.maxProperties} properties`
         );
       }
       await assertNameAvailable(target.id, twoWay.name, transaction);
@@ -327,11 +539,11 @@ router.post(
 
     if (type === DatabasePropertyType.UniqueId) {
       const idProperties = await DatabaseProperty.count({
-        where: { collectionId: collection.id, type },
+        where: { databaseId: database.id, type },
         transaction,
       });
       if (idProperties > 0) {
-        throw ValidationError("A collection can have only one ID property");
+        throw ValidationError("A database can have only one ID property");
       }
     }
 
@@ -343,22 +555,17 @@ router.post(
     // The pair of a relation is set by the server, not by the client.
     const normalizedOptions = normalizeOptions(type, {
       ...options,
-      relationCollectionId,
+      relationDatabaseId,
       relatedPropertyId: pairId,
     });
     if (type === DatabasePropertyType.Rollup) {
-      await assertRollupOptions(
-        ctx,
-        collection,
-        normalizedOptions,
-        transaction
-      );
+      await assertRollupOptions(ctx, database, normalizedOptions, transaction);
     }
 
     if (type === DatabasePropertyType.Formula) {
       await assertFormulaOptions(
-        collection.id,
-        collection.teamId,
+        database.id,
+        database.teamId,
         { id: propertyId, name, options: normalizedOptions },
         transaction
       );
@@ -374,11 +581,11 @@ router.post(
         (await nextIndex(
           DatabaseProperty,
           "database_property",
-          collection.id,
+          database.id,
           transaction
         )),
-      collectionId: collection.id,
-      teamId: collection.teamId,
+      databaseId: database.id,
+      teamId: database.teamId,
       createdById: user.id,
     });
 
@@ -389,7 +596,7 @@ router.post(
         name: twoWay.name,
         type: DatabasePropertyType.Relation,
         options: {
-          relationCollectionId: collection.id,
+          relationDatabaseId: database.id,
           relatedPropertyId: property.id,
         },
         index: await nextIndex(
@@ -398,7 +605,7 @@ router.post(
           target.id,
           transaction
         ),
-        collectionId: target.id,
+        databaseId: target.id,
         teamId: target.teamId,
         createdById: user.id,
       });
@@ -406,10 +613,10 @@ router.post(
 
     // Existing rows are numbered when the property is created.
     if (type === DatabasePropertyType.UniqueId) {
-      await assignUniqueIds(collection.id, [property], transaction);
+      await assignUniqueIds(database.id, [property], transaction);
     }
 
-    await ensureTableView(ctx, collection, count > 0);
+    await ensureTableView(ctx, database, count > 0);
     if (target && pair) {
       await ensureTableView(ctx, target, targetCount > 0);
     }
@@ -428,7 +635,6 @@ router.post(
   transaction(),
   async (ctx: Context<T.DatabasePropertiesUpdateReq>) => {
     const { id, name, options, index } = ctx.input.body;
-    const { user } = ctx.auth;
     const { transaction } = ctx;
 
     const property = await DatabaseProperty.findByPk(id, {
@@ -436,41 +642,37 @@ router.post(
       lock: { level: transaction.LOCK.UPDATE, of: DatabaseProperty },
       transaction,
     });
-    const collection = await Collection.findByPkWithCtx(
-      ctx,
-      property.collectionId
-    );
-    authorize(user, "update", collection);
+    const database = await loadDatabase(ctx, property.databaseId, "update");
 
     if (
       name !== undefined &&
       name.toLowerCase() !== property.name.toLowerCase()
     ) {
-      await assertNameAvailable(collection.id, name, transaction, property.id);
+      await assertNameAvailable(database.id, name, transaction, property.id);
     }
 
     let removedChoiceIds: string[] = [];
     let normalizedOptions: DatabasePropertyOptions | undefined;
 
     if (options !== undefined) {
-      // The collection a relation refers to and its pair cannot be changed.
+      // The database a relation refers to and its pair cannot be changed.
       normalizedOptions = normalizeOptions(property.type, {
         ...options,
-        relationCollectionId: property.options?.relationCollectionId,
+        relationDatabaseId: property.options?.relationDatabaseId,
         relatedPropertyId: property.options?.relatedPropertyId,
       });
       if (property.type === DatabasePropertyType.Rollup) {
         await assertRollupOptions(
           ctx,
-          collection,
+          database,
           normalizedOptions,
           transaction
         );
       }
       if (property.type === DatabasePropertyType.Formula) {
         await assertFormulaOptions(
-          collection.id,
-          collection.teamId,
+          database.id,
+          database.teamId,
           {
             id: property.id,
             name: name ?? property.name,
@@ -511,7 +713,6 @@ router.post(
   transaction(),
   async (ctx: Context<T.DatabasePropertiesDeleteReq>) => {
     const { id } = ctx.input.body;
-    const { user } = ctx.auth;
     const { transaction } = ctx;
 
     // The databases of a pair are locked before the properties are, whichever
@@ -521,19 +722,17 @@ router.post(
       transaction,
     });
     const pairId = found.options?.relatedPropertyId;
-    const pairCollectionId = pairId
+    const pairDatabaseId = pairId
       ? (
           await DatabaseProperty.findOne({
-            attributes: ["id", "collectionId"],
+            attributes: ["id", "databaseId"],
             where: { id: pairId, teamId: found.teamId },
             transaction,
           })
-        )?.collectionId
+        )?.databaseId
       : undefined;
     await lockDatabases(
-      pairCollectionId
-        ? [found.collectionId, pairCollectionId]
-        : [found.collectionId],
+      pairDatabaseId ? [found.databaseId, pairDatabaseId] : [found.databaseId],
       transaction
     );
 
@@ -542,15 +741,13 @@ router.post(
       lock: { level: transaction.LOCK.UPDATE, of: DatabaseProperty },
       transaction,
     });
-    const collection = await Collection.findByPkWithCtx(
-      ctx,
-      property.collectionId
-    );
-    authorize(user, "update", collection);
+    await loadDatabase(ctx, property.databaseId, "update");
 
     // The values are kept until the cleanup task removes them, so that the
     // property can be restored from the database within the retention period.
-    await property.destroyWithCtx(ctx, { data: { name: property.name } });
+    await property.destroyWithCtx(ctx, {
+      data: { name: property.name, databaseId: property.databaseId },
+    });
 
     // The pair stays, with its values, and becomes a one way relation.
     const pair = pairId
@@ -577,14 +774,12 @@ router.post(
   auth(),
   validate(T.DatabaseViewsListSchema),
   async (ctx: Context<T.DatabaseViewsListReq>) => {
-    const { collectionId } = ctx.input.body;
-    const { user } = ctx.auth;
+    const { databaseId } = ctx.input.body;
 
-    const collection = await Collection.findByPkWithCtx(ctx, collectionId);
-    authorize(user, "read", collection);
+    const database = await loadDatabase(ctx, databaseId, "read");
 
     const views = await DatabaseView.findAll({
-      where: { collectionId: collection.id },
+      where: { databaseId: database.id },
       order: indexOrder("database_view"),
     });
 
@@ -600,21 +795,20 @@ router.post(
   validate(T.DatabaseViewsCreateSchema),
   transaction(),
   async (ctx: Context<T.DatabaseViewsCreateReq>) => {
-    const { collectionId, name, type, config, index } = ctx.input.body;
+    const { databaseId, name, type, config, index } = ctx.input.body;
     const { user } = ctx.auth;
     const { transaction } = ctx;
 
-    const collection = await Collection.findByPkWithCtx(ctx, collectionId);
-    authorize(user, "update", collection);
-    await lockDatabase(collection.id, transaction);
+    const database = await loadDatabase(ctx, databaseId, "update");
+    await lockDatabase(database.id, transaction);
 
     const count = await DatabaseView.count({
-      where: { collectionId: collection.id },
+      where: { databaseId: database.id },
       transaction,
     });
     if (count >= DatabaseValidation.maxViews) {
       throw ValidationError(
-        `A collection cannot have more than ${DatabaseValidation.maxViews} views`
+        `A database cannot have more than ${DatabaseValidation.maxViews} views`
       );
     }
 
@@ -627,11 +821,11 @@ router.post(
         (await nextIndex(
           DatabaseView,
           "database_view",
-          collection.id,
+          database.id,
           transaction
         )),
-      collectionId: collection.id,
-      teamId: collection.teamId,
+      databaseId: database.id,
+      teamId: database.teamId,
       createdById: user.id,
     });
 
@@ -648,7 +842,6 @@ router.post(
   transaction(),
   async (ctx: Context<T.DatabaseViewsUpdateReq>) => {
     const { id, name, config, index } = ctx.input.body;
-    const { user } = ctx.auth;
     const { transaction } = ctx;
 
     const view = await DatabaseView.findByPk(id, {
@@ -656,8 +849,7 @@ router.post(
       lock: { level: transaction.LOCK.UPDATE, of: DatabaseView },
       transaction,
     });
-    const collection = await Collection.findByPkWithCtx(ctx, view.collectionId);
-    authorize(user, "update", collection);
+    await loadDatabase(ctx, view.databaseId, "update");
 
     await view.updateWithCtx(ctx, { name, config, index });
 
@@ -674,7 +866,6 @@ router.post(
   transaction(),
   async (ctx: Context<T.DatabaseViewsDeleteReq>) => {
     const { id } = ctx.input.body;
-    const { user } = ctx.auth;
     const { transaction } = ctx;
 
     const view = await DatabaseView.findByPk(id, {
@@ -682,10 +873,11 @@ router.post(
       lock: { level: transaction.LOCK.UPDATE, of: DatabaseView },
       transaction,
     });
-    const collection = await Collection.findByPkWithCtx(ctx, view.collectionId);
-    authorize(user, "update", collection);
+    await loadDatabase(ctx, view.databaseId, "update");
 
-    await view.destroyWithCtx(ctx, { data: { name: view.name } });
+    await view.destroyWithCtx(ctx, {
+      data: { name: view.name, databaseId: view.databaseId },
+    });
 
     ctx.body = {
       success: true,
@@ -718,14 +910,12 @@ router.post(
   auth(),
   validate(T.DatabaseRowTemplatesListSchema),
   async (ctx: Context<T.DatabaseRowTemplatesListReq>) => {
-    const { collectionId } = ctx.input.body;
-    const { user } = ctx.auth;
+    const { databaseId } = ctx.input.body;
 
-    const collection = await Collection.findByPkWithCtx(ctx, collectionId);
-    authorize(user, "read", collection);
+    const database = await loadDatabase(ctx, databaseId, "read");
 
     const templates = await DatabaseRowTemplate.findAll({
-      where: { collectionId: collection.id, teamId: collection.teamId },
+      where: { databaseId: database.id, teamId: database.teamId },
       order: indexOrder("database_row_template"),
     });
 
@@ -741,27 +931,26 @@ router.post(
   validate(T.DatabaseRowTemplatesCreateSchema),
   transaction(),
   async (ctx: Context<T.DatabaseRowTemplatesCreateReq>) => {
-    const { collectionId, name, title, icon, values, templateId, index } =
+    const { databaseId, name, title, icon, values, templateId, index } =
       ctx.input.body;
     const isDefault = ctx.input.body.isDefault ?? false;
     const { user } = ctx.auth;
     const { transaction } = ctx;
 
-    const collection = await Collection.findByPkWithCtx(ctx, collectionId);
-    authorize(user, "update", collection);
-    await lockDatabase(collection.id, transaction);
+    const database = await loadDatabase(ctx, databaseId, "update");
+    await lockDatabase(database.id, transaction);
 
     const count = await DatabaseRowTemplate.count({
-      where: { collectionId: collection.id },
+      where: { databaseId: database.id },
       transaction,
     });
     if (count >= DatabaseValidation.maxRowTemplates) {
       throw ValidationError(
-        `A collection cannot have more than ${DatabaseValidation.maxRowTemplates} row templates`
+        `A database cannot have more than ${DatabaseValidation.maxRowTemplates} row templates`
       );
     }
 
-    await validateTemplateValues(ctx, collection.id, values ?? {});
+    await validateTemplateValues(ctx, database.id, values ?? {});
     if (templateId) {
       await findLinkedTemplate(ctx, templateId);
     }
@@ -769,7 +958,7 @@ router.post(
     if (isDefault) {
       await DatabaseRowTemplate.update(
         { isDefault: false },
-        { where: { collectionId: collection.id }, transaction }
+        { where: { databaseId: database.id }, transaction }
       );
     }
 
@@ -785,11 +974,11 @@ router.post(
         (await nextIndex(
           DatabaseRowTemplate,
           "database_row_template",
-          collection.id,
+          database.id,
           transaction
         )),
-      collectionId: collection.id,
-      teamId: collection.teamId,
+      databaseId: database.id,
+      teamId: database.teamId,
       createdById: user.id,
     });
 
@@ -816,15 +1005,11 @@ router.post(
       lock: { level: transaction.LOCK.UPDATE, of: DatabaseRowTemplate },
       transaction,
     });
-    const collection = await Collection.findByPkWithCtx(
-      ctx,
-      template.collectionId
-    );
-    authorize(user, "update", collection);
-    await lockDatabase(collection.id, transaction);
+    const database = await loadDatabase(ctx, template.databaseId, "update");
+    await lockDatabase(database.id, transaction);
 
     if (values) {
-      await validateTemplateValues(ctx, collection.id, values);
+      await validateTemplateValues(ctx, database.id, values);
     }
     if (templateId && templateId !== template.templateId) {
       await findLinkedTemplate(ctx, templateId);
@@ -835,7 +1020,7 @@ router.post(
         { isDefault: false },
         {
           where: {
-            collectionId: collection.id,
+            databaseId: database.id,
             id: { [Op.ne]: template.id },
           },
           transaction,
@@ -875,13 +1060,11 @@ router.post(
       lock: { level: transaction.LOCK.UPDATE, of: DatabaseRowTemplate },
       transaction,
     });
-    const collection = await Collection.findByPkWithCtx(
-      ctx,
-      template.collectionId
-    );
-    authorize(user, "update", collection);
+    await loadDatabase(ctx, template.databaseId, "update");
 
-    await template.destroyWithCtx(ctx, { data: { name: template.name } });
+    await template.destroyWithCtx(ctx, {
+      data: { name: template.name, databaseId: template.databaseId },
+    });
 
     ctx.body = {
       success: true,
@@ -1118,29 +1301,30 @@ type RowsWhere = WhereOptions<Document> & {
 };
 
 /**
- * Loads what a query of rows needs: the properties of the collection and the
- * saved view, if any.
+ * Loads what a query of rows needs: the properties of the database and the
+ * saved view, if any. The caller must have authorized the user to read the
+ * database.
  *
- * @param collection the collection that holds the rows.
+ * @param databaseId the database that holds the rows.
  * @param viewId the saved view to take settings from.
  * @returns the properties, the properties by id and the view.
  */
-export async function loadRowsContext(collection: Collection, viewId?: string) {
+export async function loadRowsContext(databaseId: string, viewId?: string) {
   const [properties, view] = await Promise.all([
     DatabaseProperty.findAll({
-      where: { collectionId: collection.id },
+      where: { databaseId },
       order: indexOrder("database_property"),
     }),
     viewId
       ? DatabaseView.findOne({
-          where: { id: viewId, collectionId: collection.id },
+          where: { id: viewId, databaseId },
           rejectOnEmpty: true,
         })
       : undefined,
   ]);
   const propertiesById = new Map(properties.map((p) => [p.id, p]));
 
-  await assignUniqueIds(collection.id, properties);
+  await assignUniqueIds(databaseId, properties);
 
   return { properties, propertiesById, view };
 }
@@ -1151,13 +1335,13 @@ export async function loadRowsContext(collection: Collection, viewId?: string) {
  * preview changes before they are saved. A saved condition may refer to a
  * property that was deleted since, those are skipped.
  *
- * @param collection the collection that holds the rows.
+ * @param databaseId the database that holds the rows.
  * @param body the filters sent with the request.
  * @param context the properties and the saved view of the request.
  * @returns the condition to find the documents with.
  */
 export function buildRowsWhere(
-  collection: Collection,
+  databaseId: string,
   body: { filters?: DatabaseFilterItem[]; filterOperator?: "and" | "or" },
   context: Awaited<ReturnType<typeof loadRowsContext>>
 ): RowsWhere {
@@ -1169,8 +1353,8 @@ export function buildRowsWhere(
 
   return {
     [Op.and]: [
+      rowsCondition(databaseId),
       {
-        collectionId: collection.id,
         archivedAt: { [Op.eq]: null },
         // Drafts are included for their author, the scope that includes
         // them does not exclude templates and trial imports.
@@ -1211,13 +1395,12 @@ router.post(
   pagination(),
   validate(T.DatabaseRowsQuerySchema),
   async (ctx: Context<T.DatabaseRowsQueryReq>) => {
-    const { collectionId, viewId, range, withoutDate } = ctx.input.body;
+    const { databaseId, viewId, range, withoutDate } = ctx.input.body;
     const { user } = ctx.auth;
 
-    const collection = await Collection.findByPkWithCtx(ctx, collectionId);
-    authorize(user, "readDocument", collection);
+    const database = await loadDatabase(ctx, databaseId, "read");
 
-    const context = await loadRowsContext(collection, viewId);
+    const context = await loadRowsContext(database.id, viewId);
     const { properties, propertiesById, view } = context;
 
     // A saved sort may refer to a property that was deleted since, those are
@@ -1230,7 +1413,7 @@ router.post(
     const datePropertyId =
       ctx.input.body.datePropertyId ?? view?.config.datePropertyId;
 
-    const where = buildRowsWhere(collection, ctx.input.body, context);
+    const where = buildRowsWhere(database.id, ctx.input.body, context);
 
     if (range || withoutDate) {
       const dateProperty = datePropertyId
@@ -1309,13 +1492,11 @@ router.post(
   auth(),
   validate(T.DatabaseRowsCalculateSchema),
   async (ctx: Context<T.DatabaseRowsCalculateReq>) => {
-    const { collectionId, viewId, calculations } = ctx.input.body;
-    const { user } = ctx.auth;
+    const { databaseId, viewId, calculations } = ctx.input.body;
 
-    const collection = await Collection.findByPkWithCtx(ctx, collectionId);
-    authorize(user, "readDocument", collection);
+    const database = await loadDatabase(ctx, databaseId, "read");
 
-    const context = await loadRowsContext(collection, viewId);
+    const context = await loadRowsContext(database.id, viewId);
     const { propertiesById } = context;
 
     for (const [key, calculation] of Object.entries(calculations)) {
@@ -1331,7 +1512,7 @@ router.post(
       }
     }
 
-    const where = buildRowsWhere(collection, ctx.input.body, context);
+    const where = buildRowsWhere(database.id, ctx.input.body, context);
     const found = await Document.findAllWithCtx(ctx, {
       includeDrafts: true,
       includeViews: false,
@@ -1364,15 +1545,26 @@ router.post(
   validate(T.DatabaseRowsCreateSchema),
   transaction(),
   async (ctx: Context<T.DatabaseRowsCreateReq>) => {
-    const { collectionId, parentDocumentId, rowTemplateId } = ctx.input.body;
+    const { databaseId, rowTemplateId } = ctx.input.body;
     const { user } = ctx.auth;
 
+    const database = await loadDatabase(ctx, databaseId, "read");
+
+    // A row is nested under the database document, or under one of its rows
+    // to be a sub item.
+    const parentDocumentId = ctx.input.body.parentDocumentId ?? database.id;
+    if (
+      parentDocumentId !== database.id &&
+      (await databaseIdOf(parentDocumentId, ctx.transaction)) !== database.id
+    ) {
+      throw ValidationError("parentDocumentId must be a row of the database");
+    }
     const { collection } = await authorizeDocumentCreate(ctx, {
-      collectionId,
+      collectionId: database.collectionId,
       parentDocumentId,
     });
-    if (!collection || collection.id !== collectionId) {
-      throw ValidationError("parentDocumentId must be in the collection");
+    if (!collection || collection.id !== database.collectionId) {
+      throw ValidationError("The database must be in a collection");
     }
 
     let title = ctx.input.body.title;
@@ -1384,7 +1576,7 @@ router.post(
       const rowTemplate = await DatabaseRowTemplate.findOne({
         where: {
           id: rowTemplateId,
-          collectionId: collection.id,
+          databaseId: database.id,
           teamId: user.teamId,
         },
         transaction: ctx.transaction,
@@ -1398,7 +1590,7 @@ router.post(
       values = {
         ...(await applicableTemplateValues(
           ctx,
-          collection.id,
+          database.id,
           rowTemplate.values ?? {}
         )),
         ...values,
@@ -1419,6 +1611,7 @@ router.post(
     }
 
     const { document, values: stored } = await rowCreator(ctx, {
+      databaseId: database.id,
       collection,
       title,
       icon,
@@ -1438,9 +1631,9 @@ router.post(
 );
 
 /**
- * Makes a collection name safe to use as the name of a file.
+ * Makes a database title safe to use as the name of a file.
  *
- * @param name the name of the collection.
+ * @param name the title of the database.
  * @returns the file name, with unsafe characters replaced by an underscore.
  */
 function csvFileName(name: string): string {
@@ -1454,15 +1647,15 @@ function csvFileName(name: string): string {
  * @param ctx the context of the user who exports, whose access limits the documents.
  * @param userIds the ids of the users to look up.
  * @param documentIds the ids of the documents to look up.
- * @param collectionIds the collections that relations refer to, documents of
- * other collections are not named.
+ * @param databaseIds the databases that relations refer to, documents that are
+ * not rows of these databases are not named.
  * @returns the lookups to write the values with.
  */
 export async function loadCsvLookups(
   ctx: Context,
   userIds: Set<string>,
   documentIds: Set<string>,
-  collectionIds: Set<string>
+  databaseIds: Set<string>
 ): Promise<DatabaseCsvLookups> {
   const [users, documents] = await Promise.all([
     userIds.size
@@ -1475,7 +1668,11 @@ export async function loadCsvLookups(
     // empty as they are in the table.
     loadRelatedDocuments(ctx, documentIds),
   ]);
-  const named = documents.filter((d) => collectionIds.has(d.collectionId));
+  const databases = await databaseIdsOf(documents.map((d) => d.id));
+  const named = documents.filter((d) => {
+    const databaseId = databases.get(d.id);
+    return !!databaseId && databaseIds.has(databaseId);
+  });
   return {
     users: Object.fromEntries(
       users.map((u) => [u.id, { name: u.name, email: u.email }])
@@ -1490,13 +1687,12 @@ router.post(
   auth(),
   validate(T.DatabaseRowsExportSchema),
   async (ctx: Context<T.DatabaseRowsExportReq>) => {
-    const { collectionId, propertyIds } = ctx.input.body;
+    const { databaseId, propertyIds } = ctx.input.body;
     const { user } = ctx.auth;
 
-    const collection = await Collection.findByPkWithCtx(ctx, collectionId);
-    authorize(user, "readDocument", collection);
+    const database = await loadDatabase(ctx, databaseId, "read");
 
-    const context = await loadRowsContext(collection);
+    const context = await loadRowsContext(database.id);
     const { properties, propertiesById } = context;
 
     const columns = propertyIds
@@ -1509,7 +1705,7 @@ router.post(
         })
       : properties;
 
-    const where = buildRowsWhere(collection, ctx.input.body, context);
+    const where = buildRowsWhere(database.id, ctx.input.body, context);
     const order = buildOrder(ctx.input.body.sorts ?? [], propertiesById);
     const found = await Document.findAllWithCtx(ctx, {
       includeDrafts: true,
@@ -1663,7 +1859,7 @@ router.post(
 
     ctx.body = {
       data: {
-        fileName: csvFileName(collection.name),
+        fileName: csvFileName(database.title),
         csv: toCsv(rows),
         rowCount: documents.length,
         truncated,
@@ -1679,18 +1875,20 @@ router.post(
   validate(T.DatabaseRowsImportSchema),
   transaction(),
   async (ctx: Context<T.DatabaseRowsImportReq>) => {
-    const { collectionId, rows } = ctx.input.body;
+    const { databaseId, rows } = ctx.input.body;
     const { transaction } = ctx;
 
+    const database = await loadDatabase(ctx, databaseId, "read");
     const { collection } = await authorizeDocumentCreate(ctx, {
-      collectionId,
+      collectionId: database.collectionId,
+      parentDocumentId: database.id,
     });
-    if (!collection || collection.id !== collectionId) {
-      throw ValidationError("collectionId must refer to a collection");
+    if (!collection || collection.id !== database.collectionId) {
+      throw ValidationError("The database must be in a collection");
     }
 
     const properties = await DatabaseProperty.findAll({
-      where: { collectionId: collection.id },
+      where: { databaseId: database.id },
       transaction,
     });
     const propertiesById = new Map(properties.map((p) => [p.id, p]));
@@ -1719,7 +1917,9 @@ router.post(
 
       try {
         await rowCreator(ctx, {
+          databaseId: database.id,
           collection,
+          parentDocumentId: database.id,
           title: row.title,
           values,
           assignNumbers: false,
@@ -1734,7 +1934,7 @@ router.post(
       }
     }
 
-    await assignRowNumbers(ctx, collection);
+    await assignRowNumbers(ctx, database.id);
 
     ctx.body = {
       data: { created: rows.length },
@@ -1753,28 +1953,27 @@ router.post(
     const document = await Document.findByPkWithCtx(ctx, documentId);
     authorize(user, "read", document);
 
-    const properties = document.collectionId
+    // A document that is not a row of a database has no properties.
+    const databaseId = await databaseIdOf(document.id);
+    const properties = databaseId
       ? await DatabaseProperty.findAll({
-          where: {
-            collectionId: document.collectionId,
-            teamId: user.teamId,
-          },
+          where: { databaseId, teamId: user.teamId },
         })
       : [];
     const idProperties = properties.filter(
       (property) => property.type === DatabasePropertyType.UniqueId
     );
-    if (document.collectionId && idProperties.length) {
-      await assignUniqueIds(document.collectionId, idProperties);
+    if (databaseId && idProperties.length) {
+      await assignUniqueIds(databaseId, idProperties);
     }
 
     // Values of deleted properties are kept until cleanup, the join on the
     // property leaves them out.
-    const values = document.collectionId
+    const values = databaseId
       ? await DocumentPropertyValue.findAll({
           where: {
             documentId: document.id,
-            collectionId: document.collectionId,
+            databaseId,
             teamId: user.teamId,
           },
           include: [
@@ -1813,6 +2012,7 @@ router.post(
         ...formulas,
       ],
       related,
+      databaseId,
     };
   }
 );
