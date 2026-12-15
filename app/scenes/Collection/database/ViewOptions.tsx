@@ -14,7 +14,7 @@ import {
   DatabasePropertyHelper,
   DatabaseValidation,
 } from "@shared/utils/DatabasePropertyHelper";
-import { parseCsv } from "@shared/utils/csv";
+import { decodeCsv, parseCsv } from "@shared/utils/csv";
 import { InputSelect, type Option } from "~/components/InputSelect";
 import Switch from "~/components/Switch";
 import {
@@ -343,7 +343,7 @@ export function ViewOptions({
       return;
     }
     try {
-      const table = parseCsv((await file.text()).replace(/^\uFEFF/, ""));
+      const table = parseCsv(decodeCsv(await file.arrayBuffer()));
       if (table.length === 0 || table[0].every((cell) => cell.trim() === "")) {
         toast.error(t("The file has no rows"));
         return;

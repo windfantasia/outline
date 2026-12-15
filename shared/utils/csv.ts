@@ -98,6 +98,23 @@ export class CSVHelper {
   }
 }
 
+/**
+ * Decodes the bytes of a CSV file. Files are read as UTF-8, and as the Korean
+ * code page 949 when they are not valid UTF-8, which is what Excel writes on
+ * a Korean system unless "CSV UTF-8" is chosen.
+ *
+ * @param data the contents of the file.
+ * @returns the text, without a byte order mark.
+ */
+export function decodeCsv(data: ArrayBuffer | Uint8Array): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(data);
+  } catch {
+    // The label covers the whole of code page 949 in the encoding standard.
+    return new TextDecoder("euc-kr").decode(data);
+  }
+}
+
 const csvDelimiters = [",", ";", "\t"];
 
 /**

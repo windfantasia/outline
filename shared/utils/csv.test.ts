@@ -1,4 +1,4 @@
-import { CSVHelper, escapeFormula, parseCsv, toCsv } from "./csv";
+import { CSVHelper, decodeCsv, escapeFormula, parseCsv, toCsv } from "./csv";
 
 describe("CSVHelper", () => {
   describe("sanitizeValue", () => {
@@ -257,5 +257,20 @@ describe("escapeFormula", () => {
     for (const text of ["", "hello", "a=b", "1-2"]) {
       expect(escapeFormula(text)).toBe(text);
     }
+  });
+});
+
+describe("decodeCsv", () => {
+  it("should read UTF-8 without the byte order mark", () => {
+    const bytes = new TextEncoder().encode("\uFEFF이름,금액");
+    expect(decodeCsv(bytes)).toBe("이름,금액");
+  });
+
+  it("should read a file written by Excel on a Korean system", () => {
+    // "이름,한글" in code page 949.
+    const bytes = new Uint8Array([
+      0xc0, 0xcc, 0xb8, 0xa7, 0x2c, 0xc7, 0xd1, 0xb1, 0xdb,
+    ]);
+    expect(decodeCsv(bytes)).toBe("이름,한글");
   });
 });
