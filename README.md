@@ -1,3 +1,12 @@
+> [!IMPORTANT]
+> **This is an unofficial, modified version of [Outline](https://github.com/outline/outline).** It is not affiliated with, endorsed by, or supported by General Outline, Inc. "Outline" and its logo belong to their owner.
+>
+> - **What is different:** documents can be databases with properties, and be shown as a table, board, calendar, timeline, list or gallery.
+> - **License:** the original work and these modifications are under the [Business Source License 1.1](LICENSE), which is not an Open Source license. Among other terms, it does not allow offering this software to third parties as a commercial document service.
+> - **Support:** please do not report problems with this version to the Outline team. For the official product see [getoutline.com](https://www.getoutline.com).
+>
+> 이 저장소는 Outline 의 **비공식 수정본**이며 General Outline, Inc. 와 관계가 없습니다. 원본과 수정한 부분 모두 [BSL 1.1](LICENSE) 을 따릅니다. 이 수정본의 문제는 Outline 팀에 문의하지 마세요.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./public/logos/outline-logo-dark.png" height="29">
