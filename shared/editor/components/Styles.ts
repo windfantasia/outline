@@ -1517,6 +1517,10 @@ h6:not(.placeholder):not([data-heading-prefix])::before {
   line-height: 1;
   box-sizing: border-box;
 
+  &::before {
+    content: "#";
+  }
+
   &:hover {
     opacity: 1;
     color: ${props.theme.text};

@@ -233,10 +233,11 @@ export default class Heading extends Node<HeadingOptions> {
   }
 
   get plugins() {
-    // Anchor button to copy a link to the heading.
+    // Anchor button to copy a link to the heading. The "#" is drawn with CSS, as
+    // text inside the button makes Chrome stop an IME composition after its
+    // first character when the caret is right behind the button.
     const createAnchor = () => {
       const anchor = document.createElement("button");
-      anchor.innerText = "#";
       anchor.type = "button";
       anchor.contentEditable = "false";
       anchor.className = "heading-anchor";
