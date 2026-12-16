@@ -11,6 +11,7 @@ import env from "./env";
 import Metrics from "@server/logging/Metrics";
 import Redis from "@server/storage/redis";
 import Logger from "./logging/Logger";
+import { filterRequestLine } from "./logging/sanitize";
 import { defaultRateLimiter } from "@server/middlewares/rateLimiter";
 import onerror from "./onerror";
 import onupgrade, { rejectUnhandledUpgrades } from "./onupgrade";
@@ -59,7 +60,7 @@ export async function start(id: number, disconnect: () => void) {
 
   // install basic middleware shared by all services
   if (env.DEBUG.includes("http")) {
-    app.use(logger((str) => Logger.info("http", str)));
+    app.use(logger((str) => Logger.info("http", filterRequestLine(str))));
   }
 
   // Cross-origin isolation headers are left off, as attachments, avatars, and
