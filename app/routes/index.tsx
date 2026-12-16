@@ -19,6 +19,7 @@ const Shared = lazy(() => import("~/scenes/Shared"));
 const DatabaseEmbed = lazy(
   () => import("~/scenes/Collection/database/DatabaseEmbed")
 );
+const DocumentEmbed = lazy(() => import("~/scenes/Document/DocumentEmbed"));
 const Login = lazy(() => import("~/scenes/Login"));
 const Logout = lazy(() => import("~/scenes/Logout"));
 const OAuthAuthorize = lazy(() => import("~/scenes/Login/OAuthAuthorize"));
@@ -93,6 +94,14 @@ export default function Routes() {
             render={() => (
               <Authenticated>
                 <DatabaseEmbed />
+              </Authenticated>
+            )}
+          />
+          <Route
+            path="/embed/document/:documentSlug"
+            render={() => (
+              <Authenticated>
+                <DocumentEmbed />
               </Authenticated>
             )}
           />

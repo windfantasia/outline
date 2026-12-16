@@ -466,7 +466,7 @@ function SuggestionsMenu<T extends MenuItem>(props: Props<T>) {
       insertNode({
         name: "embed",
         attrs: {
-          href,
+          href: insertItem.transformInput?.(href) ?? href,
         },
       });
     }
@@ -497,7 +497,7 @@ function SuggestionsMenu<T extends MenuItem>(props: Props<T>) {
       insertNode({
         name: "embed",
         attrs: {
-          href,
+          href: insertItem.transformInput?.(href) ?? href,
         },
       });
     }

@@ -81,3 +81,18 @@ it("leaves the former address of a view as a link", () => {
 
   expect(findNodes(ast?.toJSON(), "embed")).toHaveLength(0);
 });
+
+it("keeps an embedded document when written to markdown and read back", () => {
+  const address = "https://app.outline.dev/doc/notes-4qKaY2jQxk";
+  const embedded = `${address}?embed=1`;
+  const first = parser.parse(`[${embedded}](${embedded})`);
+  const second = parser.parse(serializer.serialize(first));
+  const embeds = findNodes(second?.toJSON(), "embed");
+
+  expect(embeds).toHaveLength(1);
+  expect(embeds[0].attrs?.href).toBe(embedded);
+
+  // A plain link to a document stays a link.
+  const plain = parser.parse(`[${address}](${address})`);
+  expect(findNodes(plain?.toJSON(), "embed")).toHaveLength(0);
+});

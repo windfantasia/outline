@@ -1,5 +1,6 @@
 import type MarkdownIt from "markdown-it";
 import type Token from "markdown-it/lib/token.mjs";
+import { isDocumentEmbedUrl } from "../embeds/documentUrl";
 
 /**
  * The address of a database view, the path of the document of the database,
@@ -11,25 +12,29 @@ import type Token from "markdown-it/lib/token.mjs";
 const databaseViewPattern =
   /^https?:\/\/[^/?#\s]+\/doc\/[A-Za-z0-9-]+\?(?:[^#\s]*&)?view=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:&[^#\s]*)?$/i;
 
+/** Tells whether an address is one of a database view or an embedded document. */
+const isEmbedAddress = (value: string) =>
+  databaseViewPattern.test(value) || isDocumentEmbedUrl(value);
+
 /** Undoes the escaping of underscores the embed is written to markdown with. */
 const normalize = (value: string) => value.trim().replace(/%5F/gi, "_");
 
 /**
  * Tells the address a paragraph links to when the paragraph holds nothing but
- * the address of a database view: either a link whose text is the address
+ * the address of a database view or of an embedded document: either a link whose text is the address
  * itself, which is how an embed is written to markdown, or the bare address.
  *
  * @param inline the inline token of the paragraph.
  * @returns the address, undefined when the paragraph is anything else.
  */
-function databaseViewHref(inline: Token): string | undefined {
+function embedHref(inline: Token): string | undefined {
   const children = (inline.children ?? []).filter(
     (child) => !(child.type === "text" && !child.content)
   );
   // The address written on its own, without the link syntax.
   if (children.length === 1 && children[0].type === "text") {
     const address = normalize(children[0].content);
-    return databaseViewPattern.test(address) ? address : undefined;
+    return isEmbedAddress(address) ? address : undefined;
   }
   if (children.length !== 3) {
     return undefined;
@@ -47,14 +52,12 @@ function databaseViewHref(inline: Token): string | undefined {
   if (normalize(text.content) !== normalize(href)) {
     return undefined;
   }
-  return databaseViewPattern.test(normalize(href))
-    ? normalize(href)
-    : undefined;
+  return isEmbedAddress(normalize(href)) ? normalize(href) : undefined;
 }
 
 /**
- * Reads a paragraph that only holds the address of a database view as an
- * embed of that view, so that an embed survives being written to markdown and
+ * Reads a paragraph that only holds the address of a database view or of an
+ * embedded document as an embed, so that an embed survives being written to markdown and
  * read back, and can be inserted by writing markdown.
  *
  * @param md the markdown parser to add the rule to.
@@ -74,7 +77,7 @@ export default function databaseViewsRule(md: MarkdownIt) {
         continue;
       }
 
-      const href = databaseViewHref(tokens[i]);
+      const href = embedHref(tokens[i]);
       if (!href) {
         continue;
       }

@@ -1,5 +1,4 @@
-import { BrowserIcon } from "outline-icons";
-import { DatabaseIcon } from "outline-icons";
+import { BrowserIcon, DatabaseIcon, DocumentIcon } from "outline-icons";
 import * as React from "react";
 import styled from "styled-components";
 import type { Primitive } from "utility-types";
@@ -11,6 +10,7 @@ import Image from "../components/Img";
 import Berrycast from "./Berrycast";
 import DatabaseView from "./DatabaseView";
 import Diagrams from "./Diagrams";
+import DocumentView from "./DocumentView";
 import Dropbox from "./Dropbox";
 import Gist from "./Gist";
 import GitLabSnippet from "./GitLabSnippet";
@@ -22,6 +22,7 @@ import Spotify from "./Spotify";
 import Trello from "./Trello";
 import Vimeo from "./Vimeo";
 import YouTube from "./YouTube";
+import { toDocumentEmbedUrl } from "./documentUrl";
 import PlantUmlDiagrams from "./PlantUml";
 
 export type EmbedProps = {
@@ -81,6 +82,8 @@ export class EmbedDescriptor {
    * used instead.
    */
   transformMatch?: (matches: RegExpMatchArray) => string;
+  /** Changes the address that was entered into the one to store in the embed. */
+  transformInput?: (href: string) => string;
   /** The node attributes */
   attrs?: Record<string, Primitive>;
   /** Whether the embed should be visible in menus, always true */
@@ -111,6 +114,7 @@ export class EmbedDescriptor {
     this.matchOnInput = options.matchOnInput ?? true;
     this.regexMatch = options.regexMatch;
     this.transformMatch = options.transformMatch;
+    this.transformInput = options.transformInput;
     this.attrs = options.attrs;
     this.visible = options.visible;
     this.component = options.component;
@@ -245,6 +249,21 @@ const embeds: EmbedDescriptor[] = [
     ],
     icon: <DatabaseIcon />,
     component: DatabaseView,
+    hideToolbar: true,
+  }),
+  /* After the database view, whose address is one of a document as well */
+  new EmbedDescriptor({
+    id: "document",
+    title: "Document",
+    keywords: "document page",
+    placeholder: "Paste a document link",
+    matchOnInput: false,
+    // The block menu has a translated item for it.
+    visible: false,
+    regexMatch: [/^\s*https?:\/\/[^/?#]+\/doc\/[A-Za-z0-9-]+(?:[?#].*)?\s*$/i],
+    transformInput: toDocumentEmbedUrl,
+    icon: <DocumentIcon />,
+    component: DocumentView,
     hideToolbar: true,
   }),
   new EmbedDescriptor({

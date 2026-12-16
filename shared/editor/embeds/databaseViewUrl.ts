@@ -67,6 +67,33 @@ export function isEmbedReadyMessage(data: unknown): boolean {
 }
 
 /**
+ * Reads the height that the page in a frame reports.
+ *
+ * @param data the data of a message event.
+ * @param min the least height to return.
+ * @param max the greatest height to return.
+ * @returns the height clamped to the allowed range, or undefined when the
+ * data is not a height message.
+ */
+export function readEmbedHeight(
+  data: unknown,
+  min: number,
+  max: number
+): number | undefined {
+  if (
+    messageType(data) !== embedHeightMessage ||
+    typeof data !== "object" ||
+    data === null ||
+    !("height" in data) ||
+    typeof data.height !== "number" ||
+    !Number.isFinite(data.height)
+  ) {
+    return undefined;
+  }
+  return Math.min(max, Math.max(min, Math.round(data.height)));
+}
+
+/**
  * Reads whether the embed may change from a message of the document.
  *
  * @param data the data of a message event.

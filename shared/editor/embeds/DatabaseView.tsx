@@ -1,12 +1,13 @@
 import * as React from "react";
 import type { EmbedProps } from ".";
+import FallbackLink from "./FallbackLink";
 import {
   changeEmbedView,
   embedEditableMessage,
-  embedHeightMessage,
   embedPath,
   isEmbedReadyMessage,
   parseDatabaseViewUrl,
+  readEmbedHeight,
   readEmbedViewChange,
 } from "./databaseViewUrl";
 
@@ -35,28 +36,6 @@ const maxHeight = 1200;
 // whole window to a document when the user clicks a row.
 const sandbox =
   "allow-same-origin allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-downloads allow-storage-access-by-user-activation allow-top-navigation-by-user-activation";
-
-/**
- * Reads the height that the page in the frame reports.
- *
- * @param data the data of a message event.
- * @returns the height clamped to the allowed range, or undefined when the
- * data is not a height message.
- */
-function readHeight(data: unknown): number | undefined {
-  if (typeof data !== "object" || data === null) {
-    return undefined;
-  }
-  const { type, height } = data as { type?: unknown; height?: unknown };
-  if (
-    type !== embedHeightMessage ||
-    typeof height !== "number" ||
-    !Number.isFinite(height)
-  ) {
-    return undefined;
-  }
-  return Math.min(maxHeight, Math.max(minHeight, Math.round(height)));
-}
 
 /**
  * Shows a database view of this site inside a document, in a frame that loads
@@ -99,7 +78,7 @@ function DatabaseView(props: Props) {
       ) {
         return;
       }
-      const next = readHeight(event.data);
+      const next = readEmbedHeight(event.data, minHeight, maxHeight);
       if (next !== undefined) {
         setHeight(next);
         return;
@@ -175,25 +154,6 @@ function DatabaseView(props: Props) {
         }}
       />
     </div>
-  );
-}
-
-/** A plain link for an address that is not a database view of this site. */
-function FallbackLink({ href }: { href: string }) {
-  let safe = false;
-  try {
-    const { protocol } = new URL(href);
-    safe = protocol === "http:" || protocol === "https:";
-  } catch {
-    safe = false;
-  }
-
-  return safe ? (
-    <a href={href} target="_blank" rel="noopener noreferrer">
-      {href}
-    </a>
-  ) : (
-    <span>{href}</span>
   );
 }
 

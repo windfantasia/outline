@@ -113,6 +113,35 @@ function useTemplateMenuItem(isActive: boolean): MenuItem | undefined {
 }
 
 /**
+ * Hook that returns the menu item that asks for the link of a document and
+ * shows the body of that document in this one.
+ *
+ * @param embeds the embeds that are available in the editor.
+ */
+function useDocumentEmbedMenuItems(embeds: EmbedDescriptor[]): MenuItem[] {
+  const { t } = useTranslation();
+
+  return useMemo(() => {
+    const embed = embeds.find((item) => item.id === "document");
+    if (!embed || embed.disabled) {
+      return [];
+    }
+    return [
+      new EmbedDescriptor(
+        Object.assign({}, embed, {
+          name: "embed",
+          title: t("Embed document"),
+          keywords:
+            "document page embed link 문서 내장 임베드 삽입 페이지 링크",
+          placeholder: t("Paste the link of a document"),
+          visible: true,
+        })
+      ) as unknown as MenuItem,
+    ];
+  }, [embeds, t]);
+}
+
+/**
  * Hook that returns menu items that show a view of a database in the document.
  * One asks for the link of a view and embeds it, as the database view embed
  * does. The others, one per layout such as a calendar, create a database of
@@ -238,15 +267,21 @@ function BlockMenu(props: Props) {
 
   const databaseViewItems = useDatabaseViewMenuItems(props.embeds);
 
+  const documentEmbedItems = useDocumentEmbedMenuItems(props.embeds);
+
   const items = useMemo(() => {
-    const baseItems = [...getMenuItems(t, elementRef), ...databaseViewItems];
+    const baseItems = [
+      ...getMenuItems(t, elementRef),
+      ...documentEmbedItems,
+      ...databaseViewItems,
+    ];
 
     if (!templateMenuItem) {
       return baseItems;
     }
 
     return [...baseItems, { name: "separator" } as MenuItem, templateMenuItem];
-  }, [t, elementRef, templateMenuItem, databaseViewItems]);
+  }, [t, elementRef, templateMenuItem, documentEmbedItems, databaseViewItems]);
 
   const renderMenuItem = useCallback<SuggestionsMenuProps["renderMenuItem"]>(
     (item, _index, options) => (
