@@ -11,7 +11,7 @@ import {
   startOfYear,
 } from "date-fns";
 import type { DatabaseDateValue } from "@shared/types";
-import { daysOf, shiftDays, toDay } from "./calendarDates";
+import { daysOf, shiftDays, toDay, weekStartsOn } from "./calendarDates";
 
 /** How far the timeline is zoomed in, named after the period in sight. */
 export type Zoom = "hours" | "week" | "biweek" | "month" | "quarter" | "year";
@@ -185,7 +185,7 @@ export function segments(
   }
   const startOf = {
     day: (date: Date) => date,
-    week: (date: Date) => startOfWeek(date, { weekStartsOn: 1 }),
+    week: (date: Date) => startOfWeek(date, { weekStartsOn }),
     month: startOfMonth,
     year: startOfYear,
   }[unit];

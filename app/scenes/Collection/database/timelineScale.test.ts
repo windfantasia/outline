@@ -95,8 +95,8 @@ describe("timelineScale", () => {
       { day: "2027-01-01", x: 17 * 40, width: 10 * 40 },
     ]);
     const weeks = segments("2026-12-01", "2026-12-31", "week", "week");
-    expect(weeks[0]).toEqual({ day: "2026-12-01", x: 0, width: 6 * 140 });
-    expect(weeks[1]).toEqual({ day: "2026-12-07", x: 840, width: 980 });
+    expect(weeks[0]).toEqual({ day: "2026-12-01", x: 0, width: 5 * 140 });
+    expect(weeks[1]).toEqual({ day: "2026-12-06", x: 700, width: 980 });
     const total = weeks.reduce((sum, week) => sum + week.width, 0);
     expect(total).toBe(31 * 140);
   });

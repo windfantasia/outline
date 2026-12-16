@@ -12,8 +12,8 @@ import type { DatabaseDateValue } from "@shared/types";
 
 const dayFormat = "yyyy-MM-dd";
 
-/** Weeks of the calendar start on Monday. */
-const weekStartsOn = 1;
+/** Weeks of the calendar and the timeline start on Sunday. */
+export const weekStartsOn = 0;
 
 /**
  * Formats a date as a day in local time.
@@ -93,7 +93,7 @@ export const daysBetween = (from: string, to: string) =>
  * Returns the seven days of the week a date is in.
  *
  * @param date any date in the week.
- * @returns the days formatted as YYYY-MM-DD, starting on Monday.
+ * @returns the days formatted as YYYY-MM-DD, starting on Sunday.
  */
 export function weekGrid(date: Date): string[] {
   const first = startOfWeek(date, { weekStartsOn });

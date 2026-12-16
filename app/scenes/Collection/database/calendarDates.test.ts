@@ -8,17 +8,17 @@ import {
 } from "./calendarDates";
 
 describe("calendarDates", () => {
-  it("lays a month out as whole weeks starting on Monday", () => {
+  it("lays a month out as whole weeks starting on Sunday", () => {
     const grid = monthGrid(new Date(2026, 11, 14));
-    expect(grid[0]).toBe("2026-11-30");
-    expect(grid[grid.length - 1]).toBe("2027-01-03");
+    expect(grid[0]).toBe("2026-11-29");
+    expect(grid[grid.length - 1]).toBe("2027-01-02");
     expect(grid).toHaveLength(35);
   });
 
   it("covers six weeks when a month needs them", () => {
     const grid = monthGrid(new Date(2026, 7, 1));
-    expect(grid[0]).toBe("2026-07-27");
-    expect(grid[grid.length - 1]).toBe("2026-09-06");
+    expect(grid[0]).toBe("2026-07-26");
+    expect(grid[grid.length - 1]).toBe("2026-09-05");
     expect(grid).toHaveLength(42);
   });
 
@@ -60,10 +60,10 @@ describe("calendarDates", () => {
 });
 
 describe("calendarDates resizing", () => {
-  it("lays a week out starting on Monday", () => {
+  it("lays a week out starting on Sunday", () => {
     const week = weekGrid(new Date(2026, 11, 17));
-    expect(week[0]).toBe("2026-12-14");
-    expect(week[6]).toBe("2026-12-20");
+    expect(week[0]).toBe("2026-12-13");
+    expect(week[6]).toBe("2026-12-19");
     expect(week).toHaveLength(7);
   });
 
