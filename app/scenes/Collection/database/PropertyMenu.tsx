@@ -51,13 +51,13 @@ type Props = {
   open: boolean;
   /** Called when the menu asks to be opened or closed. */
   onOpenChange: (open: boolean) => void;
-  /** Called to sort the rows by the property alone. */
-  onSort: (direction: DatabaseSort["direction"]) => void;
-  /** Called to add an empty condition on the property to the filters. */
-  onFilter: () => void;
-  /** Called to hide the property in the view. */
-  onHide: () => void;
-  /** The element that opens the menu, the header of the column. */
+  /** Called to sort the rows by the property alone, not offered when unset. */
+  onSort?: (direction: DatabaseSort["direction"]) => void;
+  /** Called to add an empty condition on the property, not offered when unset. */
+  onFilter?: () => void;
+  /** Called to hide the property in the view, not offered when unset. */
+  onHide?: () => void;
+  /** The element that opens the menu, such as the header of the column. */
   children: ReactNode;
 };
 
@@ -174,7 +174,7 @@ export function PropertyMenu({
               }}
             />
             {item(t("Edit property"), <EditIcon size={20} />, handleEdit)}
-            {!unsortableTypes.has(property.type) && (
+            {onSort && !unsortableTypes.has(property.type) && (
               <>
                 {item(
                   t("Sort ascending"),
@@ -194,17 +194,19 @@ export function PropertyMenu({
                 )}
               </>
             )}
-            {property.type !== DatabasePropertyType.Rollup &&
+            {onFilter &&
+              property.type !== DatabasePropertyType.Rollup &&
               property.type !== DatabasePropertyType.Formula &&
               property.type !== DatabasePropertyType.Button &&
               item(t("Filter"), <SearchIcon size={20} />, () => {
                 onFilter();
                 close();
               })}
-            {item(t("Hide in view"), <HiddenIcon size={20} />, () => {
-              onHide();
-              close();
-            })}
+            {onHide &&
+              item(t("Hide in view"), <HiddenIcon size={20} />, () => {
+                onHide();
+                close();
+              })}
             <MenuSeparator />
             {item(
               t("Delete property"),

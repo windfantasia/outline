@@ -30,6 +30,8 @@ type Props = {
   children: ReactNode;
   /** Called with the id of the property once it is created. */
   onCreated?: (id: string) => void;
+  /** The side of the element the menu lines up with, its end when unset. */
+  align?: "start" | "end";
 };
 
 /**
@@ -42,6 +44,7 @@ export function AddPropertyMenu({
   properties,
   children,
   onCreated,
+  align = "end",
 }: Props) {
   const { t } = useTranslation();
   const { database, dialogs } = useStores();
@@ -93,7 +96,7 @@ export function AddPropertyMenu({
     <MenuProvider variant="dropdown">
       <Menu>
         <MenuTrigger>{children}</MenuTrigger>
-        <MenuContent align="end" aria-label={t("Property")}>
+        <MenuContent align={align} aria-label={t("Property")}>
           {types.map((item) => (
             <MenuButton
               key={item.type}

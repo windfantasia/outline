@@ -1,5 +1,5 @@
 import { observer } from "mobx-react";
-import { CollapsedIcon } from "outline-icons";
+import { CollapsedIcon, PlusIcon } from "outline-icons";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -12,6 +12,8 @@ import NudeButton from "~/components/NudeButton";
 import usePersistedState from "~/hooks/usePersistedState";
 import usePolicy from "~/hooks/usePolicy";
 import useStores from "~/hooks/useStores";
+import { AddPropertyMenu } from "~/scenes/Collection/database/AddPropertyMenu";
+import { PropertyMenu } from "~/scenes/Collection/database/PropertyMenu";
 import PropertyValue from "~/scenes/Collection/database/PropertyValue";
 
 type Props = {
@@ -22,19 +24,22 @@ type Props = {
 /**
  * Lists the database properties of the database a document is a row of,
  * with the values this document holds. Renders nothing when the document is
- * not a row or the database defines no properties. Properties without a value are left out until they
- * are asked for, and the list as a whole can be collapsed, which is
- * remembered per database.
+ * not a row, or the database defines no properties and the user cannot add
+ * them. Properties without a value are left out until they are asked for, and
+ * the list as a whole can be collapsed, which is remembered per database.
+ * Those who can edit the database add and change its properties here too,
+ * which applies to all of its rows.
  */
 const DocumentProperties = observer(function DocumentProperties_({
   document,
 }: Props) {
-  const { database, users } = useStores();
+  const { database, documents, users } = useStores();
   const can = usePolicy(document);
   const { id, parentDocumentId, isDeleted } = document;
   const databaseId = database.databaseIdFor(id);
   const properties = databaseId ? database.propertiesFor(databaseId) : [];
   const hasProperties = properties.length > 0;
+  const canEditDatabase = usePolicy(databaseId).update;
   const { t } = useTranslation();
   const [collapsed, setCollapsed] = usePersistedState<boolean>(
     `document-properties-collapsed:${databaseId ?? ""}`,
@@ -42,6 +47,7 @@ const DocumentProperties = observer(function DocumentProperties_({
   );
   const [showEmptyOf, setShowEmptyOf] = useState<string>();
   const showEmpty = showEmptyOf === id;
+  const [openMenuId, setOpenMenuId] = useState<string>();
 
   useEffect(() => {
     // A row always has a parent, the database or another row.
@@ -55,8 +61,10 @@ const DocumentProperties = observer(function DocumentProperties_({
     if (databaseId) {
       // Failing to load properties must not get in the way of the document.
       void database.fetchSchema(databaseId).catch(() => undefined);
+      // Brings the policy, that tells whether properties can be added.
+      void documents.fetch(databaseId).catch(() => undefined);
     }
-  }, [database, databaseId]);
+  }, [database, documents, databaseId]);
 
   useEffect(() => {
     if (hasProperties) {
@@ -65,9 +73,26 @@ const DocumentProperties = observer(function DocumentProperties_({
     }
   }, [database, users, id, hasProperties]);
 
-  if (!hasProperties) {
+  if (!databaseId || (!hasProperties && !canEditDatabase)) {
     return null;
   }
+
+  const handleCreated = (propertyId: string) => {
+    // The new property has no value yet, so it would be left out.
+    setShowEmptyOf(id);
+    const type = database
+      .propertiesFor(databaseId)
+      .find((property) => property.id === propertyId)?.type;
+    // It is named after its type, so the menu opens to name it. The others
+    // are set up in a dialog of their own.
+    if (
+      type !== DatabasePropertyType.Formula &&
+      type !== DatabasePropertyType.Relation &&
+      type !== DatabasePropertyType.Rollup
+    ) {
+      setOpenMenuId(propertyId);
+    }
+  };
 
   const isEmpty = (property: (typeof properties)[number]) => {
     switch (property.type) {
@@ -112,7 +137,19 @@ const DocumentProperties = observer(function DocumentProperties_({
         ? null
         : shown.map((property) => (
             <Row key={property.id}>
-              <Name>{property.name}</Name>
+              {canEditDatabase ? (
+                <PropertyMenu
+                  property={property}
+                  open={openMenuId === property.id}
+                  onOpenChange={(open) =>
+                    setOpenMenuId(open ? property.id : undefined)
+                  }
+                >
+                  <NameButton type="button">{property.name}</NameButton>
+                </PropertyMenu>
+              ) : (
+                <Name>{property.name}</Name>
+              )}
               <Value>
                 <PropertyValue
                   property={property}
@@ -145,6 +182,19 @@ const DocumentProperties = observer(function DocumentProperties_({
             ? t("Hide {{ count }} empty properties", { count: emptyCount })
             : t("{{ count }} more properties", { count: emptyCount })}
         </More>
+      ) : null}
+      {!collapsed && canEditDatabase ? (
+        <AddPropertyMenu
+          databaseId={databaseId}
+          properties={properties}
+          onCreated={handleCreated}
+          align="start"
+        >
+          <Add type="button">
+            <PlusIcon size={18} />
+            {t("Add property")}
+          </Add>
+        </AddPropertyMenu>
       ) : null}
     </List>
   );
@@ -216,6 +266,30 @@ const Name = styled.div`
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+`;
+
+const NameButton = styled(Name).attrs({ as: "button" })<{ type?: "button" }>`
+  margin: 0 8px 0 -6px;
+  padding: 4px 6px;
+  flex-basis: 158px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  font-family: inherit;
+  text-align: start;
+  cursor: var(--pointer);
+
+  &:hover,
+  &[data-state="open"] {
+    background: ${s("backgroundSecondary")};
+  }
+`;
+
+const Add = styled(More)`
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: -3px;
 `;
 
 const Value = styled.div`
