@@ -56,7 +56,7 @@ export default ({ unsubscribeUrl, unsubscribeText, children }: Props) => {
       <TBody>
         <TR>
           <TD style={footerStyle}>
-            <Link href={env.URL}>{env.APP_NAME}</Link>
+            <Link href={env.URL}>{env.APP_NAME}</Link>{" "}
             <a href={UrlHelper.twitter} style={externalLinkStyle}>
               Twitter
             </a>

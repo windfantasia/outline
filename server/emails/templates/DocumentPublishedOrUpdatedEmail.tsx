@@ -1,10 +1,10 @@
 import * as React from "react";
+import { emailWidthFor, toEmailHTML } from "@server/emails/emailHTML";
 import { NotificationEventType, TeamPreference } from "@shared/types";
 import { Day } from "@shared/utils/time";
 import type { Collection } from "@server/models";
 import { Document, Revision, User } from "@server/models";
 import { DocumentHelper } from "@server/models/helpers/DocumentHelper";
-import HTMLHelper from "@server/models/helpers/HTMLHelper";
 import NotificationHelper from "@server/models/helpers/NotificationHelper";
 import NotificationSettingsHelper from "@server/models/helpers/NotificationSettingsHelper";
 import { diffSnippet, leadingSnippet } from "@server/emails/snippets";
@@ -106,13 +106,13 @@ export default class DocumentPublishedOrUpdatedEmail extends BaseEmail<
           const before = await revision.before();
           const content = await diffSnippet(before, revision, {
             includeTitle: false,
-            centered: false,
+            includeStyles: false,
             signedUrls: 4 * Day.seconds,
             baseUrl: props.teamUrl,
           });
 
-          // inline all css so that it works in as many email providers as possible.
-          return content ? await HTMLHelper.inlineCSS(content) : undefined;
+          // convert so that it works in as many email clients as possible.
+          return content ? await toEmailHTML(content) : undefined;
         },
         30,
         10000
@@ -224,6 +224,7 @@ ${this.t("Open Document")}: ${teamUrl}${document.url}
 
     return (
       <EmailTemplate
+        width={emailWidthFor(body)}
         previewText={this.preview(props)}
         goToAction={{ url: documentLink, name: this.t("View Document") }}
       >
@@ -280,7 +281,7 @@ ${this.t("Open Document")}: ${teamUrl}${document.url}
             )}
           >
             {this.t("Unsubscribe from this doc")}
-          </Link>
+          </Link>{" "}
           {collection && (
             <Link
               href={SubscriptionHelper.collectionUnsubscribeUrl(

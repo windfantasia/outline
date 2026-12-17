@@ -351,7 +351,7 @@ function clipDiff(doc: JSDOM["window"]["document"]) {
               br.innerHTML = "…";
               br.className = "diff-context-break";
               tr.appendChild(br);
-              childNode.parentElement?.insertBefore(tr, childNode);
+              row.parentElement?.insertBefore(tr, row);
             }
             previousRowRemoved = false;
             previousRowDiffClipped = true;

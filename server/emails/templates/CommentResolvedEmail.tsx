@@ -1,4 +1,5 @@
 import * as React from "react";
+import { emailWidthFor } from "@server/emails/emailHTML";
 import { NotificationEventType } from "@shared/types";
 import type { Collection } from "@server/models";
 import { Comment, Document } from "@server/models";
@@ -140,6 +141,7 @@ export default class CommentResolvedEmail extends BaseEmail<
 
     return (
       <EmailTemplate
+        width={emailWidthFor(body)}
         previewText={this.preview(props)}
         goToAction={{ url: threadLink, name: this.t("View Thread") }}
       >

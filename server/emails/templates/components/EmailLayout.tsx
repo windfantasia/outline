@@ -1,5 +1,6 @@
 import * as React from "react";
 import theme from "@shared/styles/theme";
+import { emailWidth } from "@server/emails/emailHTML";
 import { DirectionContext } from "./Direction";
 import { Table, TBody, TR, TD } from "./Table";
 
@@ -8,8 +9,16 @@ const EmailLayout: React.FC<
     bgcolor?: string;
     previewText: string;
     goToAction?: { url: string; name: string };
+    /** The width of the content in pixels. */
+    width?: number;
   }>
-> = ({ previewText, bgcolor = "#FFFFFF", goToAction, children }) => {
+> = ({
+  previewText,
+  bgcolor = "#FFFFFF",
+  goToAction,
+  width = emailWidth,
+  children,
+}) => {
   const dir = React.useContext(DirectionContext);
   let markup;
   if (goToAction) {
@@ -59,7 +68,7 @@ const EmailLayout: React.FC<
             >
               {previewText}
             </span>
-            <Table width="550">
+            <Table width={width}>
               <TBody>
                 <TR>
                   <TD align={dir === "rtl" ? "right" : "left"}>{children}</TD>

@@ -17,7 +17,7 @@ import Logger from "@server/logging/Logger";
 import Metrics from "@server/logging/Metrics";
 import type { Team } from "@server/models";
 import Notification from "@server/models/Notification";
-import HTMLHelper from "@server/models/helpers/HTMLHelper";
+import { toEmailHTML } from "@server/emails/emailHTML";
 import { ProsemirrorHelper } from "@server/models/helpers/ProsemirrorHelper";
 import { TextHelper } from "@server/models/helpers/TextHelper";
 import { taskQueue } from "@server/queues";
@@ -369,7 +369,7 @@ export default abstract class BaseEmail<
     );
 
     let content = await ProsemirrorHelper.toHTML(processedNode, {
-      centered: false,
+      includeStyles: false,
       baseUrl: team.url,
     });
 
@@ -380,8 +380,8 @@ export default abstract class BaseEmail<
     );
 
     if (content) {
-      // inline all css so that it works in as many email providers as possible.
-      return await HTMLHelper.inlineCSS(content);
+      // convert so that it works in as many email clients as possible.
+      return await toEmailHTML(content);
     }
 
     return;

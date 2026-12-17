@@ -1,5 +1,6 @@
 import { differenceBy } from "es-toolkit/compat";
 import * as React from "react";
+import { emailWidthFor } from "@server/emails/emailHTML";
 import { MentionType, NotificationEventType } from "@shared/types";
 import { Document, Revision, Group } from "@server/models";
 import { DocumentHelper } from "@server/models/helpers/DocumentHelper";
@@ -157,6 +158,7 @@ ${this.t("Open Document")}: ${teamUrl}${document.url}
 
     return (
       <EmailTemplate
+        width={emailWidthFor(body)}
         previewText={this.preview(props)}
         goToAction={{ url: documentLink, name: this.t("View Document") }}
       >

@@ -149,6 +149,10 @@ export class Mailer {
               <o:PixelsPerInch>96</o:PixelsPerInch>
             </o:OfficeDocumentSettings>
           </xml>
+          <style type="text/css">
+            body, table, td, th, p, div, span, a, li, h1, h2, h3, h4, h5, h6 { font-family: ${lang?.startsWith("ko") ? "'Malgun Gothic', " : ""}'Segoe UI', sans-serif; }
+            .email-button { padding: 0 !important; border: 8px solid #000000 !important; }
+          </style>
         <![endif]-->
       </head>
       <body bgcolor="${bgColor}" width="100%" style="-webkit-font-smoothing: antialiased; width:100% !important; background:${bgColor};-webkit-text-size-adjust:none; margin:0; padding:0; min-width:100%; direction: ${dir};">

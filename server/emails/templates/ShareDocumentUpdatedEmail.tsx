@@ -1,9 +1,9 @@
 import * as React from "react";
+import { emailWidthFor, toEmailHTML } from "@server/emails/emailHTML";
 import { TeamPreference } from "@shared/types";
 import { Day } from "@shared/utils/time";
 import { Revision, Share, ShareSubscription } from "@server/models";
 import { diffSnippet } from "@server/emails/snippets";
-import HTMLHelper from "@server/models/helpers/HTMLHelper";
 import ShareSubscriptionHelper from "@server/models/helpers/ShareSubscriptionHelper";
 import { CacheHelper } from "@server/utils/CacheHelper";
 import type { EmailProps } from "./BaseEmail";
@@ -79,13 +79,13 @@ export default class ShareDocumentUpdatedEmail extends BaseEmail<
             const before = await revision.before();
             const content = await diffSnippet(before, revision, {
               includeTitle: false,
-              centered: false,
+              includeStyles: false,
               signedUrls: 4 * Day.seconds,
               baseUrl: props.shareUrl,
             });
 
-            // inline all css so that it works in as many email providers as possible.
-            return content ? await HTMLHelper.inlineCSS(content) : undefined;
+            // convert so that it works in as many email clients as possible.
+            return content ? await toEmailHTML(content) : undefined;
           }
           return;
         },
@@ -127,6 +127,7 @@ ${this.t("View Document")}: ${shareUrl}
 
     return (
       <EmailTemplate
+        width={emailWidthFor(body)}
         previewText={this.preview({ documentTitle } as Props)}
         goToAction={{ url: documentLink, name: this.t("View Document") }}
       >
