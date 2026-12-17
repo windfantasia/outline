@@ -505,3 +505,97 @@ function measureSpan(
 
   return sizes.every((size) => size > 0) ? sizes : undefined;
 }
+
+/** The narrowest a column can be made, in pixels. */
+export const minColumnWidth = 25;
+
+/** The rendered sizes of a column, in pixels. */
+export interface ColumnSize {
+  /** The width the column has now. */
+  current: number;
+  /** The width at which no content wraps. */
+  natural: number;
+  /** The width below which the content does not fit. */
+  minimum: number;
+  /** Whether the column has a width of its own, others take what is left. */
+  fixed: boolean;
+}
+
+/**
+ * Calculates column widths that fit the content of the selected columns,
+ * without making the table wider than the space available to it. When there is
+ * not enough room, a selected column can claim an even share of the table from
+ * columns that are wider than that.
+ *
+ * @param columns the sizes of all columns of the table.
+ * @param selected the indices of the columns to fit.
+ * @param available the width available to the table.
+ * @returns the new widths by column index, columns to leave as is are missing.
+ */
+export function fitColumnWidths(
+  columns: ColumnSize[],
+  selected: number[],
+  available: number
+): Map<number, number> {
+  const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
+  const evenShare = available / columns.length;
+
+  // A column without a width can give up the room its content does not need.
+  const others = columns
+    .map((column, index) => ({
+      ...column,
+      index,
+      width: column.fixed
+        ? column.current
+        : Math.max(Math.min(column.current, column.natural), column.minimum),
+    }))
+    .filter(({ index }) => !selected.includes(index));
+  const unused = available - sum(others.map(({ width }) => width));
+  const room = Math.max(unused, evenShare * selected.length);
+
+  // Limit the widest columns first, so that narrow ones keep their content on
+  // a single line for as long as possible.
+  const widthsAt = (limit: number) =>
+    selected.map((index) =>
+      Math.max(Math.min(columns[index].natural, limit), columns[index].minimum)
+    );
+  let limit = Math.max(...selected.map((index) => columns[index].natural));
+  if (sum(widthsAt(limit)) > room) {
+    let low = 0;
+    for (let i = 0; i < 30; i++) {
+      const middle = (low + limit) / 2;
+      if (sum(widthsAt(middle)) > room) {
+        limit = middle;
+      } else {
+        low = middle;
+      }
+    }
+    limit = low;
+  }
+
+  const fitted = widthsAt(limit).map((width) => Math.floor(width + 0.01));
+  const result = new Map(selected.map((index, i) => [index, fitted[i]]));
+
+  // Take what is missing from the columns wider than an even share, and only
+  // then from all of them.
+  let missing = sum(fitted) - unused;
+  for (const share of [evenShare, 0]) {
+    const spare = others.map(({ width, minimum }) =>
+      Math.max(0, width - Math.max(minimum, share))
+    );
+    const total = sum(spare);
+    if (missing < 0.5 || total <= 0) {
+      continue;
+    }
+    const ratio = Math.min(1, missing / total);
+    others.forEach((column, i) => {
+      column.width -= spare[i] * ratio;
+      if (column.fixed && spare[i] > 0) {
+        result.set(column.index, Math.floor(column.width));
+      }
+    });
+    missing -= total * ratio;
+  }
+
+  return result;
+}

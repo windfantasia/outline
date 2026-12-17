@@ -1,5 +1,6 @@
 import {
   TrashIcon,
+  AlignFullWidthIcon,
   AlignLeftIcon,
   AlignRightIcon,
   AlignCenterIcon,
@@ -262,6 +263,11 @@ export default function tableColMenuItems(ctx: SelectionContext): MenuItem[] {
       label: t("Split cell"),
       icon: <TableSplitCellsIcon />,
       visible: isMergedCellSelection(state),
+    },
+    {
+      name: "fitColumns",
+      label: t("Fit width to content"),
+      icon: <AlignFullWidthIcon />,
     },
     {
       name: "distributeColumns",

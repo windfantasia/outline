@@ -26,6 +26,7 @@ import { isCurrency, parseCurrency } from "../../utils/currency";
 import { parseDate } from "../../utils/date";
 import { isIPv4Address, parseIPv4 } from "../../utils/ip";
 import { chainTransactions } from "../lib/chainTransactions";
+import { fitColumnWidths } from "../lib/table";
 import {
   getFilteredTableRows,
   openTableFilterMenu,
@@ -43,6 +44,7 @@ import {
   isTableSelected,
   getWidthFromDom,
   getWidthFromNodes,
+  measureColumns,
   getRowIndex,
   getColumnIndex,
   tableHasRowspan,
@@ -52,7 +54,7 @@ import { collapseSelection } from "./collapseSelection";
 import { RowSelection } from "../selection/RowSelection";
 import { ColumnSelection } from "../selection/ColumnSelection";
 import type { Attrs } from "prosemirror-model";
-import { find, isUndefined } from "es-toolkit/compat";
+import { find, isEqual, isUndefined } from "es-toolkit/compat";
 
 /**
  * Restores column selection after a table operation that may have changed cell
@@ -342,6 +344,58 @@ export function distributeColumns(): Command {
     }
 
     dispatch(tr);
+    return true;
+  };
+}
+
+/**
+ * A command that fits the width of the selected columns to their content, as far
+ * as that is possible without the table having to scroll sideways.
+ *
+ * @returns The command
+ */
+export function fitColumns(): Command {
+  return (state, dispatch, view) => {
+    if (!isInTable(state) || !dispatch || !view) {
+      return false;
+    }
+
+    const rect = selectedRect(state);
+    const sizes = measureColumns(view, rect);
+    if (!sizes) {
+      return false;
+    }
+
+    const widths = fitColumnWidths(
+      sizes.columns,
+      getAllSelectedColumns(state),
+      sizes.available
+    );
+    const { map, table, tableStart } = rect;
+    const { tr } = state;
+
+    new Set(map.map).forEach((pos) => {
+      const cell = table.nodeAt(pos);
+      if (!cell) {
+        return;
+      }
+
+      const { left, right } = map.findCell(pos);
+      const colwidth: number[] = Array.from(
+        { length: right - left },
+        (_, i) => widths.get(left + i) ?? cell.attrs.colwidth?.[i] ?? 0
+      );
+      if (!isEqual(colwidth, cell.attrs.colwidth) && colwidth.some(Boolean)) {
+        tr.setNodeMarkup(tableStart + pos, undefined, {
+          ...cell.attrs,
+          colwidth,
+        });
+      }
+    });
+
+    if (tr.docChanged) {
+      dispatch(tr);
+    }
     return true;
   };
 }

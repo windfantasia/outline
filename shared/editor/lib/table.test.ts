@@ -4,6 +4,7 @@ import { TableMap } from "prosemirror-tables";
 import { doc, table, td, tr } from "@shared/test/editor";
 import {
   cellWidget,
+  fitColumnWidths,
   getCellAttrs,
   getCellSpan,
   getCellsStartingInColumn,
@@ -356,5 +357,69 @@ describe("cellWidget", () => {
     expect(widget.from).toBe(2);
     expect(widget.spec.side).toBe(-1);
     expect(widget.spec.key).toBe("grip");
+  });
+});
+
+describe("fitColumnWidths", () => {
+  const column = (current: number, natural: number, fixed = true) => ({
+    current,
+    natural,
+    minimum: 25,
+    fixed,
+  });
+
+  it("should use the width of the content when there is room", () => {
+    const widths = fitColumnWidths(
+      [column(100, 80), column(300, 180), column(400, 90, false)],
+      [1],
+      800
+    );
+    expect([...widths]).toEqual([[1, 180]]);
+  });
+
+  it("should limit the width to the room left by other columns", () => {
+    const widths = fitColumnWidths(
+      [column(100, 80), column(300, 2000), column(400, 90, false)],
+      [1],
+      800
+    );
+    expect([...widths]).toEqual([[1, 610]]);
+  });
+
+  it("should limit the widest of multiple columns first", () => {
+    const widths = fitColumnWidths(
+      [column(100, 80), column(300, 2000), column(400, 1500)],
+      [0, 1, 2],
+      800
+    );
+    expect(widths.get(0)).toBe(80);
+    expect(widths.get(1)).toBe(widths.get(2));
+    expect([...widths.values()].reduce((a, b) => a + b)).toBeLessThanOrEqual(
+      800
+    );
+  });
+
+  it("should claim an even share from a wider column", () => {
+    const widths = fitColumnWidths(
+      [column(100, 80), column(50, 150), column(650, 2000)],
+      [1],
+      800
+    );
+    expect([...widths]).toEqual([
+      [1, 150],
+      [2, 550],
+    ]);
+  });
+
+  it("should narrow other columns when they do not fit by themselves", () => {
+    const widths = fitColumnWidths(
+      [column(600, 600), column(600, 600), column(300, 200)],
+      [2],
+      800
+    );
+    expect(widths.size).toBe(3);
+    expect([...widths.values()].reduce((a, b) => a + b)).toBeLessThanOrEqual(
+      800
+    );
   });
 });

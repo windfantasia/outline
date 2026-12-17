@@ -895,6 +895,7 @@
   "Display as mention": "멘션으로 표시",
   "Display as card": "카드로 표시",
   "Default width": "기본 너비",
+  "Fit width to content": "너비 맞춤",
   "Distribute columns": "열 배분",
   "Export as CSV": "CSV로 내보내기",
   "Delete table": "테이블 삭제",

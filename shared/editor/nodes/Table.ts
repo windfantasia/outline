@@ -21,6 +21,7 @@ import {
   createTable,
   exportTable,
   distributeColumns,
+  fitColumns,
   sortTable,
   setTableAttr,
   moveColumn,
@@ -43,6 +44,7 @@ import {
   toggleColumnBackgroundAndCollapseSelection,
 } from "../commands/table";
 import type { MarkdownSerializerState } from "../lib/markdown/serializer";
+import { minColumnWidth } from "../lib/table";
 import { FixTablesPlugin } from "../plugins/FixTablesPlugin";
 import { TableColumnResizePlugin } from "../plugins/TableColumnResizePlugin";
 import { TableLayoutPlugin } from "../plugins/TableLayoutPlugin";
@@ -113,6 +115,7 @@ export default class Table extends Node {
       deleteTable: () => deleteTable,
       exportTable,
       distributeColumns,
+      fitColumns,
       toggleHeaderColumn: () => toggleHeader("column"),
       toggleHeaderRow: () => toggleHeader("row"),
       mergeCells: () => mergeCellsAndCollapse(),
@@ -174,7 +177,7 @@ export default class Table extends Node {
       // Note: Important to register columnResizing before tableEditing
       columnResizing({
         View: TableView,
-        defaultCellMinWidth: 25,
+        defaultCellMinWidth: minColumnWidth,
       }),
       tableEditing(),
       new TableColumnResizePlugin(),

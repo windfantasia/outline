@@ -6,7 +6,12 @@ import {
   mergeCells,
   selectedRect,
 } from "prosemirror-tables";
-import { cellBackgroundValue, getCellSpan } from "../lib/table";
+import {
+  type ColumnSize,
+  cellBackgroundValue,
+  getCellSpan,
+  minColumnWidth,
+} from "../lib/table";
 import { findParentNodeClosestToPos } from "./findParentNode";
 import { ColumnSelection } from "../selection/ColumnSelection";
 import { RowSelection } from "../selection/RowSelection";
@@ -589,6 +594,92 @@ export function getWidthFromDom({
     const cell = cells[colIndex] as HTMLElement | undefined;
     return total + (cell?.getBoundingClientRect().width ?? 0);
   }, 0);
+}
+
+/**
+ * Measures the columns of a table and the width it can take up without
+ * scrolling. The layout of the table is changed for the duration of the call.
+ *
+ * @param view The editor view
+ * @param rect The table rect
+ * @returns The size of each column and the available width, or undefined if
+ * the table is not rendered
+ */
+export function measureColumns(
+  view: EditorView,
+  rect: TableRect
+): { columns: ColumnSize[]; available: number } | undefined {
+  const table = (view.domAtPos(rect.tableStart).node as HTMLElement).closest(
+    "table"
+  );
+  const scrollable = table?.parentElement;
+  if (!table || !scrollable) {
+    return undefined;
+  }
+
+  const { map, table: node, tableStart } = rect;
+  const cols = Array.from(
+    table.querySelectorAll<HTMLElement>(":scope > colgroup > col")
+  );
+
+  const cellWidth = (colIndex: number) => {
+    for (let row = 0; row < map.height; row++) {
+      const pos = map.map[row * map.width + colIndex];
+      if ((node.nodeAt(pos)?.attrs.colspan ?? 1) > 1) {
+        continue;
+      }
+      const dom = view.nodeDOM(tableStart + pos);
+      const width =
+        dom instanceof HTMLElement ? dom.getBoundingClientRect().width : 0;
+      // Rows that are hidden by a filter have no size.
+      if (width > 0) {
+        return width;
+      }
+    }
+    return cols[colIndex]?.getBoundingClientRect().width ?? 0;
+  };
+  const cellWidths = () =>
+    Array.from({ length: map.width }, (_, colIndex) => cellWidth(colIndex));
+
+  const style = getComputedStyle(scrollable);
+  const available =
+    scrollable.clientWidth -
+    (parseFloat(style.paddingLeft) || 0) -
+    (parseFloat(style.paddingRight) || 0);
+
+  const current = cellWidths();
+  const fixed = cols.map((col) => !!col.style.width);
+
+  // Only attributes of the table and its columns are changed, the table view
+  // ignores those. They are restored before the browser has a chance to paint.
+  const { scrollLeft } = scrollable;
+  const tableStyle = table.style.cssText;
+  const colStyles = cols.map((col) => col.style.cssText);
+  let natural: number[];
+  let minimum: number[];
+  try {
+    cols.forEach((col) => (col.style.width = ""));
+    table.style.minWidth = "0";
+    table.style.width = "max-content";
+    natural = cellWidths();
+    table.style.width = "min-content";
+    minimum = cellWidths();
+  } finally {
+    table.style.cssText = tableStyle;
+    cols.forEach((col, i) => (col.style.cssText = colStyles[i]));
+    scrollable.scrollLeft = scrollLeft;
+  }
+
+  return {
+    available,
+    columns: current.map((width, i) => ({
+      current: width,
+      // Room for the border of the table and for fractions of a pixel.
+      natural: Math.ceil(natural[i]) + 2,
+      minimum: Math.max(minColumnWidth, Math.ceil(minimum[i])),
+      fixed: !!fixed[i],
+    })),
+  };
 }
 
 /**
