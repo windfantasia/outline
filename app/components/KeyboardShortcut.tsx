@@ -1,7 +1,7 @@
 import { Fragment } from "react";
 import { useTranslation } from "react-i18next";
 import { isMac } from "@shared/utils/browser";
-import { altDisplay, metaDisplay } from "@shared/utils/keyboard";
+import { altDisplay, metaDisplay, shiftDisplay } from "@shared/utils/keyboard";
 import Key from "~/components/Key";
 
 /** A key in a shortcut, either the name of a well-known key or an explicit definition. */
@@ -42,8 +42,8 @@ const namedKeys: Record<string, ResolvedKey> = {
     symbol: true,
   },
   ctrl: { display: "Ctrl", label: "Control", symbol: false },
-  alt: { display: altDisplay, label: isMac ? "Option" : "Alt", symbol: true },
-  shift: { display: "⇧", label: "Shift", symbol: true },
+  alt: { display: altDisplay, label: isMac ? "Option" : "Alt", symbol: isMac },
+  shift: { display: shiftDisplay, label: "Shift", symbol: isMac },
   enter: isMac
     ? { display: "Return", label: "Return", symbol: false }
     : { display: "Enter", label: "Enter", symbol: false },

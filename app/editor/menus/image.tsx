@@ -14,7 +14,7 @@ import { NodeSelection } from "prosemirror-state";
 import { isNodeActive } from "@shared/editor/queries/isNodeActive";
 import { InlineIconMaxWidth } from "@shared/editor/components/Image";
 import type { MenuItem, SelectionContext } from "@shared/editor/types";
-import { metaDisplay } from "@shared/utils/keyboard";
+import { altDisplay, metaDisplay } from "@shared/utils/keyboard";
 import { ImageSource } from "@shared/editor/lib/FileHelper";
 import Desktop from "~/utils/Desktop";
 import { isMarkActive } from "@shared/editor/queries/isMarkActive";
@@ -40,7 +40,7 @@ export default function imageMenuItems(
         name: "comment",
         tooltip: t("Comment"),
         label: t("Comment"),
-        shortcut: `${metaDisplay}+⌥+M`,
+        shortcut: `${metaDisplay}+${altDisplay}+M`,
         icon: <CommentIcon />,
       },
     ];
@@ -163,7 +163,7 @@ export default function imageMenuItems(
     {
       name: "commentOnImage",
       tooltip: t("Comment"),
-      shortcut: `${metaDisplay}+⌥+M`,
+      shortcut: `${metaDisplay}+${altDisplay}+M`,
       icon: <CommentIcon />,
     },
   ];

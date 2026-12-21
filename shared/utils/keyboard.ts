@@ -6,6 +6,11 @@ import { isMac } from "./browser";
 export const altDisplay = isMac ? "⌥" : "Alt";
 
 /**
+ * Returns the display string for the shift key
+ */
+export const shiftDisplay = isMac ? "⇧" : "Shift";
+
+/**
  * Returns the display string for the meta key
  */
 export const metaDisplay = isMac ? "⌘" : "Ctrl";
@@ -56,7 +61,7 @@ export function normalizeKeyDisplay(key: string, toUpperCase?: boolean) {
     .replace(/Cmd/i, metaDisplay)
     .replace(/Alt/i, altDisplay)
     .replace(/Control/i, ctrlDisplay)
-    .replace(/Shift/i, "⇧");
+    .replace(/Shift/i, shiftDisplay);
 }
 
 /**

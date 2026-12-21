@@ -35,7 +35,7 @@ import {
   type MenuItem,
   type SelectionContext,
 } from "@shared/editor/types";
-import { metaDisplay } from "@shared/utils/keyboard";
+import { altDisplay, metaDisplay, shiftDisplay } from "@shared/utils/keyboard";
 import { t } from "i18next";
 import CircleIcon from "~/components/Icons/CircleIcon";
 import TextColorIcon from "~/components/Icons/TextColorIcon";
@@ -110,7 +110,7 @@ export default function formattingMenuItems(ctx: SelectionContext): MenuItem[] {
       name: "heading",
       group: MenuItemGroup.block,
       tooltip: t("Heading"),
-      shortcut: `⇧+Ctrl+1`,
+      shortcut: `${shiftDisplay}+Ctrl+1`,
       icon: <Heading1Icon />,
       active: isNodeActive(schema.nodes.heading, { level: 1 }),
       attrs: { level: 1 },
@@ -120,7 +120,7 @@ export default function formattingMenuItems(ctx: SelectionContext): MenuItem[] {
       name: "heading",
       group: MenuItemGroup.block,
       tooltip: t("Subheading"),
-      shortcut: `⇧+Ctrl+2`,
+      shortcut: `${shiftDisplay}+Ctrl+2`,
       icon: <Heading2Icon />,
       active: isNodeActive(schema.nodes.heading, { level: 2 }),
       attrs: { level: 2 },
@@ -130,7 +130,7 @@ export default function formattingMenuItems(ctx: SelectionContext): MenuItem[] {
       name: "heading",
       group: MenuItemGroup.block,
       tooltip: t("Subheading"),
-      shortcut: `⇧+Ctrl+3`,
+      shortcut: `${shiftDisplay}+Ctrl+3`,
       icon: <Heading3Icon />,
       active: isNodeActive(schema.nodes.heading, { level: 3 }),
       attrs: { level: 3 },
@@ -179,7 +179,7 @@ export default function formattingMenuItems(ctx: SelectionContext): MenuItem[] {
       name: "checkbox_list",
       group: MenuItemGroup.block,
       tooltip: t("Todo list"),
-      shortcut: `⇧+Ctrl+7`,
+      shortcut: `${shiftDisplay}+Ctrl+7`,
       icon: <TodoListIcon />,
       keywords: "checklist checkbox task",
       active: isListActive(schema.nodes.checkbox_list),
@@ -189,7 +189,7 @@ export default function formattingMenuItems(ctx: SelectionContext): MenuItem[] {
       name: "bullet_list",
       group: MenuItemGroup.block,
       tooltip: t("Bulleted list"),
-      shortcut: `⇧+Ctrl+8`,
+      shortcut: `${shiftDisplay}+Ctrl+8`,
       icon: <BulletedListIcon />,
       active: isListActive(schema.nodes.bullet_list),
       visible: !isInCodeBlock && !isTableCell,
@@ -198,7 +198,7 @@ export default function formattingMenuItems(ctx: SelectionContext): MenuItem[] {
       name: "ordered_list",
       group: MenuItemGroup.block,
       tooltip: t("Ordered list"),
-      shortcut: `⇧+Ctrl+9`,
+      shortcut: `${shiftDisplay}+Ctrl+9`,
       icon: <OrderedListIcon />,
       active: isListActive(schema.nodes.ordered_list),
       visible: !isInCodeBlock && !isTableCell,
@@ -207,7 +207,7 @@ export default function formattingMenuItems(ctx: SelectionContext): MenuItem[] {
       name: "outdentList",
       group: MenuItemGroup.block,
       tooltip: t("Outdent"),
-      shortcut: `⇧+Tab`,
+      shortcut: `${shiftDisplay}+Tab`,
       icon: <OutdentIcon />,
       visible:
         (isTouch || isMobile) &&
@@ -227,7 +227,7 @@ export default function formattingMenuItems(ctx: SelectionContext): MenuItem[] {
       name: "outdentCheckboxList",
       group: MenuItemGroup.block,
       tooltip: t("Outdent"),
-      shortcut: `⇧+Tab`,
+      shortcut: `${shiftDisplay}+Tab`,
       icon: <OutdentIcon />,
       visible:
         (isTouch || isMobile) && isInList(state, { types: ["checkbox_list"] }),
@@ -365,7 +365,7 @@ export default function formattingMenuItems(ctx: SelectionContext): MenuItem[] {
     {
       group: MenuItemGroup.inline,
       tooltip: t("Highlight"),
-      shortcut: `${metaDisplay}+⇧+H`,
+      shortcut: `${metaDisplay}+${shiftDisplay}+H`,
       icon: highlight ? (
         <CircleIcon
           retainColor
@@ -416,7 +416,7 @@ export default function formattingMenuItems(ctx: SelectionContext): MenuItem[] {
       name: "comment",
       group: MenuItemGroup.inline,
       tooltip: t("Comment"),
-      shortcut: `${metaDisplay}+⌥+M`,
+      shortcut: `${metaDisplay}+${altDisplay}+M`,
       icon: <CommentIcon />,
       label: isInCodeBlock ? t("Comment") : undefined,
       active: isMarkActive(

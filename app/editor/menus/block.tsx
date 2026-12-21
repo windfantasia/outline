@@ -28,7 +28,8 @@ import { NoticeTypes } from "@shared/editor/nodes/Notice";
 import type { MenuItem } from "@shared/editor/types";
 import { MentionType } from "@shared/types";
 import { toISODate } from "@shared/utils/date";
-import { metaDisplay } from "@shared/utils/keyboard";
+import { isMac } from "@shared/utils/browser";
+import { ctrlDisplay, metaDisplay, shiftDisplay } from "@shared/utils/keyboard";
 import { NoticeIcon } from "~/editor/components/NoticeIcon";
 import Desktop from "~/utils/Desktop";
 
@@ -40,6 +41,15 @@ const Img = styled(Image)`
   width: 18px;
   height: 18px;
 `;
+
+/**
+ * Returns the display string of a shortcut that is held with control and shift.
+ *
+ * @param key the key that completes the shortcut.
+ * @returns the shortcut as it is written on the current platform.
+ */
+const ctrlShift = (key: string) =>
+  [ctrlDisplay, shiftDisplay, key].join(isMac ? " " : "+");
 
 export default function blockMenuItems(
   t: TFunction,
@@ -53,7 +63,7 @@ export default function blockMenuItems(
       title: t("Big heading"),
       keywords: "h1 heading1 title header",
       icon: <Heading1Icon />,
-      shortcut: "^ ⇧ 1",
+      shortcut: ctrlShift("1"),
       attrs: { level: 1 },
     },
     {
@@ -61,7 +71,7 @@ export default function blockMenuItems(
       title: t("Medium heading"),
       keywords: "h2 heading2 header subtitle",
       icon: <Heading2Icon />,
-      shortcut: "^ ⇧ 2",
+      shortcut: ctrlShift("2"),
       attrs: { level: 2 },
     },
     {
@@ -69,7 +79,7 @@ export default function blockMenuItems(
       title: t("Small heading"),
       keywords: "h3 heading3 header",
       icon: <Heading3Icon />,
-      shortcut: "^ ⇧ 3",
+      shortcut: ctrlShift("3"),
       attrs: { level: 3 },
     },
     {
@@ -77,7 +87,7 @@ export default function blockMenuItems(
       title: t("Extra small heading"),
       keywords: "h4 heading4 header",
       icon: <Heading4Icon />,
-      shortcut: "^ ⇧ 4",
+      shortcut: ctrlShift("4"),
       attrs: { level: 4 },
     },
     {
@@ -88,21 +98,21 @@ export default function blockMenuItems(
       title: t("Todo list"),
       icon: <TodoListIcon />,
       keywords: "checklist checkbox task",
-      shortcut: "^ ⇧ 7",
+      shortcut: ctrlShift("7"),
     },
     {
       name: "bullet_list",
       title: t("Bulleted list"),
       icon: <BulletedListIcon />,
       keywords: "unordered dash point",
-      shortcut: "^ ⇧ 8",
+      shortcut: ctrlShift("8"),
     },
     {
       name: "ordered_list",
       title: t("Ordered list"),
       icon: <OrderedListIcon />,
       keywords: "ol numbered",
-      shortcut: "^ ⇧ 9",
+      shortcut: ctrlShift("9"),
     },
     {
       name: "separator",
@@ -157,7 +167,7 @@ export default function blockMenuItems(
       name: "code_block",
       title: t("Code block"),
       icon: <CodeIcon />,
-      shortcut: "^ ⇧ c",
+      shortcut: ctrlShift("c"),
       keywords: "script snippet syntax pre",
     },
     {
