@@ -1942,6 +1942,7 @@
   "Link your account": "계정 연결하기",
   "Link your account in {{ appName }} settings to search from Slack": "Slack으로부터 검색하기 위하여 {{ appName }} 설정에서 계정을 연결하세요",
   "Sign in to {{ appName }} with Mattermost once to search from Mattermost": "Mattermost에서 검색하려면 Mattermost로 {{ appName }}에 한 번 로그인해야 합니다",
+  "Sign out of {{ appName }} and sign in again to search from Mattermost": "Mattermost에서 검색하려면 {{ appName }}에서 로그아웃한 뒤 다시 로그인하세요",
   "When documents are published or updated in the **{{ collectionName }}** collection on {{ appName }} they will be posted to this channel": "{{ appName }}의 **{{ collectionName }}** 컬렉션에서 문서가 게시되거나 업데이트되면 이 채널에 게시됩니다",
   "{{ userName }} updated “{{ documentTitle }}”": "{{ userName }}님이 “{{ documentTitle }}” 문서를 업데이트했습니다",
   "{{ userName }} published “{{ documentTitle }}”": "{{ userName }}님이 “{{ documentTitle }}” 문서를 게시했습니다",

@@ -24,6 +24,8 @@ import {
   startOAuthFlow,
   withProxyAgent,
 } from "@server/utils/passport";
+import mattermostEnv from "../../../mattermost/server/env";
+import { linkMattermostAccount } from "../../../mattermost/server/linkAccount";
 import config from "../../plugin.json";
 import env from "../env";
 import { OIDCStrategy } from "./OIDCStrategy";
@@ -219,6 +221,21 @@ export function createOIDCRouter(
                 scopes: params.scope ? params.scope.split(" ") : scopes,
               },
             });
+
+            // Link the Mattermost account for its slash command. A failure here
+            // must not prevent the sign-in.
+            if (mattermostEnv.MATTERMOST_OIDC_CLAIM) {
+              const claim = mattermostEnv.MATTERMOST_OIDC_CLAIM;
+              try {
+                await linkMattermostAccount(
+                  result.user,
+                  get(profile, claim) ?? get(token, claim)
+                );
+              } catch (err) {
+                Logger.error("Failed to link Mattermost account", toError(err));
+              }
+            }
+
             // Persist the id_token so a later RP-initiated logout can pass it as
             // the `id_token_hint`, allowing the provider to scope the logout to
             // this session rather than terminating its global SSO session.

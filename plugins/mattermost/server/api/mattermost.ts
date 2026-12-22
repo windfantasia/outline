@@ -68,15 +68,21 @@ router.post(
     }
 
     if (!user) {
-      const message = t(
-        "Sign in to {{ appName }} with Mattermost once to search from Mattermost",
-        { appName: env.APP_NAME, ...opts() }
-      );
+      const message = env.MATTERMOST_OIDC_CLAIM
+        ? t(
+            "Sign out of {{ appName }} and sign in again to search from Mattermost",
+            { appName: env.APP_NAME, ...opts() }
+          )
+        : t(
+            "Sign in to {{ appName }} with Mattermost once to search from Mattermost",
+            { appName: env.APP_NAME, ...opts() }
+          );
+      const path = env.MATTERMOST_OIDC_CLAIM ? "" : `/auth/${config.id}`;
 
       ctx.body = {
         response_type: "ephemeral",
         // The team is unknown, so link to the root of the installation.
-        text: `${message}\n${env.URL}/auth/${config.id}`,
+        text: `${message}\n${env.URL}${path}`,
       };
       return;
     }
@@ -219,9 +225,9 @@ function verifyCommandToken(token: string) {
 }
 
 /**
- * Find the user that signed in with the given Mattermost user ID. The lookup is
- * scoped to the configured Mattermost instance so that a colliding ID from
- * another provider cannot resolve.
+ * Find the user that is linked to, or signed in with, the given Mattermost user
+ * ID. The lookup is scoped to the configured Mattermost instance so that a
+ * colliding ID from another provider cannot resolve.
  *
  * @param serviceUserId the Mattermost user ID.
  * @returns a promise resolving to a matching user, if found.
@@ -231,6 +237,29 @@ async function findUserForRequest(
 ): Promise<User | undefined> {
   if (!env.MATTERMOST_URL) {
     return;
+  }
+
+  // Prefer the account that was linked when signing in with OIDC
+  const integration = await Integration.findOne({
+    where: {
+      service: IntegrationService.Mattermost,
+      type: IntegrationType.LinkedAccount,
+      settings: { mattermost: { serviceUserId } },
+    },
+    order: [["createdAt", "DESC"]],
+    include: [
+      {
+        model: User,
+        as: "user",
+        required: true,
+        where: { suspendedAt: { [Op.is]: null } },
+        include: [{ model: Team, as: "team", required: true }],
+      },
+    ],
+  });
+
+  if (integration) {
+    return integration.user;
   }
 
   const authentication = await UserAuthentication.findOne({

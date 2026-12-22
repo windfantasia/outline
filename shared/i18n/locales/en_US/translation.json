@@ -2341,6 +2341,7 @@
   "Connect {{ appName }} collections to Mattermost channels. Messages will be automatically posted to Mattermost when documents are published or updated.": "Connect {{ appName }} collections to Mattermost channels. Messages will be automatically posted to Mattermost when documents are published or updated.",
   "How to use {{ command }}": "How to use {{ command }}",
   "To search your workspace, use {{ command }}.\nType {{ command2 }} help to display this help text.": "To search your workspace, use {{ command }}.\nType {{ command2 }} help to display this help text.",
+  "Sign out of {{ appName }} and sign in again to search from Mattermost": "Sign out of {{ appName }} and sign in again to search from Mattermost",
   "Sign in to {{ appName }} with Mattermost once to search from Mattermost": "Sign in to {{ appName }} with Mattermost once to search from Mattermost",
   "No results for “{{ term }}”": "No results for “{{ term }}”",
   "This is what we found for “{{ term }}”": "This is what we found for “{{ term }}”",

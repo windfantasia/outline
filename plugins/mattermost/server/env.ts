@@ -46,6 +46,17 @@ class MattermostPluginEnvironment extends Environment {
   );
 
   /**
+   * The claim in the OIDC user info that holds the Mattermost user ID. When set,
+   * signing in with OIDC also links the user for the slash command. Users must
+   * not be able to change the value themselves at the OIDC provider.
+   */
+  @IsOptional()
+  @CannotUseWithout("MATTERMOST_URL")
+  public MATTERMOST_OIDC_CLAIM = this.toOptionalString(
+    environment.MATTERMOST_OIDC_CLAIM
+  );
+
+  /**
    * Whether sign-in with Mattermost is configured.
    */
   @Public
