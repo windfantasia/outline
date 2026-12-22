@@ -347,6 +347,7 @@ export type CollectionUserEvent = BaseEvent<UserMembership> & {
   /** Only present when the membership was created or updated. */
   data?: {
     isNew?: boolean;
+    notify?: boolean;
   };
 };
 
@@ -354,7 +355,11 @@ export type CollectionGroupEvent = BaseEvent<GroupMembership> & {
   name: "collections.add_group" | "collections.remove_group";
   collectionId: string;
   modelId: string;
-  data: { membershipId: string };
+  data: {
+    isNew?: boolean;
+    notify?: boolean;
+    membershipId: string;
+  };
 };
 
 export type DocumentUserEvent = BaseEvent<UserMembership> & {
@@ -365,6 +370,7 @@ export type DocumentUserEvent = BaseEvent<UserMembership> & {
   /** Only present when the membership was created or updated. */
   data?: {
     isNew?: boolean;
+    notify?: boolean;
   };
 };
 
@@ -394,6 +400,7 @@ export type DocumentGroupEvent = BaseEvent<GroupMembership> & {
   modelId: string;
   data: {
     isNew?: boolean;
+    notify?: boolean;
     membershipId: string;
   };
 };

@@ -1208,6 +1208,16 @@ th .image .${EditorStyleHelper.imageWrapper} img {
   clear: initial;
 }
 
+// Text beside a floated image on a narrow screen wraps too much, so stack it
+@media (max-width: ${breakpoints.tablet - 1}px) {
+  .image-left-50,
+  .image-right-50 {
+    float: none;
+    margin: 0 0 1em;
+    clear: both;
+  }
+}
+
 .image-full-width {
   width: initial;
   max-width: 100vw;
@@ -3168,6 +3178,31 @@ del {
   pre {
     overflow-x: hidden;
     white-space: pre-wrap;
+  }
+
+  // A page cannot scroll, so wide tables drop their column widths and wrap
+  // their content to fit the page instead of being cut off at the edge.
+  .${EditorStyleHelper.tableScrollable} {
+    overflow: visible;
+  }
+
+  table {
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+
+  col {
+    width: auto !important;
+  }
+
+  td,
+  th {
+    min-width: 0 !important;
+    overflow-wrap: anywhere;
+
+    .${EditorStyleHelper.codeWord} {
+      white-space: normal;
+    }
   }
 
   em,
