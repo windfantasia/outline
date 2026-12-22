@@ -19,6 +19,7 @@ export enum IntegrationService {
   Diagrams = "diagrams",
   Grist = "grist",
   Slack = "slack",
+  Mattermost = "mattermost",
   GoogleAnalytics = "google-analytics",
   Matomo = "matomo",
   Umami = "umami",

@@ -22,6 +22,7 @@ import Model from "@server/models/base/Model";
  */
 export enum SearchQuerySource {
   Slack = "slack",
+  Mattermost = "mattermost",
   App = "app",
   API = "api",
   OAuth = "oauth",
