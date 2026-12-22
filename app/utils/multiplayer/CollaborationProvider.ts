@@ -92,6 +92,29 @@ export class CollaborationProvider extends HocuspocusProvider {
     }
   }
 
+  /**
+   * Sends changes of the local awareness state to the server. The inherited
+   * handler also relays the states received from other clients, which the
+   * server does not accept from anyone but their owner.
+   *
+   * @param changes the client ids that were added, updated and removed.
+   * @param origin what caused the change.
+   */
+  awarenessUpdateHandler(
+    changes: { added: number[]; updated: number[]; removed: number[] },
+    origin: unknown
+  ) {
+    const isLocal = (clientId: number) => clientId === this.awareness.clientID;
+    const added = changes.added.filter(isLocal);
+    const updated = changes.updated.filter(isLocal);
+    const removed = changes.removed.filter(isLocal);
+
+    if (added.length + updated.length + removed.length === 0) {
+      return;
+    }
+    super.awarenessUpdateHandler({ added, updated, removed }, origin);
+  }
+
   destroy() {
     this.clearUnsyncedTimeout();
     this.stopLocalProviderListener?.();

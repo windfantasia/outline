@@ -45,6 +45,24 @@ describe("CollaborationProvider", () => {
     vi.useRealTimers();
   });
 
+  it("sends only its own awareness state to the server", () => {
+    const send = vi.spyOn(provider, "send").mockImplementation(() => {});
+    const remoteClientId = provider.awareness.clientID + 1;
+
+    provider.awareness.states.set(remoteClientId, { user: { id: "other" } });
+    provider.awareness.emit("update", [
+      { added: [remoteClientId], updated: [], removed: [] },
+      "remote",
+    ]);
+    expect(send).not.toHaveBeenCalled();
+
+    provider.awareness.setLocalStateField("user", { id: "me" });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][1]).toMatchObject({
+      clients: [provider.awareness.clientID],
+    });
+  });
+
   it("starts without pending changes", () => {
     expect(provider.hasPendingChanges).toBe(false);
     expect(provider.hasLocalPersistence).toBe(false);

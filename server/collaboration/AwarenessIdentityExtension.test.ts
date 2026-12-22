@@ -1,6 +1,7 @@
 import { OutgoingMessage } from "@hocuspocus/server";
 import type { beforeHandleMessagePayload } from "@hocuspocus/server";
-import { Awareness } from "y-protocols/awareness";
+import { createDecoder, readVarUint, readVarUint8Array } from "lib0/decoding";
+import { Awareness, applyAwarenessUpdate } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { AuthorizationFailed } from "@shared/collaboration/CloseEvents";
 import AwarenessIdentityExtension from "./AwarenessIdentityExtension";
@@ -18,6 +19,16 @@ describe("AwarenessIdentityExtension", () => {
     return new OutgoingMessage()
       .createAwarenessUpdateMessage(awareness, [clientId])
       .toUint8Array();
+  };
+
+  // The states a receiver holds after the message is handled.
+  const applied = (update: ArrayBuffer) => {
+    const decoder = createDecoder(new Uint8Array(update));
+    readVarUint(decoder);
+    const awareness = new Awareness(new Y.Doc());
+    awareness.setLocalState(null);
+    applyAwarenessUpdate(awareness, readVarUint8Array(decoder), "test");
+    return awareness.getStates();
   };
 
   // Hocuspocus passes the raw websocket ArrayBuffer to the hook.
@@ -87,19 +98,68 @@ describe("AwarenessIdentityExtension", () => {
     );
   });
 
-  it("should reject an update for a client id owned by another connection", async () => {
+  it("should drop a state for a client id owned by another connection", async () => {
+    const update = toArrayBuffer(encode(2, { user: { id: "user-2" } }));
+    expect(applied(update.slice(0)).has(2)).toBe(true);
+
+    const payload = buildPayload("a", "user-1", update, [
+      { socketId: "a", clients: [1] },
+      { socketId: "b", clients: [2] },
+    ]);
+    await expect(
+      extension.beforeHandleMessage(payload)
+    ).resolves.toBeUndefined();
+    expect(applied(update).has(2)).toBe(false);
+  });
+
+  it("should drop a state of another user for a client id nobody owns", async () => {
+    const update = toArrayBuffer(encode(9, { user: { id: "user-2" } }));
+    const payload = buildPayload("a", "user-1", update, [
+      { socketId: "a", clients: [1] },
+    ]);
+    await expect(
+      extension.beforeHandleMessage(payload)
+    ).resolves.toBeUndefined();
+    expect(applied(update).has(9)).toBe(false);
+  });
+
+  it("should drop only the entries of other clients", async () => {
+    const awareness = new Awareness(new Y.Doc());
+    awareness.states.set(1, { user: { id: "user-1" } });
+    awareness.states.set(2, { user: { id: "user-2" } });
+    awareness.meta.set(1, { clock: 300, lastUpdated: 0 });
+    awareness.meta.set(2, { clock: 300, lastUpdated: 0 });
+    const update = toArrayBuffer(
+      new OutgoingMessage()
+        .createAwarenessUpdateMessage(awareness, [2, 1])
+        .toUint8Array()
+    );
+    const payload = buildPayload("a", "user-1", update, [
+      { socketId: "a", clients: [1] },
+      { socketId: "b", clients: [2] },
+    ]);
+    await expect(
+      extension.beforeHandleMessage(payload)
+    ).resolves.toBeUndefined();
+
+    const states = applied(update);
+    expect(states.has(2)).toBe(false);
+    expect(states.get(1)).toEqual({ user: { id: "user-1" } });
+  });
+
+  it("should rewrite the message when it is passed as a Buffer", async () => {
+    const buffer = Buffer.from(encode(2, { user: { id: "user-2" } }));
     const payload = buildPayload(
       "a",
       "user-1",
-      toArrayBuffer(encode(2, { user: { id: "user-1" } })),
+      buffer as unknown as ArrayBuffer,
       [
         { socketId: "a", clients: [1] },
         { socketId: "b", clients: [2] },
       ]
     );
-    await expect(extension.beforeHandleMessage(payload)).rejects.toBe(
-      AuthorizationFailed
-    );
+    await extension.beforeHandleMessage(payload);
+    expect(applied(new Uint8Array(buffer).buffer).has(2)).toBe(false);
   });
 
   it("should allow a removal of the connection's own client id", async () => {
@@ -117,19 +177,23 @@ describe("AwarenessIdentityExtension", () => {
     ).resolves.toBeUndefined();
   });
 
-  it("should reject a removal of a client id owned by another connection", async () => {
-    const payload = buildPayload(
-      "a",
-      "user-1",
-      toArrayBuffer(encode(2, null)),
-      [
-        { socketId: "a", clients: [1] },
-        { socketId: "b", clients: [2] },
-      ]
-    );
-    await expect(extension.beforeHandleMessage(payload)).rejects.toBe(
-      AuthorizationFailed
-    );
+  it("should drop a removal of a client id owned by another connection", async () => {
+    const update = toArrayBuffer(encode(2, null));
+    const payload = buildPayload("a", "user-1", update, [
+      { socketId: "a", clients: [1] },
+      { socketId: "b", clients: [2] },
+    ]);
+    await expect(
+      extension.beforeHandleMessage(payload)
+    ).resolves.toBeUndefined();
+
+    const receiver = new Awareness(new Y.Doc());
+    receiver.states.set(2, { user: { id: "user-2" } });
+    receiver.meta.set(2, { clock: 1, lastUpdated: 0 });
+    const decoder = createDecoder(new Uint8Array(update));
+    readVarUint(decoder);
+    applyAwarenessUpdate(receiver, readVarUint8Array(decoder), "test");
+    expect(receiver.getStates().has(2)).toBe(true);
   });
 
   it("should reject a forged state with a non-canonical message type", async () => {

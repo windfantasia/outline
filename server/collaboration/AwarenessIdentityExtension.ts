@@ -22,8 +22,10 @@ interface AwarenessState {
  * Enforces that awareness updates sent by a client are valid.
  *
  * Clients control their own awareness - the raw message is inspected before it
- * is applied so a forged state is never broadcast. When a violation is detected
- * the sending connection is closed.
+ * is applied so a forged state is never broadcast. An entry that describes
+ * another client is dropped from the message, as the provider also relays the
+ * states it received from its peers. The connection is only closed when a
+ * client forges the identity of a client id it owns itself.
  */
 export default class AwarenessIdentityExtension implements Extension {
   async beforeHandleMessage({
@@ -33,8 +35,13 @@ export default class AwarenessIdentityExtension implements Extension {
     context,
     update,
   }: withContext<beforeHandleMessagePayload>) {
-    // At runtime this is an ArrayBuffer or a Buffer, despite the Uint8Array type.
-    const decoder = createDecoder(new Uint8Array(update));
+    // At runtime this is an ArrayBuffer or a Buffer, despite the Uint8Array
+    // type. A view is needed, not a copy, as dropped entries are rewritten in
+    // the message that is handled afterwards.
+    const bytes = ArrayBuffer.isView(update)
+      ? new Uint8Array(update.buffer, update.byteOffset, update.byteLength)
+      : new Uint8Array(update);
+    const decoder = createDecoder(bytes);
     if (readVarUint(decoder) !== MessageType.Awareness) {
       return;
     }
@@ -50,18 +57,16 @@ export default class AwarenessIdentityExtension implements Extension {
 
     for (let i = 0; i < count; i++) {
       const clientId = readVarUint(payload);
+      const clockStart = payload.pos;
       readVarUint(payload);
+      const clockEnd = payload.pos;
       const encoded = readVarString(payload);
 
       const owner = this.findClientOwner(document, clientId);
       if (owner !== undefined && owner !== socketId) {
-        Logger.warn("Awareness update for foreign client, closing connection", {
-          documentName,
-          socketId,
-          clientId,
-          authenticatedUserId: authUser.id,
-        });
-        throw AuthorizationFailed;
+        // A state relayed for a client that another connection owns.
+        this.dropEntry(payload.arr, clockStart, clockEnd);
+        continue;
       }
 
       if (encoded === "null") {
@@ -74,6 +79,23 @@ export default class AwarenessIdentityExtension implements Extension {
         continue;
       }
 
+      if (owner === undefined) {
+        // The client id is not known, which is the case for the state of a
+        // peer that has since disconnected. It must not be applied either way.
+        Logger.debug(
+          "multiplayer",
+          "Dropping awareness state that does not match the connection",
+          {
+            documentName,
+            socketId,
+            clientId,
+            authenticatedUserId: authUser.id,
+          }
+        );
+        this.dropEntry(payload.arr, clockStart, clockEnd);
+        continue;
+      }
+
       Logger.warn("Awareness identity mismatch, closing connection", {
         documentName,
         socketId,
@@ -82,6 +104,21 @@ export default class AwarenessIdentityExtension implements Extension {
         authenticatedUserId: authUser.id,
       });
       throw AuthorizationFailed;
+    }
+  }
+
+  /**
+   * Makes an entry of an awareness update a no-op by setting its clock to zero,
+   * which is never newer than the clock a receiver holds. The clock is written
+   * in the same number of bytes, so that the rest of the message is unchanged.
+   *
+   * @param bytes the bytes of the awareness update.
+   * @param start the position of the first byte of the clock.
+   * @param end the position after the last byte of the clock.
+   */
+  private dropEntry(bytes: Uint8Array, start: number, end: number) {
+    for (let pos = start; pos < end; pos++) {
+      bytes[pos] = pos === end - 1 ? 0x00 : 0x80;
     }
   }
 
