@@ -17,6 +17,7 @@ import { rateLimiter } from "@server/middlewares/rateLimiter";
 import { transaction } from "@server/middlewares/transaction";
 import validate from "@server/middlewares/validate";
 import { Event, GroupUser, User, Team } from "@server/models";
+import AuthenticationHelper from "@server/models/helpers/AuthenticationHelper";
 import {
   buildWhere,
   combineFilters,
@@ -124,9 +125,22 @@ router.post(
       User.findAll({
         where,
         replacements,
-        // Only admins can see who invited a user.
+        // Only admins can see who invited a user and how they sign in.
         include: actor.isAdmin
-          ? [{ association: "invitedBy", required: false }]
+          ? [
+              { association: "invitedBy", required: false },
+              {
+                association: "authentications",
+                attributes: ["id", "userId", "authenticationProviderId"],
+                separate: true,
+                include: [
+                  {
+                    association: "authenticationProvider",
+                    where: { enabled: true },
+                  },
+                ],
+              },
+            ]
           : undefined,
         order: stableOrder(sort, direction),
         offset: ctx.state.pagination.offset,
@@ -144,6 +158,9 @@ router.post(
         presentUser(user, {
           includeEmail: !!can(actor, "readEmail", user),
           includeDetails: !!can(actor, "readDetails", user),
+          ssoProviders: actor.isAdmin
+            ? AuthenticationHelper.getConnectedProviderNames(user)
+            : undefined,
         })
       ),
       policies: presentPolicies(actor, users),

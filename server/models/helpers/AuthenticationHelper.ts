@@ -1,3 +1,4 @@
+import { compact, uniq } from "es-toolkit";
 import { find } from "es-toolkit/compat";
 import env from "@server/env";
 import type Team from "@server/models/Team";
@@ -27,6 +28,29 @@ export default class AuthenticationHelper {
       (hook) => hook.value.id === id
     );
     return provider?.name ?? id;
+  }
+
+  /**
+   * Returns the display names of the single sign-on providers that a user has
+   * signed in with. A user with at least one cannot sign in by email.
+   *
+   * @param user The user, with the authentications association loaded.
+   * @returns The unique display names, preferring providers that are configured.
+   */
+  public static getConnectedProviderNames(user: User): string[] {
+    const ids = uniq(
+      compact(
+        user.authentications.map(
+          (authentication) => authentication.authenticationProvider?.name
+        )
+      )
+    );
+    const configured = ids.filter((id) =>
+      AuthenticationHelper.providers.some((hook) => hook.value.id === id)
+    );
+    return (configured.length ? configured : ids).map((id) =>
+      AuthenticationHelper.getProviderName(id)
+    );
   }
 
   /**

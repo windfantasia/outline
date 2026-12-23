@@ -92,6 +92,10 @@ class User extends ParanoidModel implements Searchable {
   @observable
   invitedById: string | undefined = undefined;
 
+  /** Names of the connected single sign-on providers, only loaded for admins. */
+  @observable
+  ssoProviders: string[] | undefined = undefined;
+
   /** The user that invited this user, if they were invited. */
   @Relation(() => User)
   invitedBy: User | undefined;

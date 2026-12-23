@@ -11,6 +11,9 @@ import type { User } from "@server/models";
 type Options = {
   includeDetails?: boolean;
   includeEmail?: boolean;
+
+  /** Names of the connected single sign-on providers, only for admins. */
+  ssoProviders?: string[];
 };
 
 type UserPresentation = {
@@ -30,6 +33,7 @@ type UserPresentation = {
   notificationSettings?: NotificationSettings;
   timezone?: string | null;
   invitedBy?: UserPresentation;
+  ssoProviders?: string[];
 };
 
 export default function presentUser(
@@ -64,6 +68,10 @@ export default function presentUser(
 
   if (options.includeEmail) {
     userData.email = user.email;
+  }
+
+  if (options.ssoProviders) {
+    userData.ssoProviders = options.ssoProviders;
   }
 
   // Only included when the association has been eager-loaded by the caller.

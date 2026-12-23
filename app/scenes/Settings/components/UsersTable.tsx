@@ -104,6 +104,25 @@ export function UsersTable({ canManage, ...rest }: Props) {
               minWidth: 180,
             }
           : undefined,
+        canManage
+          ? {
+              type: "data",
+              id: "sso",
+              header: t("SSO"),
+              accessor: (user) => user.ssoProviders?.join(", "),
+              component: (user) =>
+                user.ssoProviders?.length ? (
+                  <HStack spacing={4}>
+                    {user.ssoProviders.map((provider) => (
+                      <Badge key={provider}>{provider}</Badge>
+                    ))}
+                  </HStack>
+                ) : null,
+              sortable: false,
+              width: "2fr",
+              minWidth: 110,
+            }
+          : undefined,
         {
           type: "data",
           id: "lastActiveAt",

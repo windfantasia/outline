@@ -74,6 +74,34 @@ describe("#users.list", () => {
     expect(invited.invitedBy).toEqual(undefined);
   });
 
+  it("should return connected SSO providers for admins", async () => {
+    const admin = await buildAdmin();
+    const connected = await buildUser({ teamId: admin.teamId });
+    const emailOnly = await buildUser({
+      teamId: admin.teamId,
+      authentications: [],
+    });
+
+    const res = await server.post("/api/users.list", admin);
+    const body = await res.json();
+    expect(res.status).toEqual(200);
+
+    const find = (id: string) =>
+      body.data.find((item: { id: string }) => item.id === id);
+    expect(find(connected.id).ssoProviders).toHaveLength(1);
+    expect(find(emailOnly.id).ssoProviders).toEqual([]);
+    expect(find(connected.id).authentications).toEqual(undefined);
+  });
+
+  it("should not return connected SSO providers for non-admins", async () => {
+    const user = await buildUser();
+
+    const res = await server.post("/api/users.list", user);
+    const body = await res.json();
+    expect(res.status).toEqual(200);
+    expect(body.data[0].ssoProviders).toEqual(undefined);
+  });
+
   it("should treat LIKE wildcards in the query as literal characters", async () => {
     const user = await buildUser({
       name: "Underscore",
